@@ -85,19 +85,16 @@ pub fn parse(src: &str) -> Result<Term, String> {
 fn resolve<'s>(ast: &Ast<'s>, scope: &mut Vec<&'s str>) -> Result<Term, SimpleSpan> {
     Ok(match ast {
         Ast::Name(n, span) => match scope.iter().rev().position(|b| b == n) {
-            Some(i) => Term::Param(i as i32),
-            None if n.len() == 1 => Term::Atom(n.chars().next().unwrap()),
+            Some(i) => Term::param(i as i32),
+            None if n.len() == 1 => Term::atom(n.chars().next().unwrap()),
             None => return Err(*span),
         },
         Ast::Lam(x, body) => {
             scope.push(x);
             let body = resolve(body, scope);
             scope.pop();
-            Term::Function { body: Box::new(body?) }
+            Term::function(body?)
         }
-        Ast::App(l, r) => Term::Apply {
-            l: Box::new(resolve(l, scope)?),
-            r: Box::new(resolve(r, scope)?),
-        },
+        Ast::App(l, r) => Term::apply(resolve(l, scope)?, resolve(r, scope)?),
     })
 }
