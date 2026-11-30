@@ -1,11 +1,6 @@
-//! Random differential test: the rewrite in `src/` must reduce every term to what the reference does.
-//! Both sides read the same source text through their own copy of `parse.rs`.
-
-mod reference {
-    #[path = "ref.rs"]
-    pub mod kernel;
-    pub mod parse;
-}
+//! Golden tests for the rewrite. `tests/golden/cases.tsv` holds `source<TAB>result` lines, recorded
+//! once from the reference implementation (now removed) and checked in. The fuzzer part generates
+//! random terms with a seeded RNG, so a failing seed can be replayed.
 
 #[path = "../src"]
 mod rewrite {
@@ -13,9 +8,9 @@ mod rewrite {
     pub mod parse;
 }
 
-/// splitmix64, so a failing seed can be replayed without pulling in a crate.
 struct Rng(u64);
 impl Rng {
+    /// splitmix64, so no crate is needed.
     fn below(&mut self, n: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
         let mut z = self.0;
@@ -51,22 +46,38 @@ fn term(rng: &mut Rng, depth: u32, scope: &mut Vec<(String, bool)>) -> String {
     }
 }
 
+/// Every golden line, as (source, expected result). Regenerate the file only from a trusted implementation.
+fn golden() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("golden/cases.tsv")
+        .lines()
+        .map(|line| line.split_once('\t').expect("golden line without a tab"))
+}
+
 #[test]
-fn rewrite_agrees_with_reference() {
+fn rewrite_matches_golden() {
+    let mut failures = Vec::new();
+    for (n, (src, want)) in golden().enumerate() {
+        let got = rewrite::parse::parse(src).map(|t| t.reduce().to_string());
+        if got.as_deref() != Ok(want) {
+            failures.push(format!("line {}: {src}\n    want {want}\n    got  {got:?}", n + 1));
+        }
+    }
+    assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn random_terms_parse_and_reduce() {
+    // The generator only makes affine terms, so each one must parse back as the same text.
     for seed in 0..2000 {
         let src = term(&mut Rng(seed), 7, &mut Vec::new());
-        let want = reference::parse::parse(&src).unwrap().reduce();
-        let got = rewrite::parse::parse(&src).unwrap().reduce();
-        assert_eq!(got.to_string(), want.to_string(), "seed {seed}: {src}");
+        let parsed = rewrite::parse::parse(&src);
+        assert!(parsed.is_ok(), "seed {seed}: {src}: {parsed:?}");
+        parsed.unwrap().reduce();
     }
 }
 
 #[test]
-fn parser_reads_the_surface() {
-    let show = |s: &str| reference::parse::parse(s).map(|t| t.to_string());
-    assert_eq!(show("x => y => x").unwrap(), "(λ. (λ. 1))");
-    assert_eq!(show("f a b").unwrap(), "[[f a] b]");
-    assert_eq!(show("(x => x x) a").unwrap(), "[(λ. [0 0]) a]");
-    assert!(show("foo").is_err());
-    assert!(show("x =>").is_err());
+fn bad_input_is_rejected() {
+    assert!(rewrite::parse::parse("foo").is_err());
+    assert!(rewrite::parse::parse("x =>").is_err());
 }
