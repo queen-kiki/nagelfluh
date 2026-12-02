@@ -16,13 +16,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         match rl.readline("> ") {
             Ok(line) => {
-                if line.trim().is_empty() {
-                    continue;
-                }
                 rl.add_history_entry(line.as_str())?;
 
                 match parse::parse(&line) {
-                    Ok(term) => println!("{}", term.reduce()),
+                    Ok(Some(term)) => println!("{}", term.reduce()),
+                    Ok(None) => {},
+
                     Err(report) => eprint!("{report}"),
                 }
             }

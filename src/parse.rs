@@ -19,7 +19,7 @@
 //! logos lexes, chumsky parses into an `Ast`, `resolve` turns names into de Bruijn indices,
 //! ariadne renders the errors.
 
-use crate::kernel::{Apply, Lam, Lit, Int, Param, Project, Term, Tup};
+use crate::kernel::{Apply, Int, Lam, Lit, Param, Project, Term, Tup};
 use ariadne::{Label, Report, ReportKind, Source};
 use chumsky::{
     input::{Stream, ValueInput},
@@ -29,6 +29,7 @@ use logos::Logos;
 
 #[derive(Logos, Clone, Copy, PartialEq, Debug)]
 #[logos(skip r"\s+")]
+#[logos(skip(r"//[^\n]*", allow_greedy = true))]
 enum Tok<'s> {
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Name(&'s str),
@@ -141,22 +142,30 @@ where
         app.separated_by(just(Tok::Comma))
             .at_least(1)
             .collect()
-            .map(|mut c: Vec<Ast>| if c.len() == 1 { c.remove(0) } else { Ast::tup(c) })
+            .map(|mut c: Vec<Ast>| {
+                if c.len() == 1 {
+                    c.remove(0)
+                } else {
+                    Ast::tup(c)
+                }
+            })
     })
 }
 
-pub fn parse(src: &str) -> Result<Term, String> {
+pub fn parse(src: &str) -> Result<Option<Term>, String> {
     let tokens = Tok::lexer(src)
         .spanned()
         .map(|(tok, span)| (tok.unwrap_or(Tok::Error), SimpleSpan::from(span)));
     let input = Stream::from_iter(tokens).map((src.len()..src.len()).into(), |x| x);
 
-    let ast = grammar()
+    grammar()
+        .or_not()
         .parse(input)
         .into_result()
-        .map_err(|errs| report(src, errs.iter().map(|e| (*e.span(), e.to_string()))))?;
-    resolve(&ast, &mut Vec::new())
-        .map_err(|span| report(src, [(span, "unbound name".to_string())]))
+        .map_err(|errs| report(src, errs.iter().map(|e| (*e.span(), e.to_string()))))?
+        .map(|ast| {
+            resolve(&ast, &mut Vec::new()).map_err(|span| report(src, [(span, "unbound name".to_string())]))
+        }).transpose()
 }
 
 fn report(src: &str, errors: impl IntoIterator<Item = (SimpleSpan, String)>) -> String {
@@ -195,6 +204,9 @@ fn resolve<'s>(ast: &Ast<'s>, scope: &mut Vec<&'s str>) -> Result<Term, SimpleSp
                 .map(|c| resolve(c, scope))
                 .collect::<Result<Vec<_>, SimpleSpan>>()?,
         ),
-        Ast::Proj(l, r) => Term::new(Project::default(), (resolve(l, scope)?, [resolve(r, scope)?])),
+        Ast::Proj(l, r) => Term::new(
+            Project::default(),
+            (resolve(l, scope)?, [resolve(r, scope)?]),
+        ),
     })
 }
