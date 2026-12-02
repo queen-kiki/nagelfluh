@@ -1,13 +1,25 @@
-//! Minimal surface syntax for `Term`, the input language shared by the reference and the rewrite.
+//! Surface syntax for the kernel's `Term`.
 //!
-//!     term   := name "=>" term      λ, the body reaches as far right as it can
-//!             | atomic atomic*      application, left associative
-//!     atomic := name | "(" term ")"
+//! ```text
+//! term    := app ("," app)*          tuple if there is at least one comma
+//! app     := proj proj*              application, left associative
+//! proj    := primary ("." index)*    projection, left associative, binds tighter than application
+//! index   := nat | name | "(" term ")"
+//! primary := nat                     42
+//!          | string                  "any text without a double quote"
+//!          | name "=>" term          λ, the body reaches as far right as it can; "↦" works too
+//!          | name                    must be bound by an enclosing λ
+//!          | "(" ")"                 the empty tuple
+//!          | "(" term ")"
+//! ```
 //!
-//! logos lexes, chumsky parses into an `Ast` that still has names, `resolve` turns names into
-//! de Bruijn indices, ariadne renders the errors.
+//! So `f x.0, y` reads as `((f (x.0)), y)` and `x => x, 1` as `x => (x, 1)`. Parentheses only
+//! group, there is no one-element tuple.
+//!
+//! logos lexes, chumsky parses into an `Ast`, `resolve` turns names into de Bruijn indices,
+//! ariadne renders the errors.
 
-use super::kernel::Term;
+use crate::kernel::{Apply, Lam, Lit, Nat, Param, Project, Term, Tup};
 use ariadne::{Label, Report, ReportKind, Source};
 use chumsky::{
     input::{Stream, ValueInput},
@@ -20,7 +32,14 @@ use logos::Logos;
 enum Tok<'s> {
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Name(&'s str),
+    /// One that does not fit an `i64` is a lexer error.
+    #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
+    Nat(i64),
+    /// A string literal, without its quotes.
+    #[regex(r#""[^"]*""#, |lex| { let s = lex.slice(); &s[1..s.len() - 1] })]
+    Lit(&'s str),
     #[token("=>")]
+    #[token("↦")]
     Arrow,
     #[token("(")]
     Open,
@@ -28,6 +47,9 @@ enum Tok<'s> {
     Close,
     #[token(",")]
     Comma,
+    #[token(".")]
+    Dot,
+    /// Stands in for anything the lexer could not match.
     Error,
 }
 
@@ -35,27 +57,31 @@ impl std::fmt::Display for Tok<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Tok::Name(n) => write!(f, "{n}"),
+            Tok::Nat(n) => write!(f, "{n}"),
+            Tok::Lit(s) => write!(f, "\"{s}\""),
             Tok::Arrow => write!(f, "=>"),
             Tok::Open => write!(f, "("),
             Tok::Close => write!(f, ")"),
             Tok::Comma => write!(f, ","),
+            Tok::Dot => write!(f, "."),
             Tok::Error => write!(f, "<error>"),
         }
     }
 }
 
-/// The parsed shape, names not yet resolved. Spans are kept for error messages.
+/// A parsed term with its names unresolved. A name keeps its span for error messages.
 enum Ast<'s> {
     Name(&'s str, SimpleSpan),
+    Nat(i64),
+    Lit(&'s str),
     Lam(&'s str, Box<Ast<'s>>),
     App(Box<Ast<'s>>, Box<Ast<'s>>),
-    // Tuples are not parsed yet, see `resolve`.
-    #[allow(dead_code)]
     Tup(Vec<Ast<'s>>),
+    Proj(Box<Ast<'s>>, Box<Ast<'s>>),
 }
 
 impl<'s> Ast<'s> {
-    fn name(x: &'s str, span: SimpleSpan) ->Self {
+    fn name(x: &'s str, span: SimpleSpan) -> Self {
         Ast::Name(x, span)
     }
 
@@ -68,15 +94,11 @@ impl<'s> Ast<'s> {
     }
 
     fn tup(c: Vec<Self>) -> Self {
-       Ast::Tup(c)
-    } 
+        Ast::Tup(c)
+    }
 
-    fn get_name(&self) -> Option<&'s str> {
-        if let &Self::Name(x,_) = self {
-            Some(x)
-        } else {
-            None
-        }
+    fn proj(tuple: Self, index: Self) -> Self {
+        Ast::Proj(Box::new(tuple), Box::new(index))
     }
 }
 
@@ -84,34 +106,42 @@ fn grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, extra::Err<Rich<'t, T
 where
     I: ValueInput<'t, Token = Tok<'s>, Span = SimpleSpan>,
 {
-
     recursive(|term| {
+        let ident = select! { Tok::Name(n) => n }.labelled("name");
 
-        let name = select! { Tok::Name(n) = e => Ast::name(n, e.span()) }.labelled("name");
+        let name = ident.map_with(|n, e| Ast::name(n, e.span()));
 
-        
-        let lam = name
+        let nat = select! { Tok::Nat(n) => Ast::Nat(n) }.labelled("number");
+
+        let lit = select! { Tok::Lit(s) => Ast::Lit(s) }.labelled("string");
+
+        let lam = ident
             .then_ignore(just(Tok::Arrow))
             .then(term.clone())
-            .map(|(x, body)| Ast::lam(x.get_name().expect("panic: lambda parsed with non-name param"), body)).labelled("lambda");
+            .map(|(x, body)| Ast::lam(x, body))
+            .labelled("lambda");
 
-        
+        let unit = just(Tok::Open)
+            .then(just(Tok::Close))
+            .map(|_| Ast::tup(Vec::new()));
+
         let paren = term.clone().delimited_by(just(Tok::Open), just(Tok::Close));
 
-        // pair of parens '(<term>)'
-        let atom = choice((lam, name, paren));
+        // `lam` goes before `name` and `unit` before `paren`: both pairs start with the same
+        // token, and `choice` takes the first alternative that succeeds.
+        let primary = choice((nat.clone(), lit, lam, name.clone(), unit, paren.clone()));
 
-        let app = atom.clone().foldl(atom.clone().repeated(), Ast::app);
+        // No `lam` here, its body would swallow the rest of the line: `t.i => i x`.
+        let index = choice((nat, name, paren));
 
-        let tup = app.separated_by(just(Tok::Comma)).at_least(1).collect().map(|c: Vec<Ast>| {
-            if c.len() > 1 {
-                Ast::tup(c)
-            } else {
-                c.into_iter().next().unwrap()
-            }
-        });
+        let proj = primary.foldl(just(Tok::Dot).ignore_then(index).repeated(), Ast::proj);
 
-        tup
+        let app = proj.clone().foldl(proj.repeated(), Ast::app);
+
+        app.separated_by(just(Tok::Comma))
+            .at_least(1)
+            .collect()
+            .map(|mut c: Vec<Ast>| if c.len() == 1 { c.remove(0) } else { Ast::tup(c) })
     })
 }
 
@@ -121,18 +151,12 @@ pub fn parse(src: &str) -> Result<Term, String> {
         .map(|(tok, span)| (tok.unwrap_or(Tok::Error), SimpleSpan::from(span)));
     let input = Stream::from_iter(tokens).map((src.len()..src.len()).into(), |x| x);
 
-    let ast = grammar().parse(input).into_result().map_err(|errs| {
-        report(
-            src,
-            errs.iter().map(|e| (*e.span(), e.to_string())),
-        )
-    })?;
-    resolve(&ast, &mut Vec::new()).map_err(|span| {
-        report(
-            src,
-            [(span, "unbound name: only one-letter names may be free".to_string())],
-        )
-    })
+    let ast = grammar()
+        .parse(input)
+        .into_result()
+        .map_err(|errs| report(src, errs.iter().map(|e| (*e.span(), e.to_string()))))?;
+    resolve(&ast, &mut Vec::new())
+        .map_err(|span| report(src, [(span, "unbound name".to_string())]))
 }
 
 fn report(src: &str, errors: impl IntoIterator<Item = (SimpleSpan, String)>) -> String {
@@ -148,23 +172,29 @@ fn report(src: &str, errors: impl IntoIterator<Item = (SimpleSpan, String)>) -> 
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `scope` holds the binders around this point, innermost last.
+/// Turns names into de Bruijn indices. `scope` holds the enclosing binders, innermost last. An
+/// unbound name is an error, returned as its span.
 fn resolve<'s>(ast: &Ast<'s>, scope: &mut Vec<&'s str>) -> Result<Term, SimpleSpan> {
     Ok(match ast {
         Ast::Name(n, span) => match scope.iter().rev().position(|b| b == n) {
-            Some(i) => Term::param(i as i32),
-            None => match n.as_bytes() {
-                [c] => Term::atom(*c as char),
-                _ => return Err(*span),
-            },
+            Some(i) => Term::new(Param(i as i32), ()),
+            None => return Err(*span),
         },
+        Ast::Nat(n) => Term::new(Nat(*n), ()),
+        Ast::Lit(s) => Term::new(Lit(s.to_string()), ()),
         Ast::Lam(x, body) => {
             scope.push(*x);
             let body = resolve(body, scope);
             scope.pop();
-            Term::function(body?)
+            Term::new(Lam, body?)
         }
-        Ast::App(l, r) => Term::apply(resolve(l, scope)?, resolve(r, scope)?),
-        Ast::Tup(c) => Term::tuple(c.iter().flat_map(|c| resolve(c, scope)).collect()),
+        Ast::App(l, r) => Term::new(Apply::default(), (resolve(l, scope)?, [resolve(r, scope)?])),
+        Ast::Tup(c) => Term::new(
+            Tup,
+            c.iter()
+                .map(|c| resolve(c, scope))
+                .collect::<Result<Vec<_>, SimpleSpan>>()?,
+        ),
+        Ast::Proj(l, r) => Term::new(Project::default(), (resolve(l, scope)?, [resolve(r, scope)?])),
     })
 }
