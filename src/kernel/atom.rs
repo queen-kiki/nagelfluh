@@ -5,9 +5,9 @@ use std::fmt::{self, Formatter};
 use super::term::Symbol;
 
 #[derive(PartialEq, Clone, Debug)]
-pub struct Nat(pub i64);
+pub struct Int(pub i64);
 
-impl Symbol for Nat {
+impl Symbol for Int {
     type Children = ();
 
     fn display(&self, _: &(), f: &mut Formatter<'_>) -> fmt::Result {

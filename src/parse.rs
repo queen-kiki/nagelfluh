@@ -19,7 +19,7 @@
 //! logos lexes, chumsky parses into an `Ast`, `resolve` turns names into de Bruijn indices,
 //! ariadne renders the errors.
 
-use crate::kernel::{Apply, Lam, Lit, Nat, Param, Project, Term, Tup};
+use crate::kernel::{Apply, Lam, Lit, Int, Param, Project, Term, Tup};
 use ariadne::{Label, Report, ReportKind, Source};
 use chumsky::{
     input::{Stream, ValueInput},
@@ -180,7 +180,7 @@ fn resolve<'s>(ast: &Ast<'s>, scope: &mut Vec<&'s str>) -> Result<Term, SimpleSp
             Some(i) => Term::new(Param(i as i32), ()),
             None => return Err(*span),
         },
-        Ast::Nat(n) => Term::new(Nat(*n), ()),
+        Ast::Nat(n) => Term::new(Int(*n), ()),
         Ast::Lit(s) => Term::new(Lit(s.to_string()), ()),
         Ast::Lam(x, body) => {
             scope.push(*x);

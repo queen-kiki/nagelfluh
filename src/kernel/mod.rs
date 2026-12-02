@@ -10,7 +10,7 @@ mod param;
 mod term;
 mod tuple;
 
-pub use atom::{Lit, Nat};
+pub use atom::{Lit, Int};
 pub use elim::{Elim, Intro};
 pub use function::{Apply, Lam};
 pub use param::Param;

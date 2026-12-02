@@ -3,7 +3,7 @@
 use std::fmt::{self, Formatter};
 
 use super::{
-    atom::Nat,
+    atom::Int,
     elim::{Elim, Intro},
     term::{Symbol, Term},
 };
@@ -33,8 +33,8 @@ impl Intro for Tup {
     fn beta(&self, children: &Vec<Term>, [index]: [Term; 1]) -> Result<Term, [Term; 1]> {
         let index = index.whnf();
         let child = index
-            .get::<Nat>()
-            .and_then(|(Nat(i), _)| usize::try_from(*i).ok())
+            .get::<Int>()
+            .and_then(|(Int(i), _)| usize::try_from(*i).ok())
             .and_then(|i| children.get(i));
         match child {
             Some(child) => Ok(child.clone()),

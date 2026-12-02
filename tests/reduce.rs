@@ -1,7 +1,7 @@
 //! Reduction tests: a source text and the normal form it must print as.
 
 use nagelfluh::{
-    kernel::{Lit, Nat, Param, Term, Tup},
+    kernel::{Lit, Int, Param, Term, Tup},
     parse::parse,
 };
 
@@ -130,13 +130,13 @@ fn stuck_terms_stay() {
 #[test]
 fn terms_compare_by_structure() {
     let reduced = |src: &str| parse(src).unwrap().reduce();
-    assert_eq!(reduced("(x => x) 1"), Term::new(Nat(1), ()));
+    assert_eq!(reduced("(x => x) 1"), Term::new(Int(1), ()));
     let s = || Term::new(Lit("s".into()), ());
     assert_eq!(reduced("(x => (x, x)) \"s\""), Term::new(Tup, vec![s(), s()]));
     assert_eq!(reduced("x => y => x"), reduced("a => b => a"));
     assert_ne!(reduced("x => y => x"), reduced("x => y => y"));
     assert_ne!(reduced("1"), reduced("\"1\""));
-    assert_ne!(Term::new(Nat(0), ()), Term::new(Param(0), ()));
+    assert_ne!(Term::new(Int(0), ()), Term::new(Param(0), ()));
 }
 
 #[test]
