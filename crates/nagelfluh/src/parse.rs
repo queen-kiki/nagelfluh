@@ -1,8 +1,9 @@
 //! Surface syntax for the kernel's `Term`.
 //!
 //! ```text
-//! term    := (name "=" term ";")* tuple   definitions, each seen by the ones after it
-//! tuple   := sum ("," sum)*          tuple if there is at least one comma
+//! term    := (name (":" term)? "=" term ";")* tuple   definitions, each seen by the next
+//! tuple   := arrow ("," arrow)*      tuple if there is at least one comma
+//! arrow   := sum ("->" arrow)?       function type, right associative
 //! sum     := product (("+" | "-") product)*
 //! product := unary (("*" | "/") unary)*
 //! unary   := "-" unary | app
@@ -13,6 +14,8 @@
 //!          | nat                     42
 //!          | string                  "any text without a double quote"
 //!          | name "=>" term          λ, the body reaches as far right as it can; "↦" works too
+//!          | "(" name ":" term ")" "=>" term    λ with its parameter's type
+//!          | "(" name ":" term ")" "->" term    dependent function type
 //!          | name                    bound by an enclosing λ or definition, or in the environment
 //!          | "(" ")"                 the empty tuple
 //!          | "(" term ")"
@@ -20,7 +23,8 @@
 //!
 //! So `f x.0, y` reads as `((f (x.0)), y)` and `x => x, 1` as `x => (x, 1)`. Parentheses only
 //! group, there is no one-element tuple. `f x + 1` is `(f x) + 1`; `a + b` is the builtin
-//! `add a b` whatever `add` is bound to, `-a` is `neg a`. `x = v; body` is `(x => body) v`.
+//! `add a b` whatever `add` is bound to, `-a` is `neg a`. `x = v; body` is `(x => body) v`,
+//! `x : T = v; body` is `(x => body) (v : T)`. `A -> B` is `(_ : A) -> B`.
 //! After a dot, `0.1` is two indices: `t.0.1` projects twice.
 //!
 //! logos lexes, chumsky parses into an `Ast`, `resolve` turns names into de Bruijn indices and
@@ -29,7 +33,7 @@
 
 use crate::{
     environment::Environment,
-    kernel::{Apply, Float, Hint, Int, Lam, Lit, Param, Project, Term, Tup},
+    kernel::{Ann, Apply, Float, Hint, Int, Lam, LamOf, Lit, Param, Pi, Project, Term, Tup},
 };
 use ariadne::{Label, Report, ReportKind, Source};
 use chumsky::{
@@ -60,6 +64,11 @@ enum Tok<'s> {
     Arrow,
     #[token("=")]
     Assign,
+    #[token(":")]
+    Colon,
+    #[token("->")]
+    #[token("→")]
+    To,
     #[token(";")]
     Semicolon,
     #[token("+")]
@@ -89,6 +98,8 @@ impl std::fmt::Display for Tok<'_> {
             Tok::Nat(n) => write!(f, "{n}"),
             Tok::Float(x) => write!(f, "{x}"),
             Tok::Assign => write!(f, "="),
+            Tok::Colon => write!(f, ":"),
+            Tok::To => write!(f, "->"),
             Tok::Semicolon => write!(f, ";"),
             Tok::Plus => write!(f, "+"),
             Tok::Minus => write!(f, "-"),
@@ -114,8 +125,18 @@ enum Ast<'s> {
     Lam(&'s str, SimpleSpan, Box<Ast<'s>>),
     /// A builtin named by an operator, resolved in the environment whatever is in scope.
     Builtin(&'static str, SimpleSpan),
-    /// `name = value; body`.
-    Def(&'s str, SimpleSpan, Box<Ast<'s>>, Box<Ast<'s>>),
+    /// `name : type = value; body`, the type optional.
+    Def(
+        &'s str,
+        SimpleSpan,
+        Option<Box<Ast<'s>>>,
+        Box<Ast<'s>>,
+        Box<Ast<'s>>,
+    ),
+    /// `(name : type) => body`.
+    LamOf(&'s str, SimpleSpan, Box<Ast<'s>>, Box<Ast<'s>>),
+    /// `(name : domain) -> codomain`; `A -> B` has no name.
+    Pi(Option<&'s str>, SimpleSpan, Box<Ast<'s>>, Box<Ast<'s>>),
     App(Box<Ast<'s>>, Box<Ast<'s>>),
     Tup(Vec<Ast<'s>>),
     Proj(Box<Ast<'s>>, Box<Ast<'s>>),
@@ -182,6 +203,26 @@ where
             .map(|((x, span), body)| Ast::lam(x, span, body))
             .labelled("lambda");
 
+        // `(x : A)`, the binder of a typed λ or a Π.
+        let binder = ident
+            .map_with(|x, e| (x, e.span()))
+            .then_ignore(just(Tok::Colon))
+            .then(term.clone())
+            .delimited_by(just(Tok::Open), just(Tok::Close));
+
+        let typed_lam = binder
+            .clone()
+            .then_ignore(just(Tok::Arrow))
+            .then(term.clone())
+            .map(|(((x, span), ty), body)| Ast::LamOf(x, span, Box::new(ty), Box::new(body)))
+            .labelled("lambda");
+
+        let pi = binder
+            .then_ignore(just(Tok::To))
+            .then(term.clone())
+            .map(|(((x, span), ty), body)| Ast::Pi(Some(x), span, Box::new(ty), Box::new(body)))
+            .labelled("function type");
+
         let unit = just(Tok::Open)
             .then(just(Tok::Close))
             .map(|_| Ast::tup(Vec::new()));
@@ -190,7 +231,18 @@ where
 
         // `lam` goes before `name` and `unit` before `paren`: both pairs start with the same
         // token, and `choice` takes the first alternative that succeeds.
-        let primary = choice((float, nat, lit, lam, name, unit, paren.clone()));
+        let primary = choice((
+            float,
+            nat,
+            lit,
+            typed_lam,
+            pi,
+            lam,
+            name,
+            unit,
+            paren.clone(),
+        ))
+        .boxed();
 
         // A float after a dot is two indices.
         let split = select! { Tok::Float(x) => x }.map(|x: &str| {
@@ -212,7 +264,8 @@ where
             |tuple, indices| indices.into_iter().fold(tuple, Ast::proj),
         );
 
-        let app = proj.clone().foldl(proj.repeated(), Ast::app);
+        let proj = proj.boxed();
+        let app = proj.clone().foldl(proj.repeated(), Ast::app).boxed();
 
         let operator =
             |tok, builtin: &'static str| just(tok).map_with(move |_, e| (builtin, e.span()));
@@ -235,7 +288,30 @@ where
             |a, (op, b)| Ast::op(op, [a, b]),
         );
 
-        let tuple = sum
+        let sum = sum.boxed();
+        // Right associative: `A -> B -> C` is `A -> (B -> C)`.
+        let arrow = sum
+            .clone()
+            .then(
+                just(Tok::To)
+                    .map_with(|_, e| e.span())
+                    .then(sum)
+                    .repeated()
+                    .collect::<Vec<_>>(),
+            )
+            .map(|(first, rest)| {
+                let (spans, mut terms): (Vec<SimpleSpan>, Vec<Ast>) = rest.into_iter().unzip();
+                terms.insert(0, first);
+                let mut spans = spans;
+                let mut result = terms.pop().expect("one part at least");
+                while let (Some(domain), Some(span)) = (terms.pop(), spans.pop()) {
+                    result = Ast::Pi(None, span, Box::new(domain), Box::new(result));
+                }
+                result
+            })
+            .boxed();
+
+        let tuple = arrow
             .separated_by(just(Tok::Comma))
             .at_least(1)
             .collect()
@@ -249,14 +325,16 @@ where
 
         let def = ident
             .map_with(|x, e| (x, e.span()))
+            .then(just(Tok::Colon).ignore_then(term.clone()).or_not())
             .then_ignore(just(Tok::Assign))
             .then(term.clone())
             .then_ignore(just(Tok::Semicolon))
             .labelled("definition");
 
-        def.repeated().foldr(tuple, |((x, span), value), body| {
-            Ast::Def(x, span, Box::new(value), Box::new(body))
-        })
+        def.repeated()
+            .foldr(tuple, |(((x, span), ty), value), body| {
+                Ast::Def(x, span, ty.map(Box::new), Box::new(value), Box::new(body))
+            })
     })
 }
 
@@ -357,13 +435,36 @@ fn resolve<'s>(
             scope.pop();
             Term::new(Lam(Hint::new(x, span.into_range())), body?)
         }
-        Ast::Def(x, span, value, body) => {
+        Ast::Def(x, span, ty, value, body) => {
             let value = resolve(value, scope)?;
+            let value = match ty {
+                Some(ty) => {
+                    let ty = resolve(ty, scope)?;
+                    Term::new(Ann(Hint::new(x, span.into_range())), (value, ty))
+                }
+                None => value,
+            };
             scope.push(*x);
             let body = resolve(body, scope);
             scope.pop();
             let function = Term::new(Lam(Hint::new(x, span.into_range())), body?);
             Term::new(Apply::default(), (function, [value]))
+        }
+        Ast::LamOf(x, span, ty, body) => {
+            let ty = resolve(ty, scope)?;
+            scope.push(*x);
+            let body = resolve(body, scope);
+            scope.pop();
+            let hint = Hint::new(x, span.into_range());
+            Term::new(LamOf(hint.clone()), (ty, Term::new(Lam(hint), body?)))
+        }
+        Ast::Pi(x, span, domain, codomain) => {
+            let domain = resolve(domain, scope)?;
+            scope.push(x.unwrap_or(""));
+            let codomain = resolve(codomain, scope);
+            scope.pop();
+            let hint = Hint::new(x.unwrap_or("_"), span.into_range());
+            Term::new(Pi(hint.clone()), (domain, Term::new(Lam(hint), codomain?)))
         }
         Ast::App(l, r) => Term::new(Apply::default(), (resolve(l, scope)?, [resolve(r, scope)?])),
         Ast::Tup(c) => Term::new(

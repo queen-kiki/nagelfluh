@@ -11,7 +11,23 @@ use std::{
     sync::Arc,
 };
 
-use crate::kernel::{Hint, Lam, Param, Symbol, Term};
+use std::ops::Range;
+
+use crate::kernel::{Checker, Hint, Lam, LamOf, Param, Pi, Symbol, Term, TypeError, num_type};
+
+/// `Num 1 -> Num 1`: a signal, a function of time in seconds. A term; checking evaluates it.
+pub fn signal_type() -> Term {
+    let codomain = Term::new(Lam::default(), num_type(1));
+    Term::new(Pi::default(), (num_type(1), codomain))
+}
+
+/// `(x : domain) => body`, written by the library.
+fn typed_lam(domain: Term, body: Term, hint: &Hint) -> Term {
+    Term::new(
+        LamOf(hint.clone()),
+        (domain, Term::new(Lam(hint.clone()), body)),
+    )
+}
 
 pub use envelope::Envelope;
 pub use smooth::Smooth;
@@ -65,6 +81,24 @@ impl PartialEq for Filtered {
 impl Symbol for Filtered {
     type Children = Vec<Term>;
 
+    /// Parameters and time are `Num 1`, the signal `Num 1 -> Num 1`; the result is `Num 1`.
+    fn infer(&self, children: &Vec<Term>, cx: &mut Checker) -> Result<Term, TypeError> {
+        let signal_at = self.filter.parameters().len();
+        for (i, child) in children.iter().enumerate() {
+            let ty = if i == signal_at {
+                cx.evaluate(&signal_type())
+            } else {
+                num_type(1)
+            };
+            cx.check(child, &ty)?;
+        }
+        Ok(num_type(1))
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
+    }
+
     fn display(&self, children: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}(", self.filter.name())?;
         for (i, c) in children.iter().enumerate() {
@@ -92,7 +126,15 @@ impl Filtered {
             },
             params,
         );
-        (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body))
+        let signal_at = filter.parameters().len();
+        (0..arity).rev().fold(node, |body, i| {
+            let domain = if i == signal_at {
+                signal_type()
+            } else {
+                num_type(1)
+            };
+            typed_lam(domain, body, &hint)
+        })
     }
 }
 
@@ -112,6 +154,15 @@ impl PartialEq for Sample {
 impl Symbol for Sample {
     type Children = Term;
 
+    fn infer(&self, time: &Term, cx: &mut Checker) -> Result<Term, TypeError> {
+        cx.check(time, &num_type(1))?;
+        Ok(num_type(1))
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
+    }
+
     fn display(&self, time: &Term, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}({time})", self.feature)
     }
@@ -127,6 +178,6 @@ impl Sample {
             },
             Term::new(Param(0), ()),
         );
-        Term::new(Lam(hint), node)
+        typed_lam(num_type(1), node, &hint)
     }
 }

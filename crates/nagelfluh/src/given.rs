@@ -1,9 +1,12 @@
 //! Givens: symbols with no rule, standing for what is known only when the program runs.
 //! Knows the kernel, not the stages they end up in.
 
-use std::fmt::{self, Formatter};
+use std::{
+    fmt::{self, Formatter},
+    ops::Range,
+};
 
-use crate::kernel::{Hint, Symbol, Term, Tup};
+use crate::kernel::{Checker, Hint, Symbol, Term, Tup, TypeError, num_type};
 
 /// What a given stands for. Closed: the model has exactly these inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +37,15 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 
 impl Symbol for Given {
     type Children = ();
+
+    /// Every given is one float; `p` is the tuple of three.
+    fn infer(&self, _: &(), _: &mut Checker) -> Result<Term, TypeError> {
+        Ok(num_type(1))
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
+    }
 
     fn display(&self, _: &(), f: &mut Formatter<'_>) -> fmt::Result {
         match self.role {

@@ -10,4 +10,6 @@ pub mod parse;
 pub mod residual;
 pub mod scene;
 pub mod signal;
+pub mod track_types;
+pub mod value;
 pub mod wgsl;

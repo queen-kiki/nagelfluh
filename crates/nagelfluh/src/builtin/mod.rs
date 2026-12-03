@@ -7,9 +7,16 @@
 
 mod table;
 
-use std::fmt::{self, Formatter};
+use std::{
+    fmt::{self, Formatter},
+    ops::Range,
+    sync::Arc,
+};
 
-use crate::kernel::{Float, Hint, Int, Lam, Param, Symbol, Term, Tup};
+use crate::kernel::{
+    AppliedTyping, Checker, Float, Hint, Int, Lam, NatType, Param, Poly, Symbol, Term, Tup,
+    TypeError, literal_width, nat_type, num_type, width_of,
+};
 
 pub use table::STANDARD;
 
@@ -27,6 +34,8 @@ pub enum Kind {
     Reduce2(fn(&[f32], &[f32]) -> f32),
     /// A vector to a vector of the same size.
     Vector1(fn(&[f32]) -> Vec<f32>),
+    /// A scalar to a `Nat`.
+    ToNat(fn(f32) -> f32),
 }
 
 /// One builtin: its name in the source, how it computes, and its WGSL spelling, a template in
@@ -35,6 +44,9 @@ pub enum Kind {
 pub struct Builtin {
     pub name: &'static str,
     pub kind: Kind,
+    /// Whether it keeps `Nat` when every argument is a `Nat` (`+`, `*`); otherwise a `Nat`
+    /// argument counts as a `Num 1`.
+    pub nat: bool,
     pub wgsl: &'static str,
 }
 
@@ -50,7 +62,7 @@ pub const VECTOR_WIDTHS: std::ops::RangeInclusive<usize> = 2..=4;
 impl Builtin {
     pub fn arity(&self) -> usize {
         match self.kind {
-            Kind::Map1(_) | Kind::Reduce1(_) | Kind::Vector1(_) => 1,
+            Kind::Map1(_) | Kind::Reduce1(_) | Kind::Vector1(_) | Kind::ToNat(_) => 1,
             Kind::Map2(_) | Kind::Reduce2(_) => 2,
             Kind::Map3(_) => 3,
         }
@@ -69,6 +81,7 @@ impl Builtin {
             return Err(mismatch());
         }
         match self.kind {
+            Kind::ToNat(_) => (widths[0] == 1).then_some(1).ok_or_else(mismatch),
             Kind::Map1(_) | Kind::Map2(_) | Kind::Map3(_) => {
                 let width = widths.iter().copied().max().unwrap_or(1);
                 let fits = widths.iter().all(|&w| w == 1 || w == width);
@@ -103,6 +116,7 @@ impl Builtin {
             Kind::Reduce1(f) => vec![f(arguments[0])],
             Kind::Reduce2(f) => vec![f(arguments[0], arguments[1])],
             Kind::Vector1(f) => f(arguments[0]),
+            Kind::ToNat(f) => vec![f(arguments[0][0])],
         })
     }
 
@@ -121,7 +135,90 @@ impl Builtin {
             },
             params,
         );
-        (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body))
+        let function = (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body));
+        Poly::term(Arc::new(Typing(self)), function, hint)
+    }
+
+    /// Whether its result is a `Nat` for these argument types.
+    fn gives_nat(&self, types: &[Term]) -> bool {
+        let all_nat = types.iter().all(|t| t.get::<NatType>().is_some());
+        matches!(self.kind, Kind::ToNat(_)) || (self.nat && all_nat)
+    }
+}
+
+/// A builtin's typing rule: the result type from the argument types. A `Nat` argument counts as
+/// a `Num 1`. Widths that are not literals must be equal.
+#[derive(Debug)]
+struct Typing(&'static Builtin);
+
+impl AppliedTyping for Typing {
+    fn name(&self) -> &str {
+        self.0.name
+    }
+
+    fn arity(&self) -> usize {
+        self.0.arity()
+    }
+
+    fn infer(&self, arguments: &[Term], cx: &mut Checker) -> Result<Term, TypeError> {
+        let types = arguments
+            .iter()
+            .map(|a| cx.infer(a))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.0.gives_nat(&types) {
+            if let Kind::ToNat(_) = self.0.kind {
+                cx.check(&arguments[0], &num_type(1))?;
+            }
+            return Ok(nat_type());
+        }
+        let mut widths = Vec::new();
+        for ty in &types {
+            let Some(width) = width_of(ty) else {
+                return Err(cx.mismatch(&"a number", &cx.show(ty)));
+            };
+            widths.push(width);
+        }
+        match widths
+            .iter()
+            .map(literal_width)
+            .collect::<Option<Vec<i64>>>()
+        {
+            Some(literal) => {
+                let literal: Vec<usize> = literal.iter().map(|&w| w as usize).collect();
+                let width = self.0.result_width(&literal).map_err(|_| {
+                    let sizes: Vec<String> = literal.iter().map(|w| w.to_string()).collect();
+                    let sizes = sizes.join(", ");
+                    cx.error(format!("{} takes no numbers of sizes {sizes}", self.0.name))
+                })?;
+                Ok(num_type(width as i64))
+            }
+            None => self.symbolic(&types, &widths, cx),
+        }
+    }
+}
+
+impl Typing {
+    /// Widths written as variables: every argument not of width 1 has the same type, which is
+    /// the result's for a component-wise builtin.
+    fn symbolic(
+        &self,
+        types: &[Term],
+        widths: &[Term],
+        cx: &mut Checker,
+    ) -> Result<Term, TypeError> {
+        let wide: Vec<&Term> = types
+            .iter()
+            .zip(widths)
+            .filter(|(_, w)| literal_width(w) != Some(1))
+            .map(|(t, _)| t)
+            .collect();
+        for ty in &wide[1..] {
+            cx.convert(ty, wide[0])?;
+        }
+        match self.0.kind {
+            Kind::Reduce1(_) | Kind::Reduce2(_) => Ok(num_type(1)),
+            _ => Ok(wide[0].clone()),
+        }
     }
 }
 
@@ -169,7 +266,10 @@ impl Symbol for Prim {
         let children: Vec<Term> = children.into_iter().map(Term::whnf).collect();
         if let Some(values) = children.iter().map(numbers).collect::<Option<Vec<_>>>() {
             let arguments: Vec<&[f32]> = values.iter().map(Vec::as_slice).collect();
+            let whole = self.builtin.nat && children.iter().all(|c| c.get::<Int>().is_some());
+            let whole = whole || matches!(self.builtin.kind, Kind::ToNat(_));
             return match self.builtin.apply(&arguments) {
+                Ok(result) if whole => Ok(Term::new(Int(result[0] as i64), ())),
                 Ok(result) => Ok(number_term(&result)),
                 Err(_) => Err(children),
             };
@@ -180,6 +280,10 @@ impl Symbol for Prim {
             return Ok(spread);
         }
         Err(children)
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
     }
 
     fn display(&self, children: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {

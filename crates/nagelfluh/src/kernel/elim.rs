@@ -5,7 +5,10 @@ use std::{
     marker::PhantomData,
 };
 
-use super::term::{Children, Symbol, Term};
+use super::{
+    check::{Checker, TypeError},
+    term::{Children, Symbol, Term},
+};
 
 /// A symbol whose nodes can be eliminated by `Elim<Self>`.
 pub trait Intro: Symbol {
@@ -17,6 +20,9 @@ pub trait Intro: Symbol {
     fn beta(&self, children: &Self::Children, args: Self::Args) -> Result<Term, Self::Args>;
 
     fn display_elim(head: &Term, args: &Self::Args, f: &mut Formatter<'_>) -> fmt::Result;
+
+    /// The type of the elimination of `head` by `args`: the elimination rule's typing.
+    fn infer_elim(head: &Term, args: &Self::Args, cx: &mut Checker) -> Result<Term, TypeError>;
 }
 
 /// The elimination of `I`: a head and arguments. Tries `I::beta` when the head reduces to an `I`.
@@ -45,5 +51,9 @@ impl<I: Intro> Symbol for Elim<I> {
 
     fn display(&self, (head, args): &(Term, I::Args), f: &mut Formatter<'_>) -> fmt::Result {
         I::display_elim(head, args, f)
+    }
+
+    fn infer(&self, (head, args): &(Term, I::Args), cx: &mut Checker) -> Result<Term, TypeError> {
+        I::infer_elim(head, args, cx)
     }
 }

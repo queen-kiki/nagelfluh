@@ -1,8 +1,8 @@
 //! The mandelbulb of `scenes/mandelbulb.nf` against a direct Rust implementation of the same
 //! distance estimator.
 //!
-//! Its count of 8 is above `MAX_UNROLL`, so the iterate lowers to a loop. One test replaces the
-//! count by 1, which unrolls.
+//! The literal count of 8 unrolls. The tests also replace it by 1, and by a count that is not
+//! known at checking, which lowers to a loop.
 
 use nagelfluh::{
     residual::{Op, Residual},
@@ -115,8 +115,23 @@ fn one_unrolled_step_agrees_and_validates() {
 }
 
 #[test]
-fn eight_steps_as_a_loop_agree_and_validate() {
+fn eight_unrolled_steps_agree_and_validate() {
     let residual = with_count("8");
+    assert!(
+        residual
+            .program
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.op, Op::Iterate(_)))
+    );
+    agrees(&residual, 8);
+    validate(&residual);
+}
+
+#[test]
+fn eight_steps_as_a_loop_agree_and_validate() {
+    // `0.0 * t` is not folded, so the count is a frame-stage value and the iterate a loop.
+    let residual = with_count("count (8.0 + 0.0 * t)");
     assert!(
         residual
             .program

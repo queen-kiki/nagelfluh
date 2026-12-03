@@ -5,7 +5,7 @@ use nagelfluh::{
     environment::Environment,
     eval::TABLE_RATE,
     parse::parse_in,
-    residual::lower_scene,
+    scene::lower,
     scene::{Track, compile},
     signal::Filter,
     wgsl::emit,
@@ -95,6 +95,7 @@ fn a_signal_must_not_read_the_frame_time() {
 static TWICE: Builtin = Builtin {
     name: "twice",
     kind: Kind::Map1(|x| 2.0 * x),
+    nat: false,
     wgsl: "(2.0 * {0})",
 };
 
@@ -111,7 +112,7 @@ fn a_new_builtin_folds_evaluates_and_emits() {
     };
     assert_eq!(reduce("twice 2.0"), "4.0");
     assert_eq!(reduce("twice t"), "twice(t)");
-    let residual = lower_scene(&parse_in("twice p.0", &environment).unwrap().unwrap()).unwrap();
+    let residual = lower(&parse_in("twice p.0", &environment).unwrap().unwrap()).unwrap();
     let text = emit(&residual, "f", "S").unwrap().text;
     assert!(text.contains("(2.0 * p.x)"), "{text}");
 }
@@ -138,7 +139,7 @@ impl Filter for Hold {
 fn a_new_filter_is_tabulated() {
     let mut environment = Environment::new(&["bass".into()]);
     environment.filters = environment.filters.with(&Hold);
-    let residual = lower_scene(&parse_in("hold bass t", &environment).unwrap().unwrap()).unwrap();
+    let residual = lower(&parse_in("hold bass t", &environment).unwrap().unwrap()).unwrap();
     let tables = residual.tabulate(&track(), &step);
     assert_eq!(
         residual.distance([0.0; 3], STEP_TIME + 0.2, &step, &tables),

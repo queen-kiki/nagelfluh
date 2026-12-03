@@ -1,5 +1,6 @@
-//! The names a source can use without binding them: the givens `p` and `t`, the features of the
-//! track, `iterate`, the filters and the builtins. Each name stands for a closed term.
+//! The names a source can use without binding them: the types, the givens `p` and `t`, the
+//! features of the track, `iterate`, the filters and the builtins. Each name stands for a closed
+//! term.
 //! Knows the symbols, not the syntax.
 
 use std::ops::Range;
@@ -8,8 +9,12 @@ use crate::{
     builtin::Builtins,
     given::{Given, Role},
     iterate::Iterate,
-    kernel::{Hint, Term},
+    kernel::{
+        BoolType, Hint, Lam, LamOf, NatType, NumType, Param, Term, TextType, Truth, TypeSort,
+        if_term, nat_type,
+    },
     signal::{Filtered, Filters, Sample},
+    track_types::{CurveType, TrackType},
 };
 
 /// The position, a tuple of three floats.
@@ -46,6 +51,9 @@ impl Environment {
             ITERATE => return Some(Iterate::term(hint)),
             _ => {}
         }
+        if let Some(term) = type_name(name, hint.clone()) {
+            return Some(term);
+        }
         if self.features.iter().any(|f| f == name) {
             return Some(Sample::term(name, hint));
         }
@@ -54,4 +62,35 @@ impl Environment {
         }
         self.builtins.get(name).map(|b| b.term(hint))
     }
+}
+
+/// The types and the booleans by their names.
+fn type_name(name: &str, hint: Hint) -> Option<Term> {
+    let atom = |term: Term| Some(term);
+    match name {
+        "Type" => atom(Term::new(TypeSort, ())),
+        "Nat" => atom(Term::new(NatType, ())),
+        "Bool" => atom(Term::new(BoolType, ())),
+        "Text" => atom(Term::new(TextType, ())),
+        "Sound" => atom(Term::new(TrackType::Sound, ())),
+        "Spectra" => atom(Term::new(TrackType::Spectra, ())),
+        "Events" => atom(Term::new(TrackType::Events, ())),
+        "true" => atom(Term::new(Truth(true), ())),
+        "false" => atom(Term::new(Truth(false), ())),
+        "if" => atom(if_term(hint)),
+        "Num" => atom(family(Term::new(NumType, [Term::new(Param(0), ())]), hint)),
+        "Curve" => atom(family(
+            Term::new(CurveType, [Term::new(Param(0), ())]),
+            hint,
+        )),
+        _ => None,
+    }
+}
+
+/// `(n : Nat) => body`: a type family over a width.
+fn family(body: Term, hint: Hint) -> Term {
+    Term::new(
+        LamOf(hint.clone()),
+        (nat_type(), Term::new(Lam(hint), body)),
+    )
 }

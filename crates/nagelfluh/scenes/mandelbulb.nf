@@ -9,7 +9,7 @@ bailout = 2.0;
 
 // One step on the state (z.x, z.y, z.z, dr). Past the bailout the state is kept as it is, in
 // place of a break.
-step_bulb = state =>
+step_bulb : Num 4 -> Num 4 = state =>
     z = (state.0, state.1, state.2);
     dr = state.3;
     r = length z;

@@ -1,18 +1,24 @@
-//! `iterate n f z`: `f` applied `n` times to `z`. Unrolls by reduction when `n` is a whole
-//! number; otherwise stays stuck, holding its function, and the lowering makes it a loop.
-//! The one builtin that keeps a function child after reduction.
+//! `iterate n f z`: `f` applied `n` times to `z`, the non-dependent recursor on `Nat`
+//! (`kernel/nat.rs` states its rules). Unrolls by evaluation when `n` is a literal; otherwise
+//! stays a neutral holding its function, and the lowering makes it a loop.
 
-use std::fmt::{self, Formatter};
+use std::{
+    fmt::{self, Formatter},
+    ops::Range,
+    sync::Arc,
+};
 
 use crate::{
     builtin::number,
-    kernel::{Apply, Float, Hint, Lam, Param, Symbol, Term},
+    kernel::{
+        AppliedTyping, Apply, Checker, Closure, Hint, Int, Lam, Param, Pi, Poly, Symbol, Term,
+        TypeError, nat_type,
+    },
 };
 
-/// Counts above this stay a loop instead of being unrolled. Kept small because of reduction
-/// time: the kernel copies on substitution, so each unrolled step multiplies the work by the
-/// number of uses of the state (a mandelbulb takes about 0.1 s for one step, 60 s for two).
-pub const MAX_UNROLL: f32 = 2.0;
+/// Literal counts above this stay a loop instead of being unrolled: evaluation and the residual
+/// program grow with the count, and this bounds both.
+pub const MAX_UNROLL: f32 = 1024.0;
 
 /// Children `[count, function, initial value]`.
 #[derive(PartialEq, Clone, Debug, Default)]
@@ -33,8 +39,12 @@ impl Symbol for Iterate {
         let step = Term::new(Apply::default(), (function.clone(), [init]));
         Ok(Term::new(
             self.clone(),
-            [Term::new(Float(n - 1.0), ()), function, step],
+            [Term::new(Int(n as i64 - 1), ()), function, step],
         ))
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.0.span.clone()
     }
 
     fn display(&self, [count, function, init]: &[Term; 3], f: &mut Formatter<'_>) -> fmt::Result {
@@ -47,6 +57,36 @@ impl Iterate {
     pub fn term(hint: Hint) -> Term {
         let param = |k| Term::new(Param(k), ());
         let node = Term::new(Iterate(hint.clone()), [param(2), param(1), param(0)]);
-        (0..3).fold(node, |body, _| Term::new(Lam(hint.clone()), body))
+        let function = (0..3).fold(node, |body, _| Term::new(Lam(hint.clone()), body));
+        Poly::term(Arc::new(Typing), function, hint)
+    }
+}
+
+/// `n : Nat`, `z : A`, `f : A -> A` ⊢ `iterate n f z : A`; `A` is `z`'s type.
+#[derive(Debug)]
+struct Typing;
+
+impl AppliedTyping for Typing {
+    fn name(&self) -> &str {
+        "iterate"
+    }
+
+    fn arity(&self) -> usize {
+        3
+    }
+
+    fn infer(&self, arguments: &[Term], cx: &mut Checker) -> Result<Term, TypeError> {
+        let [count, function, init] = arguments else {
+            return Err(cx.error("iterate needs 3 arguments".into()));
+        };
+        cx.check(count, &nat_type())?;
+        let state = cx.infer(init)?;
+        let codomain = Term::new(
+            Closure(Hint::default()),
+            (cx.quote_under(&state), cx.environment()),
+        );
+        let step = Term::new(Pi::default(), (state.clone(), codomain));
+        cx.check(function, &step)?;
+        Ok(state)
     }
 }

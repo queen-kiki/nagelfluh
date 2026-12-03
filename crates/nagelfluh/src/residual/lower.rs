@@ -1,24 +1,23 @@
-//! From a term to the residual program: reduction to normal form, fused with hash-consing,
-//! typing and staging. Substitution copies terms, so the walk remembers every term it has seen
-//! by address and every node it has built by structure: a shared subterm becomes one node.
+//! From a value to the residual program: a walk over the value, fused with hash-consing, typing
+//! (widths) and staging. Sees values only through `crate::value`. A shared value is lowered once
+//! (remembered by its id), and nodes are hash-consed by structure.
 //! Over 300 lines: one walk over the symbols lowering knows, each a short function.
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use super::{Loop, LowerError, Node, NodeId, Op, Program, Residual, Signal, Stage};
 use crate::{
-    builtin::{Prim, number},
-    given::{Given, Role},
-    iterate::Iterate,
-    kernel::{Apply, Hint, Lam, Project, Term, Tup},
-    signal::{Filtered, Sample},
+    builtin::Builtin,
+    given::Role,
+    signal::Filter,
+    value::{Neutral, Value, View},
 };
 
 type Span = Option<Range<usize>>;
 
 /// The program of a distance: a term whose value has one component.
-pub fn lower_scene(term: &Term) -> Result<Residual, LowerError> {
-    let residual = lower_value(term)?;
+pub fn lower_scene(value: &Value) -> Result<Residual, LowerError> {
+    let residual = lower_value(value)?;
     let result = &residual.program.nodes[residual.program.result];
     if result.width != 1 {
         let span = result.span.clone();
@@ -31,10 +30,10 @@ pub fn lower_scene(term: &Term) -> Result<Residual, LowerError> {
 }
 
 /// The program of a term whose value may have any number of components.
-pub fn lower_value(term: &Term) -> Result<Residual, LowerError> {
+pub fn lower_value(value: &Value) -> Result<Residual, LowerError> {
     let mut signals = Vec::new();
     let mut lowering = Lowering::new(Mode::Scene, &mut signals);
-    let result = lowering.lower(term, &None)?;
+    let result = lowering.lower(value, &None)?;
     let program = lowering.finish(result);
     Ok(Residual { program, signals })
 }
@@ -80,11 +79,10 @@ struct Lowering<'s> {
     loops: Vec<Loop>,
     by_address: HashMap<usize, NodeId>,
     by_structure: HashMap<(Key, Vec<NodeId>), NodeId>,
-    /// Every term remembered by address, kept alive so no address is reused.
-    alive: Vec<Term>,
-    /// Each loop by what makes it: count, initial state, function, and its iterate node. A
-    /// substituted copy of a stuck iterate finds its loop here.
-    loops_made: Vec<(NodeId, Vec<NodeId>, Term, NodeId)>,
+    /// Every value remembered by id, kept alive so no id is reused.
+    alive: Vec<Value>,
+    /// Each loop by what makes it: count, initial state, function, and its iterate node.
+    loops_made: Vec<(NodeId, Vec<NodeId>, usize, NodeId)>,
     signals: &'s mut Vec<Signal>,
 }
 
@@ -110,55 +108,60 @@ impl<'s> Lowering<'s> {
         }
     }
 
-    /// The node of a term's normal form. `span` is where the nearest enclosing written node is.
-    fn lower(&mut self, term: &Term, span: &Span) -> Result<NodeId, LowerError> {
-        if let Some(&id) = self.by_address.get(&term.address()) {
+    /// The node of a value. `span` is where the nearest enclosing written value is.
+    fn lower(&mut self, value: &Value, span: &Span) -> Result<NodeId, LowerError> {
+        if let Some(&id) = self.by_address.get(&value.id()) {
             return Ok(id);
         }
-        let head = term.clone().whnf();
-        let id = match self.by_address.get(&head.address()) {
-            Some(&id) => id,
-            None => {
-                let span = hint(&head)
-                    .and_then(|h| h.span.clone())
-                    .or_else(|| span.clone());
-                self.lower_head(&head, &span)?
-            }
-        };
-        for term in [term.clone(), head] {
-            self.by_address.insert(term.address(), id);
-            self.alive.push(term);
-        }
+        let span = value.span().or_else(|| span.clone());
+        let id = self.lower_view(value, &span)?;
+        self.by_address.insert(value.id(), id);
+        self.alive.push(value.clone());
         Ok(id)
     }
 
-    /// The node of a term in weak head normal form.
-    fn lower_head(&mut self, term: &Term, span: &Span) -> Result<NodeId, LowerError> {
-        if let Some(x) = number(term) {
-            return Ok(self.push(Op::Constant(x), vec![], 1, Stage::Constant, span));
+    fn lower_view(&mut self, value: &Value, span: &Span) -> Result<NodeId, LowerError> {
+        let span_of = || span.clone();
+        match value.view() {
+            View::Number(x) => Ok(self.push(Op::Constant(x), vec![], 1, Stage::Constant, span)),
+            View::Tuple(elements) => self.lower_tuple(&elements, span),
+            View::Closure { name } => {
+                let name = name.as_deref().unwrap_or("λ").to_string();
+                Err(LowerError::Function {
+                    name,
+                    span: span_of(),
+                })
+            }
+            View::Neutral(neutral) => self.lower_neutral(neutral, &value.describe(), span),
         }
-        if let Some((given, ())) = term.get::<Given>() {
-            return self.lower_given(given.role, &term.to_string(), span);
+    }
+
+    fn lower_neutral(
+        &mut self,
+        neutral: Neutral,
+        printed: &str,
+        span: &Span,
+    ) -> Result<NodeId, LowerError> {
+        match neutral {
+            Neutral::Given(role) => self.lower_given(role, printed, span),
+            Neutral::Builtin(builtin, arguments) => self.lower_prim(builtin, &arguments, span),
+            Neutral::Project(tuple, index) => self.lower_projection(&tuple, &index, span),
+            Neutral::Iterate {
+                count,
+                function,
+                init,
+            } => self.lower_loop(&count, &function, &init, span),
+            Neutral::Sample(feature, time) => self.lower_sample(feature, &time, span),
+            Neutral::Filtered(filter, children) => self.lower_filtered(filter, &children, span),
+            Neutral::Applied(head) => Err(LowerError::NotAFunction {
+                head,
+                span: span.clone(),
+            }),
+            Neutral::Other(term) => Err(LowerError::NotAValue {
+                term,
+                span: span.clone(),
+            }),
         }
-        if let Some((_, elements)) = term.get::<Tup>() {
-            return self.lower_tuple(elements, span);
-        }
-        if let Some((prim, arguments)) = term.get::<Prim>() {
-            return self.lower_prim(prim, arguments, span);
-        }
-        if let Some((_, (tuple, [index]))) = term.get::<Project>() {
-            return self.lower_projection(tuple, index, span);
-        }
-        if let Some((_, children)) = term.get::<Iterate>() {
-            return self.lower_loop(children, span);
-        }
-        if let Some((sample, time)) = term.get::<Sample>() {
-            return self.lower_sample(sample, time, span);
-        }
-        if let Some((filtered, children)) = term.get::<Filtered>() {
-            return self.lower_filtered(filtered, children, span);
-        }
-        Err(not_a_value(term, span))
     }
 
     /// Adds a node, or finds the one with the same op and children.
@@ -196,8 +199,8 @@ impl<'s> Lowering<'s> {
             .unwrap_or(Stage::Constant)
     }
 
-    fn lower_all(&mut self, terms: &[Term], span: &Span) -> Result<Vec<NodeId>, LowerError> {
-        terms.iter().map(|t| self.lower(t, span)).collect()
+    fn lower_all(&mut self, values: &[Value], span: &Span) -> Result<Vec<NodeId>, LowerError> {
+        values.iter().map(|v| self.lower(v, span)).collect()
     }
 
     fn lower_given(&mut self, role: Role, name: &str, span: &Span) -> Result<NodeId, LowerError> {
@@ -216,7 +219,7 @@ impl<'s> Lowering<'s> {
         Ok(self.push(Op::Given(role), vec![], 1, stage, span))
     }
 
-    fn lower_tuple(&mut self, elements: &[Term], span: &Span) -> Result<NodeId, LowerError> {
+    fn lower_tuple(&mut self, elements: &[Value], span: &Span) -> Result<NodeId, LowerError> {
         if elements.is_empty() {
             return Err(LowerError::NotAValue {
                 term: "()".into(),
@@ -231,13 +234,12 @@ impl<'s> Lowering<'s> {
 
     fn lower_prim(
         &mut self,
-        prim: &Prim,
-        arguments: &[Term],
+        builtin: &'static Builtin,
+        arguments: &[Value],
         span: &Span,
     ) -> Result<NodeId, LowerError> {
         let children = self.lower_all(arguments, span)?;
         let widths: Vec<usize> = children.iter().map(|&c| self.nodes[c].width).collect();
-        let builtin = prim.builtin;
         let width = builtin
             .result_width(&widths)
             .map_err(|m| LowerError::Mismatch {
@@ -252,18 +254,20 @@ impl<'s> Lowering<'s> {
     /// A projection that reduction left stuck: of a value whose components are not a tuple.
     fn lower_projection(
         &mut self,
-        tuple: &Term,
-        index: &Term,
+        tuple: &Value,
+        index: &Value,
         span: &Span,
     ) -> Result<NodeId, LowerError> {
-        let index = index.clone().whnf();
         let head = self.lower(tuple, span)?;
         let width = self.nodes[head].width;
-        let component =
-            number(&index).filter(|i| i.fract() == 0.0 && *i >= 0.0 && (*i as usize) < width);
+        let number = match index.view() {
+            View::Number(x) => Some(x),
+            _ => None,
+        };
+        let component = number.filter(|i| i.fract() == 0.0 && *i >= 0.0 && (*i as usize) < width);
         let Some(component) = component else {
             return Err(LowerError::Index {
-                index: index.to_string(),
+                index: index.describe(),
                 width,
                 span: span.clone(),
             });
@@ -299,7 +303,9 @@ impl<'s> Lowering<'s> {
     /// component of `z`. The body is `f` applied to the tuple of those givens.
     fn lower_loop(
         &mut self,
-        [count, function, init]: &[Term; 3],
+        count: &Value,
+        function: &Value,
+        init: &Value,
         span: &Span,
     ) -> Result<NodeId, LowerError> {
         if self.mode == Mode::Signal {
@@ -323,40 +329,36 @@ impl<'s> Lowering<'s> {
         let made = self
             .loops_made
             .iter()
-            .find(|(c, i, f, _)| *c == count && *i == init && f == function);
+            .find(|(c, i, f, _)| *c == count && *i == init && *f == function.id());
         if let Some(&(_, _, _, iterate)) = made {
             return Ok(iterate);
         }
 
         let loop_index = self.loops.len();
         self.loops.push(Loop::default());
-        let hint = Hint {
-            name: None,
-            span: span.clone(),
-        };
-        let givens: Vec<Term> = (0..width)
+        let givens: Vec<Value> = (0..width)
             .map(|component| {
-                Given::term(
+                Value::given(
                     Role::LoopState {
                         loop_index,
                         component,
                     },
-                    hint.clone(),
+                    span.clone(),
                 )
             })
             .collect();
         let state = self.lower_all(&givens, span)?;
-        let state_term = if width == 1 {
-            givens[0].clone()
-        } else {
-            Term::new(Tup, givens)
+        let state_value = match width {
+            1 => givens[0].clone(),
+            _ => Value::tuple(givens),
         };
-        let body = Term::new(Apply::default(), (function.clone(), [state_term]));
+        let body = function.apply(&state_value);
         let next = self.lower(&body, span)?;
         if self.nodes[next].width != width {
+            let to = self.nodes[next].width;
             return Err(LowerError::LoopWidth {
                 from: width,
-                to: self.nodes[next].width,
+                to,
                 span: span.clone(),
             });
         }
@@ -365,13 +367,13 @@ impl<'s> Lowering<'s> {
 
         let children = std::iter::once(count).chain(init.iter().copied()).collect();
         let iterate = self.push(Op::Iterate(loop_index), children, width, Stage::Pixel, span);
-        self.loops_made
-            .push((count, init, function.clone(), iterate));
+        self.loops_made.push((count, init, function.id(), iterate));
+        self.alive.push(function.clone());
         Ok(iterate)
     }
 
     /// The child of a sample or a filter read: a time that does not depend on `p`.
-    fn lower_time(&mut self, time: &Term, what: &str, span: &Span) -> Result<NodeId, LowerError> {
+    fn lower_time(&mut self, time: &Value, what: &str, span: &Span) -> Result<NodeId, LowerError> {
         let time = self.lower(time, span)?;
         if self.nodes[time].stage == Stage::Pixel || self.nodes[time].width != 1 {
             return Err(LowerError::TimeOfPosition {
@@ -384,41 +386,34 @@ impl<'s> Lowering<'s> {
 
     fn lower_sample(
         &mut self,
-        sample: &Sample,
-        time: &Term,
+        feature: std::sync::Arc<str>,
+        time: &Value,
         span: &Span,
     ) -> Result<NodeId, LowerError> {
-        let time = self.lower_time(time, &sample.feature, span)?;
+        let time = self.lower_time(time, &feature, span)?;
         let stage = self.nodes[time].stage.max(Stage::Track);
-        Ok(self.push(
-            Op::Sample(sample.feature.clone()),
-            vec![time],
-            1,
-            stage,
-            span,
-        ))
+        Ok(self.push(Op::Sample(feature), vec![time], 1, stage, span))
     }
 
     /// A filter read: its signal becomes a program of the signal time, tabulated per track.
     fn lower_filtered(
         &mut self,
-        filtered: &Filtered,
-        children: &[Term],
+        filter: &'static dyn Filter,
+        children: &[Value],
         span: &Span,
     ) -> Result<NodeId, LowerError> {
-        let filter = filtered.filter;
         let names = filter.parameters();
         let parameters = names
             .iter()
             .zip(children)
-            .map(|(&parameter, term)| {
-                let term = term.clone().reduce();
-                number(&term).ok_or_else(|| LowerError::Parameter {
+            .map(|(&parameter, value)| match value.view() {
+                View::Number(x) => Ok(x),
+                _ => Err(LowerError::Parameter {
                     filter: filter.name(),
                     parameter,
-                    term: term.to_string(),
+                    term: value.describe(),
                     span: span.clone(),
-                })
+                }),
             })
             .collect::<Result<Vec<f32>, _>>()?;
         let (signal, time) = (&children[names.len()], &children[names.len() + 1]);
@@ -444,17 +439,11 @@ impl<'s> Lowering<'s> {
     fn lower_signal(
         &mut self,
         filter: &'static str,
-        signal: &Term,
+        signal: &Value,
         span: &Span,
     ) -> Result<Program, LowerError> {
-        let time = Given::term(
-            Role::SignalTime,
-            Hint {
-                name: None,
-                span: span.clone(),
-            },
-        );
-        let applied = Term::new(Apply::default(), (signal.clone(), [time]));
+        let time = Value::given(Role::SignalTime, span.clone());
+        let applied = signal.apply(&time);
         let mut lowering = Lowering::new(Mode::Signal, self.signals);
         let result = lowering.lower(&applied, span)?;
         let width = lowering.nodes[result].width;
@@ -481,33 +470,4 @@ fn same_signal(a: &Signal, b: &Signal) -> bool {
             .iter()
             .zip(&b.program.nodes)
             .all(|(x, y)| same_node(x, y))
-}
-
-/// The hint of a node written in the source, for the symbols that carry one.
-fn hint(term: &Term) -> Option<&Hint> {
-    None.or_else(|| term.get::<Lam>().map(|(l, _)| &l.0))
-        .or_else(|| term.get::<Prim>().map(|(p, _)| &p.hint))
-        .or_else(|| term.get::<Iterate>().map(|(i, _)| &i.0))
-        .or_else(|| term.get::<Given>().map(|(g, _)| &g.hint))
-        .or_else(|| term.get::<Sample>().map(|(s, _)| &s.hint))
-        .or_else(|| term.get::<Filtered>().map(|(f, _)| &f.hint))
-}
-
-/// The error for a term in weak head normal form that has no node.
-fn not_a_value(term: &Term, span: &Span) -> LowerError {
-    let span = span.clone();
-    if let Some((lam, _)) = term.get::<Lam>() {
-        let name = lam.0.name.as_deref().unwrap_or("λ").to_string();
-        return LowerError::Function { name, span };
-    }
-    if let Some((_, (head, _))) = term.get::<Apply>() {
-        return LowerError::NotAFunction {
-            head: head.to_string(),
-            span,
-        };
-    }
-    LowerError::NotAValue {
-        term: term.to_string(),
-        span,
-    }
 }

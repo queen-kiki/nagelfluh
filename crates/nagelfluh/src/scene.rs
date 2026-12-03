@@ -1,13 +1,15 @@
-//! A scene from source text: parse in an environment of the track's features, lower to a
-//! residual program, and run its frame stage. The one entry point for a caller.
+//! A scene from source text: parse in an environment of the track's features, check that it is a
+//! distance (`Num 1`), evaluate, lower to a residual program, and run its frame stage. The one entry point for a caller.
 
 use std::ops::Range;
 
 use crate::{
     environment::Environment,
     eval::{self, Features, Inputs, Tables, Values},
+    kernel::{Checker, Term, TypeError, num_type},
     parse::{SyntaxError, parse_in, render},
     residual::{LowerError, Residual, Stage, lower_scene},
+    value::{Value, session},
 };
 
 /// What a scene may read of the track: the names of its features, each a scalar function of
@@ -24,6 +26,8 @@ pub enum CompileError {
     Syntax(Vec<SyntaxError>),
     #[error("empty scene")]
     Empty,
+    #[error(transparent)]
+    Type(#[from] TypeError),
     #[error(transparent)]
     Lower(#[from] LowerError),
 }
@@ -43,6 +47,7 @@ impl CompileError {
     fn span(&self) -> Option<Range<usize>> {
         match self {
             CompileError::Lower(error) => error.span(),
+            CompileError::Type(error) => error.span.clone(),
             _ => None,
         }
     }
@@ -64,7 +69,21 @@ pub fn compile(source: &str, track: &Track) -> Result<Residual, CompileError> {
     let term = parse_in(source, &environment)
         .map_err(CompileError::Syntax)?
         .ok_or(CompileError::Empty)?;
-    Ok(lower_scene(&term)?)
+    lower(&term)
+}
+
+/// Checks a parsed scene against `Num 1`, evaluates it and lowers its value, in one evaluation
+/// session.
+pub fn lower(term: &Term) -> Result<Residual, CompileError> {
+    session(|| {
+        let mut checker = Checker::new();
+        let ty = checker.infer(term)?;
+        checker.convert(&ty, &num_type(1)).map_err(|_| TypeError {
+            message: format!("a distance is a Num 1, found {}", checker.show(&ty)),
+            span: term.span(),
+        })?;
+        Ok(lower_scene(&Value::evaluate(term))?)
+    })
 }
 
 impl Residual {
