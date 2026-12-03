@@ -2,7 +2,7 @@
 
 use super::{Builtin, Kind};
 
-pub static STANDARD: [Builtin; 29] = [
+pub static STANDARD: &[Builtin] = &[
     Builtin {
         name: "add",
         kind: Kind::Map2(|a, b| a + b),
@@ -119,6 +119,12 @@ pub static STANDARD: [Builtin; 29] = [
         name: "mod",
         kind: Kind::Map2(|a, b| a - b * (a / b).floor()),
         wgsl: "({0} - {1} * floor({0} / {1}))",
+    },
+    // `step edge x`: 1 where x >= edge, else 0, as in WGSL.
+    Builtin {
+        name: "step",
+        kind: Kind::Map2(|edge, x| if x >= edge { 1.0 } else { 0.0 }),
+        wgsl: "step({0}, {1})",
     },
     Builtin {
         name: "clamp",
