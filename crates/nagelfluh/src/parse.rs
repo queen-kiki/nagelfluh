@@ -25,6 +25,7 @@
 //!
 //! logos lexes, chumsky parses into an `Ast`, `resolve` turns names into de Bruijn indices and
 //! free names into the terms of the `Environment`, ariadne renders the errors.
+//! Over 300 lines: one grammar and its name resolution.
 
 use crate::{
     environment::Environment,
@@ -152,6 +153,7 @@ impl<'s> Ast<'s> {
     }
 }
 
+/// Over 60 lines: one grammar, a rule per line, read top to bottom as the table above.
 fn grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, extra::Err<Rich<'t, Tok<'s>>>>
 where
     I: ValueInput<'t, Token = Tok<'s>, Span = SimpleSpan>,

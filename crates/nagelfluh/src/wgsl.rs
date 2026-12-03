@@ -2,6 +2,7 @@
 //! declaration of the struct of uniforms it reads, which the frame stage fills. Every pixel
 //! node is one `let`, so a shared node is computed once. How the text is spliced into a shader
 //! is the caller's business. Knows the residual program, not the renderer.
+//! Over 300 lines: the emitter of every op and of loops, which share one naming of nodes.
 
 use std::{collections::HashMap, fmt::Write, ops::Range};
 
