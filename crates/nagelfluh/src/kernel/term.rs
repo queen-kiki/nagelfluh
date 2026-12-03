@@ -145,6 +145,12 @@ impl Term {
         Some((&node.sym, &node.children))
     }
 
+    /// Identifies this node in memory: two terms with the same address are the same node.
+    /// Valid while the term is alive.
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0) as *const () as usize
+    }
+
     /// How many binders this term puts around its children.
     pub fn binders(&self) -> i32 {
         self.0.binders()

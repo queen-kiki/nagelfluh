@@ -4,12 +4,14 @@ use std::fmt::{self, Formatter};
 
 use super::{
     elim::{Elim, Intro},
+    hint::Hint,
     term::{Symbol, Term},
 };
 
-/// λ. The child is the body.
-#[derive(PartialEq, Clone, Debug)]
-pub struct Lam;
+/// λ. The child is the body. The hint keeps the name it was written with; the de Bruijn index
+/// is what counts, so two λs that differ only in their hints are equal.
+#[derive(PartialEq, Clone, Debug, Default)]
+pub struct Lam(pub Hint);
 
 impl Symbol for Lam {
     type Children = Term;

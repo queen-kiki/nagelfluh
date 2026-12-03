@@ -6,13 +6,15 @@
 mod atom;
 mod elim;
 mod function;
+mod hint;
 mod param;
 mod term;
 mod tuple;
 
-pub use atom::{Int, Lit};
+pub use atom::{Float, Int, Lit};
 pub use elim::{Elim, Intro};
 pub use function::{Apply, Lam};
+pub use hint::Hint;
 pub use param::Param;
 pub use term::{Children, Node, Symbol, Term};
 pub use tuple::{Project, Tup};

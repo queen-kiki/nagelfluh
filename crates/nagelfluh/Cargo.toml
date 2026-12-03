@@ -7,6 +7,10 @@ edition = "2024"
 # settles that signature.
 autotests = false
 
+[[test]]
+name = "arithmetic"
+path = "tests/arithmetic.rs"
+
 [dependencies]
 ariadne = "0.6.0"
 chumsky = "0.14.2"
