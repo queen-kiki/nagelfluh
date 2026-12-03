@@ -82,6 +82,9 @@ struct Lowering<'s> {
     by_structure: HashMap<(Key, Vec<NodeId>), NodeId>,
     /// Every term remembered by address, kept alive so no address is reused.
     alive: Vec<Term>,
+    /// Each loop by what makes it: count, initial state, function, and its iterate node. A
+    /// substituted copy of a stuck iterate finds its loop here.
+    loops_made: Vec<(NodeId, Vec<NodeId>, Term, NodeId)>,
     signals: &'s mut Vec<Signal>,
 }
 
@@ -94,6 +97,7 @@ impl<'s> Lowering<'s> {
             by_address: HashMap::new(),
             by_structure: HashMap::new(),
             alive: Vec::new(),
+            loops_made: Vec::new(),
             signals,
         }
     }
@@ -316,6 +320,13 @@ impl<'s> Lowering<'s> {
         let init = self.lower(init, span)?;
         let width = self.nodes[init].width;
         let init = self.scalars(init, span);
+        let made = self
+            .loops_made
+            .iter()
+            .find(|(c, i, f, _)| *c == count && *i == init && f == function);
+        if let Some(&(_, _, _, iterate)) = made {
+            return Ok(iterate);
+        }
 
         let loop_index = self.loops.len();
         self.loops.push(Loop::default());
@@ -352,8 +363,11 @@ impl<'s> Lowering<'s> {
         let next = self.scalars(next, span);
         self.loops[loop_index] = Loop { state, next };
 
-        let children = std::iter::once(count).chain(init).collect();
-        Ok(self.push(Op::Iterate(loop_index), children, width, Stage::Pixel, span))
+        let children = std::iter::once(count).chain(init.iter().copied()).collect();
+        let iterate = self.push(Op::Iterate(loop_index), children, width, Stage::Pixel, span);
+        self.loops_made
+            .push((count, init, function.clone(), iterate));
+        Ok(iterate)
     }
 
     /// The child of a sample or a filter read: a time that does not depend on `p`.
