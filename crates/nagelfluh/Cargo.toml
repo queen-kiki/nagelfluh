@@ -11,10 +11,15 @@ autotests = false
 name = "arithmetic"
 path = "tests/arithmetic.rs"
 
+[[test]]
+name = "evaluate"
+path = "tests/evaluate.rs"
+
 [dependencies]
 ariadne = "0.6.0"
 chumsky = "0.14.2"
 logos = "0.16.1"
+thiserror = "2"
 
 [dev-dependencies]
 rustyline = "19.0.0"
