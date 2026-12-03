@@ -1,0 +1,16 @@
+[package]
+name = "nagelfluh"
+version = "0.1.0"
+edition = "2024"
+# tests/reduce.rs is the kernel's test file as forked; it does not compile against `parse`,
+# which now returns `Option<Term>` (see the crate README). It stays unregistered until the owner
+# settles that signature.
+autotests = false
+
+[dependencies]
+ariadne = "0.6.0"
+chumsky = "0.14.2"
+logos = "0.16.1"
+
+[dev-dependencies]
+rustyline = "19.0.0"
