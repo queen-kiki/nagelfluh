@@ -9,9 +9,10 @@ use crate::{
     kernel::{Apply, Float, Hint, Lam, Param, Symbol, Term},
 };
 
-/// Counts above this stay a loop instead of being unrolled, so a large literal count does not
-/// grow the term without bound.
-pub const MAX_UNROLL: f32 = 1024.0;
+/// Counts above this stay a loop instead of being unrolled. Kept small because of reduction
+/// time: the kernel copies on substitution, so each unrolled step multiplies the work by the
+/// number of uses of the state (a mandelbulb takes about 0.1 s for one step, 60 s for two).
+pub const MAX_UNROLL: f32 = 2.0;
 
 /// Children `[count, function, initial value]`.
 #[derive(PartialEq, Clone, Debug, Default)]

@@ -1,10 +1,8 @@
 //! The mandelbulb of `scenes/mandelbulb.nf` against a direct Rust implementation of the same
 //! distance estimator.
 //!
-//! With its literal count of 8 the scene does not reduce in reasonable time (the kernel copies
-//! on substitution; see the README, "Sharing"), so the tests run it with the count replaced:
-//! one unrolled step, and eight steps through a count the reduction cannot fold, which lowers
-//! to a loop.
+//! Its count of 8 is above `MAX_UNROLL`, so the iterate lowers to a loop. One test replaces the
+//! count by 1, which unrolls.
 
 use nagelfluh::{
     residual::{Op, Residual},
@@ -19,18 +17,19 @@ const MANDELBULB_TOLERANCE: f32 = 1e-4;
 const SOURCE: &str = include_str!("../scenes/mandelbulb.nf");
 const LITERAL_COUNT: &str = "iterations = 8;";
 
-/// A constant bass, so its smoothing is the same constant and the power is 8 + 2 * 0.5.
-const BASS: f32 = 0.5;
-const POWER: f32 = 9.0;
+/// A constant band level in dB, so its smoothing is the same constant: halfway between -70 and
+/// -30 dB, so the power is 6 + 4 * 0.5.
+const BAND_DECIBELS: f32 = -50.0;
+const POWER: f32 = 8.0;
 const BAILOUT: f32 = 2.0;
 
 fn features(_: &str, _: f32) -> f32 {
-    BASS
+    BAND_DECIBELS
 }
 
 fn track() -> Track {
     Track {
-        features: vec!["bass".into()],
+        features: vec!["mel_2".into()],
         duration_seconds: 1.0,
     }
 }
@@ -117,8 +116,7 @@ fn one_unrolled_step_agrees_and_validates() {
 
 #[test]
 fn eight_steps_as_a_loop_agree_and_validate() {
-    // `0.0 * t` is not folded, so the count is a frame-stage value and the iterate a loop.
-    let residual = with_count("floor (8.0 + 0.0 * t)");
+    let residual = with_count("8");
     assert!(
         residual
             .program
@@ -134,7 +132,7 @@ fn eight_steps_as_a_loop_agree_and_validate() {
 #[test]
 fn power_follows_the_smoothed_feature() {
     let residual = with_count("1");
-    let rising = |_: &str, time: f32| if time < 0.5 { 0.0 } else { 1.0 };
+    let rising = |_: &str, time: f32| if time < 0.5 { -70.0 } else { -30.0 };
     let tables = residual.tabulate(&track(), &rising);
     let early = residual.distance(POINTS[2], 0.4, &rising, &tables);
     let late = residual.distance(POINTS[2], 1.0, &rising, &tables);

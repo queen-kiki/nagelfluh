@@ -33,6 +33,23 @@ radius = 1.0 + 0.2 * smooth 0.1 bass t;
 length p - radius
 ```
 
+## Writing a scene
+
+A scene is a `.nf` file: definitions, then a term whose value is a distance (one number) at the
+position `p`. Features of the track are functions of time, read at `t`; in viz they are named as
+in `crates/app/README.md` (`rms t`, `mel_2 t`, `onset_strength t`). Feature values are raw (mel
+bands in dB, onset strength up to about 10), so map them to 0..1 with `clamp`. Filters make them
+move smoothly: `smooth seconds feature t`, `envelope attack release feature t`.
+
+```text
+kick = clamp (envelope 0.01 0.35 onset_strength t / 6.0) 0.0 1.0;
+box = size => q = abs p - size; length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0;
+box ((0.35, 0.35, 0.35) * (1.0 + 0.4 * kick))
+```
+
+`scenes/mandelbulb.nf` (power on smoothed `mel_2`) and `scenes/kick_box.nf` (onsets kick a carved
+box and its satellites) are examples. In the window, `--graph` reloads the file on save.
+
 ## Model
 
 - Position, time and features are givens: symbols with no rule. A builtin is a symbol whose rule
@@ -44,7 +61,8 @@ length p - radius
 - The stage of a node follows from what it depends on: `p` is the pixel stage (WGSL), `t` and
   features the frame stage (CPU, once per frame, entering the shader as uniforms), the signal time
   of a filter the track stage (once per edit), nothing the constant stage (folded).
-- `iterate n f z` unrolls when `n` is a whole number up to `MAX_UNROLL` (1024); otherwise it stays
+- `iterate n f z` unrolls when `n` is a whole number up to `MAX_UNROLL` (2, for reduction time, see
+  "Sharing"); otherwise it stays
   stuck, holding `f`, and becomes a WGSL `for` loop with a named bound.
 - `smooth seconds signal time` and `envelope attack release signal time` read a filtered signal.
   The signal, a function of time, is tabulated over the track at `TABLE_RATE` (240 Hz) once per
@@ -82,8 +100,8 @@ an unrolled loop is reduced `k^n` times after `n` steps. `iterate 12 (x => x * x
 nodes as a DAG; `Term::reduce` takes 5.0 s and prints a normal form of 4.25 million characters.
 Lowering reduces with a walk memoised by term address and hash-conses nodes by structure, so the
 residual DAG is small, but the kernel's `whnf`, called inside rules, is not memoised.
-`scenes/mandelbulb.nf` with its literal count of 8 does not finish; with 1 step it lowers in about
-0.1 s and with 2 steps in about 60 s. As a loop (count not folded) all 8 steps lower in 5 ms.
+An unrolled mandelbulb step lowers in about 0.1 s, two in about 60 s, so `MAX_UNROLL` is 2 and
+`scenes/mandelbulb.nf`'s count of 8 lowers to a loop, in 5 ms.
 
 ### Program of a scene
 

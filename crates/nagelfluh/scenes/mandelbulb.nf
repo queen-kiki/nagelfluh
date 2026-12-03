@@ -1,8 +1,10 @@
 // Mandelbulb distance estimate (Hart, Quilez): z -> z^power + p in spherical coordinates,
-// with the running derivative dr. The power breathes with the smoothed bass.
+// with the running derivative dr. The power breathes with the smoothed bass: mel band 2, in dB,
+// mapped from -70..-30 dB to 0..1.
 
 iterations = 8;
-power = 8.0 + 2.0 * smooth 0.25 bass t;
+bass = clamp ((smooth 0.3 mel_2 t + 70.0) / 40.0) 0.0 1.0;
+power = 6.0 + 4.0 * bass;
 bailout = 2.0;
 
 // One step on the state (z.x, z.y, z.z, dr). Past the bailout the state is kept as it is, in

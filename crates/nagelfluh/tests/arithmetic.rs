@@ -114,7 +114,12 @@ fn definitions() {
 #[test]
 fn iterate_with_a_literal_count_unrolls() {
     check(&[
-        ("iterate 3 (x => x * 2.0) 1.0", "8.0"),
+        ("iterate 2 (x => x * 2.0) 1.0", "4.0"),
+        // Above `MAX_UNROLL` a literal count stays a loop.
+        (
+            "iterate 3 (x => x * 2.0) t",
+            "iterate(3, λ. mul(0, 2.0), t)",
+        ),
         ("iterate 0 (x => x * 2.0) t", "t"),
         ("iterate 2 (x => x * x) t", "mul(mul(t, t), mul(t, t))"),
         ("iterate 2 (z => (z.1, z.0 + z.1)) (0.0, 1.0)", "(1.0, 2.0)"),
