@@ -32,6 +32,7 @@ use crate::{
     },
     residual::Stage,
     scene::{CompileError, Compiled, Source, compile},
+    type_names::TypeNames,
 };
 
 /// The key of the provided result, and of a function's.
@@ -304,6 +305,7 @@ pub fn editor_graph(source: &str, host: &Host) -> Result<EditorGraph, EditorErro
         identities: RefCell::new(identities),
         inputs,
         given_records,
+        type_names: TypeNames::of(host, outline.uses.iter().map(|used| &used.name)),
     };
     let mut graph = builder.program(builder.outline);
     graph.errors = errors;
@@ -414,9 +416,16 @@ struct Builder<'a> {
     inputs: Option<Inputs>,
     /// The definitions whose value is a `given`, with the labels written in it.
     given_records: Vec<(String, Vec<String>)>,
+    /// The names the used modules give to types.
+    type_names: TypeNames,
 }
 
 impl Builder<'_> {
+    /// A type as the editor shows it: by the name a used module gives it, else `shown`.
+    fn shown(&self, type_of: &Term) -> String {
+        shown_named(type_of, &self.type_names)
+    }
+
     /// The graph of the whole program: inputs, definitions, result.
     fn program(&self, outline: &Outline) -> EditorGraph {
         let mut graph = EditorGraph::default();
@@ -540,7 +549,7 @@ impl Builder<'_> {
                     title: label.clone(),
                     callee: None,
                     inputs: Vec::new(),
-                    ty: shown(&type_of),
+                    ty: self.shown(&type_of),
                     kind,
                     role,
                     depends: vec![label.clone()],
@@ -552,7 +561,7 @@ impl Builder<'_> {
                     findings: Vec::new(),
                     probe: None,
                     staged: label.clone(),
-                    labels: record_labels(&type_of),
+                    labels: record_labels(&type_of, &self.type_names),
                     outlets: Vec::new(),
                     alternatives: Vec::new(),
                 }
@@ -691,7 +700,7 @@ impl Builder<'_> {
             (Some(call), Some(index)) => self.alternatives(call, scope, index),
             _ => Vec::new(),
         };
-        let labels = record_labels(&written.type_of);
+        let labels = record_labels(&written.type_of, &self.type_names);
         let outlets = match (labels.is_empty(), written.index) {
             (false, Some(_)) => self.outlets(&written.key, &labels),
             _ => Vec::new(),
@@ -701,7 +710,7 @@ impl Builder<'_> {
             title,
             callee,
             inputs,
-            ty: shown(&written.type_of),
+            ty: self.shown(&written.type_of),
             kind,
             role,
             depends: Vec::new(),
@@ -743,7 +752,7 @@ impl Builder<'_> {
             title: call.head.clone(),
             callee: Some(call.head.clone()),
             inputs: self.call_rows(call, scope, &key, index),
-            ty: shown(&type_of),
+            ty: self.shown(&type_of),
             kind,
             role,
             depends,
@@ -755,7 +764,7 @@ impl Builder<'_> {
             findings: self.findings_in(&span),
             probe: None,
             staged,
-            labels: record_labels(&type_of),
+            labels: record_labels(&type_of, &self.type_names),
             outlets: Vec::new(),
             alternatives: index.map_or_else(Vec::new, |i| self.alternatives(call, scope, i)),
             key,
@@ -779,7 +788,7 @@ impl Builder<'_> {
             .iter()
             .filter_map(|word| tuple(word).ok())
             .map(|alternative| {
-                let domain = dom(&alternative).map_or(String::new(), |d| shown(&d));
+                let domain = dom(&alternative).map_or(String::new(), |d| self.shown(&d));
                 let argument = argument_type.as_ref().and_then(|t| self.unknown_of(t));
                 let takes = argument.is_some_and(|a| {
                     apply(&alternative, &a).is_ok_and(|r| !alternatives(&r).is_empty())
@@ -1295,6 +1304,15 @@ pub fn shown(type_of: &Term) -> String {
     print(&widened(type_of))
 }
 
+/// `shown`, a type that `names` names exactly by that name.
+fn shown_named(type_of: &Term, names: &TypeNames) -> String {
+    let widened = widened(type_of);
+    match names.name(&widened) {
+        Some(name) => name.to_owned(),
+        None => print(&widened),
+    }
+}
+
 fn widened(term: &Term) -> Term {
     let words: Vec<Term> = alternatives(term)
         .iter()
@@ -1430,11 +1448,11 @@ fn read_keys(names: &[String], scope: &[Bound]) -> Vec<String> {
 }
 
 /// The labels of a record type with their shown types, those of its first alternative.
-fn record_labels(type_of: &Term) -> Vec<(String, String)> {
+fn record_labels(type_of: &Term, names: &TypeNames) -> Vec<(String, String)> {
     crate::host::labels(type_of)
         .into_iter()
         .map(|label| {
-            let ty = get(type_of, &label).map_or(String::new(), |t| shown(&t));
+            let ty = get(type_of, &label).map_or(String::new(), |t| shown_named(&t, names));
             (label, ty)
         })
         .collect()

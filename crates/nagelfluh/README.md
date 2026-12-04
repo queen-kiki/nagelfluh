@@ -259,7 +259,9 @@ scene, without the scene itself. An unbound name a native module or a file loade
 (`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` (served from `modules::DIRECTORY`) holds signed distance functions, rotations and a
 smooth minimum. `modules/math.nf` names the types `Vec2`, `Vec3` and `Vec4`; `modules/std.nf` provides it
 as `std.math`. A record whose content is on several levels is `LabelOverLevels`, so a module
-provided inside another holds types only or values only. `tests/modules.rs` checks all of this.
+provided inside another holds types only or values only. `type_names.rs` collects the types the
+used modules provide under labels, at any depth; the editor's graph shows a checked type that is
+exactly one of them by that label alone. `tests/modules.rs` checks all of this.
 
 ## Scenes
 

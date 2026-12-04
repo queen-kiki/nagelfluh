@@ -615,3 +615,18 @@ fn a_function_of_a_module_file_has_its_parameter_names() {
         .collect();
     assert_eq!(names, ["pos", "r"]);
 }
+
+#[test]
+fn a_type_a_used_module_names_is_shown_by_that_name() {
+    let host = Host::new().with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+    let source = "use std;
+open given (p: (Num, Num, Num), t: Num);
+half = p * 0.5;
+provide length half";
+    let graph = editor_graph(source, &host).unwrap();
+    assert_eq!(node(&graph, "half").ty, "Vec3");
+    assert_eq!(node(&graph, RESULT).ty, "Num");
+    let plain = "open given (p: (Num, Num, Num), t: Num);\nhalf = p * 0.5;\nprovide length half";
+    let graph = editor_graph(plain, &Host::new()).unwrap();
+    assert_eq!(node(&graph, "half").ty, "Num, Num, Num");
+}

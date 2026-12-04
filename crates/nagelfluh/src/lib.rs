@@ -11,5 +11,6 @@ pub mod modules;
 pub mod parse;
 pub mod residual;
 pub mod scene;
+pub mod type_names;
 pub mod value;
 pub mod wgsl;
