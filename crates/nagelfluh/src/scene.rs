@@ -79,6 +79,36 @@ pub fn lower(term: &Term) -> Result<Residual, CompileError> {
     lower_in(term, &Environment::new(&[]))
 }
 
+/// The editor's graph of a source in `environment`.
+pub fn editor_graph(
+    source: &str,
+    environment: &Environment,
+) -> Result<crate::editor::EditorGraph, CompileError> {
+    let term = parse_in(source, environment)
+        .map_err(CompileError::Syntax)?
+        .ok_or(CompileError::Empty)?;
+    session(|| {
+        let mut checker = checker_in(environment);
+        Ok(crate::editor::graph(&term, &mut checker)?)
+    })
+}
+
+/// A closed term of any type checked, evaluated and lowered: an editor node's probe.
+pub fn lower_probe(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
+    session(|| {
+        checker_in(environment).infer(term)?;
+        Ok(crate::residual::lower_value(&Value::evaluate(term))?)
+    })
+}
+
+/// A checker whose `add` (if the environment has one) adds variable widths.
+fn checker_in(environment: &Environment) -> Checker {
+    match environment.lookup("add", 0..0) {
+        Some(add) => Checker::with_nat_add(add),
+        None => Checker::new(),
+    }
+}
+
 /// As `lower`, with the names of `environment`; its `add` adds variable widths.
 pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
     session(|| {

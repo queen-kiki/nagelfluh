@@ -13,6 +13,10 @@ name = "arithmetic"
 path = "tests/arithmetic.rs"
 
 [[test]]
+name = "editor"
+path = "tests/editor.rs"
+
+[[test]]
 name = "evaluate"
 path = "tests/evaluate.rs"
 

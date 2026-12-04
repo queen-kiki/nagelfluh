@@ -114,6 +114,20 @@ operator's or a filter's parameter it is read at its boxed value; a change rewri
 and re-tabulates what depends on it. `Residual::knobs` lists them (place, value, control),
 `Residual::frame_with_knobs` evaluates with values set.
 
+## The editor's graph
+
+`scene::editor_graph(source, environment)` gives the program as plain data for the node editor
+(`editor.rs`): one node per definition and the result, keyed by name. A value that is one
+application of a declared constant (an operator, a reader, a filter, a host's function) has the
+constant's parameters as rows, each with its type, its control, and its feed: another node, a
+knob (the inline control), a plain literal, a function's parameter, or a larger expression as
+text. Any other value (plain arithmetic, tuples) is one node showing its text, with a row per
+definition and knob it reads. A function definition carries its inside as an inner graph with its
+parameters as boundaries. Per node: the type, the kind for colouring (field, number, signal,
+track, record, function), what it can show live (a value per frame, a whole-track curve,
+nothing), and a probe: the program up to the definition, returning it, which
+`scene::lower_probe` lowers so a host can show the value.
+
 ## Program of a scene
 
 - The stage of a node follows from what it depends on: `p` is the pixel stage (WGSL), `t` and
