@@ -10,7 +10,7 @@ use std::{collections::HashMap, fmt::Write};
 use crate::{
     builtin::wgsl_of,
     eval::Values,
-    residual::{Node, NodeId, Op, Program, Residual, Stage, wgsl_type},
+    residual::{Node, NodeId, Op, Parameter, Program, Residual, Stage, wgsl_type},
 };
 
 const AXES: [&str; 4] = ["x", "y", "z", "w"];
@@ -65,23 +65,58 @@ pub fn emit(
     uniform_struct: &str,
 ) -> Result<Shader, EmitError> {
     let program = &residual.program;
-    let (uniforms, size_bytes) = layout(program);
+    let parameters = &residual.parameters;
+    emit_result(
+        program,
+        program.result,
+        parameters,
+        function,
+        uniform_struct,
+    )
+}
+
+/// The WGSL of `Program::functions[index]`, a function a primitive is given, named `function`,
+/// taking its parameters and a struct named `uniform_struct`.
+pub fn emit_function(
+    program: &Program,
+    index: usize,
+    function: &str,
+    uniform_struct: &str,
+) -> Result<Shader, EmitError> {
+    let of = &program.functions[index];
+    emit_result(program, of.result, &of.parameters, function, uniform_struct)
+}
+
+/// The function computing the node `result` from `parameters` and the uniforms it reads; only
+/// the pixel nodes `result` depends on are emitted.
+fn emit_result(
+    program: &Program,
+    result: NodeId,
+    parameters: &[Parameter],
+    function: &str,
+    uniform_struct: &str,
+) -> Result<Shader, EmitError> {
+    let live = live(program, result);
+    let (uniforms, size_bytes) = layout(program, result, &live);
     let mut emitter = Emitter {
         program,
         scopes: program.scopes(),
+        live,
         uniform_of: uniforms.iter().map(|u| (u.node, u.name.clone())).collect(),
         body: String::new(),
         depth: 1,
     };
     emitter.block(None)?;
-    let result = emitter.expr(program.result)?;
-    let mut parameters = String::new();
-    for parameter in &residual.parameters {
+    let value = emitter.expr(result)?;
+    let mut signature = String::new();
+    for parameter in parameters {
         let ty = wgsl_type(parameter.width).unwrap_or("f32");
-        let _ = write!(parameters, "{}: {ty}, ", parameter.name);
+        let _ = write!(signature, "{}: {ty}, ", parameter.name);
     }
+    let node = &program.nodes[result];
+    let ty = node.wgsl_type().ok_or_else(|| width_error(result, node))?;
     let text = format!(
-        "{}\nfn {function}({parameters}u: {uniform_struct}) -> f32 {{\n{}    return {result};\n}}\n",
+        "{}\nfn {function}({signature}u: {uniform_struct}) -> {ty} {{\n{}    return {value};\n}}\n",
         declaration(uniform_struct, &uniforms),
         emitter.body,
     );
@@ -92,16 +127,35 @@ pub fn emit(
     })
 }
 
-/// The frame- and track-stage nodes the pixel stage reads, with their offsets, and the buffer
-/// size.
-fn layout(program: &Program) -> (Vec<Uniform>, usize) {
+/// Whether each node is one `result` depends on, through children and the bodies of loops.
+fn live(program: &Program, result: NodeId) -> Vec<bool> {
+    let mut live = vec![false; program.nodes.len()];
+    let mut pending = vec![result];
+    while let Some(id) = pending.pop() {
+        if std::mem::replace(&mut live[id], true) {
+            continue;
+        }
+        let node = &program.nodes[id];
+        pending.extend(&node.children);
+        if let Op::Iterate(loop_index) = node.op {
+            let of = &program.loops[loop_index];
+            pending.extend(of.state.iter().chain(&of.next));
+        }
+    }
+    live
+}
+
+/// The frame- and track-stage nodes the live pixel nodes read, with their offsets, and the
+/// buffer size.
+fn layout(program: &Program, result: NodeId, live: &[bool]) -> (Vec<Uniform>, usize) {
     let is_uniform = |id: NodeId| matches!(program.nodes[id].stage, Stage::Track | Stage::Frame);
     let mut fed: Vec<NodeId> = program
         .nodes
         .iter()
-        .filter(|n| n.stage == Stage::Pixel)
-        .flat_map(|n| n.children.iter().copied())
-        .chain([program.result])
+        .zip(live)
+        .filter(|(n, live)| **live && n.stage == Stage::Pixel)
+        .flat_map(|(n, _)| n.children.iter().copied())
+        .chain([result])
         .filter(|&c| is_uniform(c))
         .collect();
     fed.sort_unstable();
@@ -150,6 +204,8 @@ fn declaration(name: &str, uniforms: &[Uniform]) -> String {
 struct Emitter<'p> {
     program: &'p Program,
     scopes: Vec<Option<usize>>,
+    /// The nodes the emitted function depends on.
+    live: Vec<bool>,
     uniform_of: HashMap<NodeId, String>,
     body: String,
     /// Indentation of the next line, in levels.
@@ -164,7 +220,7 @@ impl Emitter<'_> {
     /// The pixel nodes of a loop body, or of the function outside every loop, in order.
     fn block(&mut self, scope: Option<usize>) -> Result<(), EmitError> {
         for (id, node) in self.program.nodes.iter().enumerate() {
-            if node.stage == Stage::Pixel && self.scopes[id] == scope {
+            if node.stage == Stage::Pixel && self.live[id] && self.scopes[id] == scope {
                 self.statement(id, node)?;
             }
         }
@@ -237,7 +293,8 @@ impl Emitter<'_> {
             | Op::Filtered(_)
             | Op::Knob { .. }
             | Op::SignalTime
-            | Op::Handle(_) => {
+            | Op::Handle(_)
+            | Op::Function(_) => {
                 let what = format!("{:?}", node.op);
                 return Err(EmitError::NoWgsl { what, node: id });
             }

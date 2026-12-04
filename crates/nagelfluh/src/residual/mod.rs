@@ -80,6 +80,8 @@ pub enum Op {
     /// The whole-track value `Residual::handles[i]`: one atom and no number, read by a
     /// primitive's CPU realisation.
     Handle(usize),
+    /// `Program::functions[i]`, a function a primitive is given: one atom and no number.
+    Function(usize),
 }
 
 /// How to compute a whole-track value, once per edit, by the host.
@@ -145,12 +147,21 @@ pub struct Node {
     pub stage: Stage,
 }
 
+/// A function a primitive is given: its result, a node of the pixel stage, and the pixel inputs
+/// it is a function of, which no other node of the program reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    pub result: NodeId,
+    pub parameters: Vec<Parameter>,
+}
+
 /// Nodes in topological order: every child comes before its parent.
 #[derive(Clone, Debug)]
 pub struct Program {
     pub nodes: Vec<Node>,
     pub result: NodeId,
     pub loops: Vec<Loop>,
+    pub functions: Vec<Function>,
 }
 
 /// A parameter of the pixel stage's function: a pixel input's source, by name and width.

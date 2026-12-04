@@ -10,6 +10,10 @@ name = "open"
 path = "tests/open.rs"
 
 [[test]]
+name = "opened"
+path = "tests/opened.rs"
+
+[[test]]
 name = "semiring"
 path = "tests/semiring.rs"
 

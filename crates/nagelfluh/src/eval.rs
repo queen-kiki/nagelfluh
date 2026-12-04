@@ -241,7 +241,7 @@ impl Evaluation<'_, '_> {
                 vec![self.inputs.knobs.get(*index).copied().unwrap_or(*value)]
             }
             Op::SignalTime => vec![self.signal_time],
-            Op::Handle(_) => Vec::new(),
+            Op::Handle(_) | Op::Function(_) => Vec::new(),
         };
         self.values[id] = value;
     }

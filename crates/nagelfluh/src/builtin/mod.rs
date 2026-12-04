@@ -7,6 +7,8 @@
 //!   of base types it is given) or the host supplies it; with a result of a base type, when it
 //!   has a `track` realisation, which the kernel never runs. Its `widths` (or its declared types)
 //!   give the result width, a value of a base type one atom;
+//! - a parameter that is a function from numbers to numbers takes a function, which the kernel
+//!   opens on fresh numbers (`kernel/opened.rs`); its width is one atom;
 //! - a constant with a `filter` realisation is a filter function over a host's `Filter`: the
 //!   numbers before its function parameter are the filter's, the signal is the function, the
 //!   time the last.
@@ -38,6 +40,8 @@ pub struct ModuleConstant {
     pub name: String,
     pub constant: Constant,
     pub parameter_types: Vec<Option<Term>>,
+    /// For each parameter that is a function of numbers, how many it takes.
+    pub parameter_functions: Vec<Option<usize>>,
     pub result_type: Option<Term>,
 }
 
@@ -131,17 +135,31 @@ impl Primitive for ModuleConstant {
         self.parameter_types.get(index).cloned().flatten()
     }
 
+    fn parameter_function(&self, index: usize) -> Option<usize> {
+        self.parameter_functions.get(index).copied().flatten()
+    }
+
     fn result_type(&self) -> Option<Term> {
         self.result_type.clone()
     }
 }
 
-/// The atoms of a value of a declared type: its numbers, or one for a base type.
+/// The atoms of a value of a declared type: its numbers, or one for a base type or a function.
 fn width_of(ty: &Type) -> Option<usize> {
     match ty {
         Type::Num(width) => Some(*width),
-        Type::Named(_) => Some(1),
-        Type::Function { .. } => None,
+        Type::Named(_) | Type::Function { .. } => Some(1),
+    }
+}
+
+/// How many numbers a function of numbers to numbers takes; `None` for any other type.
+fn function_of_numbers(ty: &Type) -> Option<usize> {
+    match ty {
+        Type::Function { parameter, result } => match (&**parameter, &**result) {
+            (Type::Num(takes), Type::Num(_)) => Some(*takes),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -207,7 +225,7 @@ pub enum Unmapped {
     DefinitionSyntax { errors: Vec<SyntaxError> },
     /// A definition that does not run to a value without errors.
     DefinitionRuns { findings: Vec<Finding> },
-    /// A parameter or result that is a function, outside a filter's signal.
+    /// A result that is a function, or a parameter that is one not from numbers to numbers.
     Function { parameter: String },
     /// A `Type::Named` that is no base type of the module or of those it requires.
     UnknownType { name: String },
@@ -272,10 +290,19 @@ fn as_builtin(
     constant: &Constant,
     types: BaseTypes,
 ) -> Result<Term, Unmapped> {
+    let parameter_functions: Vec<Option<usize>> = constant
+        .parameters
+        .iter()
+        .map(|p| function_of_numbers(&p.ty))
+        .collect();
     let parameter_types = constant
         .parameters
         .iter()
-        .map(|p| type_atom(&p.ty, &p.name, types))
+        .zip(&parameter_functions)
+        .map(|(p, function)| match function {
+            Some(_) => Ok(None),
+            None => type_atom(&p.ty, &p.name, types),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let result_type = type_atom(&constant.result, "result", types)?;
     let realisations = &constant.realisations;
@@ -293,6 +320,7 @@ fn as_builtin(
         name: name.to_owned(),
         constant: constant.clone(),
         parameter_types,
+        parameter_functions,
         result_type,
     })))
 }

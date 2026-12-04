@@ -3,7 +3,8 @@
 //! a handle (an unknown value of a base type the language cannot look into, by identity), a
 //! computed node (a primitive on values, maybe one component of a vector result, maybe one value
 //! of such a base type), a number of
-//! the final state of a loop, a knob, a filtered signal read at a time, or something lowering
+//! the final state of a loop, a knob, a filtered signal read at a time, a function a primitive
+//! was given, or something lowering
 //! does not take, said as printed. The residual program sees values only
 //! through this module; a different kernel provides the same `Value` and `View`.
 
@@ -11,7 +12,8 @@ use std::{ops::Range, sync::Arc};
 
 use crate::kernel::{
     Boxed, Builtin, Closure, Computed, Filter, FilterFunction, Filtered, Iterate, Knob, Literal,
-    LoopOutput, Named, Number, OpaqueType, Primitive, Term, Text, Unknown, alternatives, num_type,
+    LoopOutput, Named, Number, OpaqueType, Opened, Primitive, Term, Text, Unknown, alternatives,
+    num_type,
 };
 
 /// A value: a normal form of the kernel. Cheap to clone; shared by reference.
@@ -63,6 +65,11 @@ pub enum View {
         signal: Value,
         signal_time: u64,
         time: Value,
+    },
+    /// A function a primitive was given, as its value on the inputs `inputs`, one number each.
+    Opened {
+        value: Value,
+        inputs: Vec<u64>,
     },
     /// A function, as printed: a closure, or a builtin short of arguments.
     Function(String),
@@ -157,6 +164,13 @@ fn atom_view(atom: Term) -> View {
             signal: Value(signal.clone()),
             signal_time,
             time: Value(time.clone()),
+        };
+    }
+    if let Some((Opened, children)) = atom.get::<Opened>() {
+        let (value, inputs) = Opened::parts(children);
+        return View::Opened {
+            value: Value(value),
+            inputs,
         };
     }
     if let Some((literal, ())) = atom.get::<Literal<Number>>() {

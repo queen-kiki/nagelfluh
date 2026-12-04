@@ -8,6 +8,8 @@
 //! and whole-track values are shared by every lowering of one value. A whole-track value (an
 //! input of a base type, or a primitive whose result is one) is a `TrackSource`, made once per
 //! structure, and an `Op::Handle` node; a primitive reading one runs per frame at the earliest.
+//! A function a primitive is given is lowered once, over pixel inputs of its own, into
+//! `Program::functions`.
 //! Over 300 lines: one walk, a case per view.
 
 use std::{
@@ -19,13 +21,16 @@ use std::{
 use nagelfluh_module::Control;
 
 use super::{
-    Input, KnobEntry, Loop, LowerError, Node, NodeId, Op, Program, Signal, SignalParameter, Stage,
-    TrackArgument, TrackSource,
+    Function, Input, KnobEntry, Loop, LowerError, Node, NodeId, Op, Parameter, Program, Signal,
+    SignalParameter, Stage, TrackArgument, TrackSource,
 };
 use crate::{
     kernel::{Filter, Primitive, deep},
     value::{Setting, Value, View},
 };
+
+/// The name of the one parameter of a function a primitive is given, in its WGSL.
+const FUNCTION_PARAMETER: &str = "x";
 
 /// An input's component and the stage its numbers are known at, by the unknown's identity.
 #[derive(Clone, Debug)]
@@ -67,6 +72,7 @@ pub fn lower(
         nodes: lowering.nodes,
         result,
         loops: lowering.loops,
+        functions: lowering.functions,
     };
     Ok(Lowered {
         program,
@@ -121,6 +127,7 @@ enum Key {
     Knob(usize),
     SignalTime,
     Handle(usize),
+    Function(usize),
 }
 
 fn key(op: &Op) -> Key {
@@ -140,6 +147,7 @@ fn key(op: &Op) -> Key {
         Op::Knob { index, .. } => Key::Knob(*index),
         Op::SignalTime => Key::SignalTime,
         Op::Handle(i) => Key::Handle(*i),
+        Op::Function(i) => Key::Function(*i),
     }
 }
 
@@ -158,8 +166,10 @@ struct Lowering<'i, 's> {
     loops: Vec<Loop>,
     /// The node of each loop, by the loop's id.
     loops_made: HashMap<usize, NodeId>,
-    /// The state node of each unknown a loop's body is lowered over.
+    /// The node of each unknown a loop's body or a function is lowered over: a loop's state, a
+    /// function's pixel input.
     state_of: HashMap<u64, NodeId>,
+    functions: Vec<Function>,
 }
 
 impl<'i, 's> Lowering<'i, 's> {
@@ -180,6 +190,7 @@ impl<'i, 's> Lowering<'i, 's> {
             loops: Vec::new(),
             loops_made: HashMap::new(),
             state_of: HashMap::new(),
+            functions: Vec::new(),
         }
     }
 
@@ -190,6 +201,7 @@ impl<'i, 's> Lowering<'i, 's> {
             nodes: self.nodes,
             result,
             loops: self.loops,
+            functions: self.functions,
         };
         Ok((program, self.knobs_read))
     }
@@ -255,6 +267,7 @@ impl<'i, 's> Lowering<'i, 's> {
                 let stage = self.nodes[time].stage.max(Stage::Frame);
                 Ok(self.push(Op::Filtered(index), vec![time], 1, stage))
             }
+            View::Opened { value, inputs } => self.lower_function(&value, &inputs),
             View::Function(found) => Err(LowerError::Function { found }),
             View::Sum(found) => Err(LowerError::Sum { found }),
             View::Other(found) => Err(LowerError::NotANumber { found }),
@@ -356,6 +369,35 @@ impl<'i, 's> Lowering<'i, 's> {
         };
         let children = std::iter::once(count).chain(initial).collect();
         Ok(self.push(Op::Iterate(loop_index), children, state.len(), Stage::Pixel))
+    }
+
+    /// The node of a function a primitive is given: its inputs become pixel inputs of its own,
+    /// one parameter as wide as there are, and its value is lowered over them.
+    fn lower_function(&mut self, value: &Value, inputs: &[u64]) -> Result<NodeId, LowerError> {
+        let index = self.functions.len();
+        let label: Arc<str> = format!("function {index}").into();
+        let name: Arc<str> = FUNCTION_PARAMETER.into();
+        let width = inputs.len();
+        for (component, &identity) in inputs.iter().enumerate() {
+            let input = Input {
+                label: label.clone(),
+                name: name.clone(),
+                component,
+                width,
+            };
+            let node = self.push(Op::Input(input), vec![], 1, Stage::Pixel);
+            self.state_of.insert(identity, node);
+        }
+        let result = self.lower(value)?;
+        let parameter = Parameter {
+            name: FUNCTION_PARAMETER.to_owned(),
+            width,
+        };
+        self.functions.push(Function {
+            result,
+            parameters: vec![parameter],
+        });
+        Ok(self.push(Op::Function(index), vec![], 1, Stage::Constant))
     }
 
     /// Nodes of values that are one number each.

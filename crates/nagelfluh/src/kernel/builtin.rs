@@ -3,7 +3,9 @@
 //! them. A parameter takes a flat tuple of numbers, its domain on an argument on level L `Num*`
 //! on that level (`repeated.rs`), or one value of a base type the language cannot look into
 //! (`Primitive::parameter_type`), its domain that type on that level; so fit, `dom` and the
-//! reports work as for closures. The result is numbers, or one value of such a type
+//! reports work as for closures. A parameter may also be a function of numbers
+//! (`Primitive::parameter_function`): the argument is taken whole and, once the builtin holds
+//! every argument, opened on fresh numbers (`opened.rs`). The result is numbers, or one value of such a type
 //! (`Primitive::result_type`), which the kernel never computes. An argument whose
 //! atoms are on several levels is `MixedLevels` and gives `!`, widths it does not take are
 //! `WrongWidths` and give `!`.
@@ -26,6 +28,7 @@ use std::{
 
 use super::{
     alternatives::{Alternative, alternatives, from_alternatives},
+    anything::anything,
     computed::Computed,
     evaluation::{EvalError, spend_application},
     findings::{Applied, FindingKind, record},
@@ -36,8 +39,9 @@ use super::{
     literal::{BaseType, Literal},
     number::{Number, num_type, number},
     opaque::OpaqueType,
+    opened::{open, open_type},
     repeated::repeated,
-    sum::sum,
+    sum::{nothing, sum},
     term::{Symbol, Term, instance_of},
     tuple::tuple,
 };
@@ -66,6 +70,11 @@ pub trait Primitive: Any + Debug + Send + Sync {
     /// The type atom, on level 1, of parameter `index` when it takes one value of a base type
     /// that is not numbers; `None` when it takes numbers. The default: numbers.
     fn parameter_type(&self, _index: usize) -> Option<Term> {
+        None
+    }
+    /// How many numbers the function that parameter `index` takes is applied to, when the
+    /// parameter is a function of numbers; `None` otherwise. The default: no parameter is.
+    fn parameter_function(&self, _index: usize) -> Option<usize> {
         None
     }
     /// The type atom, on level 1, of the result when it is one value of a base type that is not
@@ -137,16 +146,29 @@ pub fn builtin(primitive: Arc<dyn Primitive>) -> Term {
 /// What a builtin holding `held` takes next, on the level of what it holds, level 0 when it
 /// holds nothing.
 pub(super) fn builtin_domain(builtin: &Builtin, held: &[Term]) -> Term {
-    let level = one_level(held, &[]).unwrap_or(0);
-    domain_on(builtin.primitive.as_ref(), held.len(), level)
+    let primitive = builtin.primitive.as_ref();
+    let level = one_level(&not_functions(primitive, held), &[]).unwrap_or(0);
+    domain_on(primitive, held.len(), level)
 }
 
-/// What parameter `index` of `primitive` takes for arguments on `level`: `Num*`, or its type.
+/// What parameter `index` of `primitive` takes for arguments on `level`: `Num*`, its type, or
+/// anything where it is a function, which is taken whole.
 fn domain_on(primitive: &dyn Primitive, index: usize, level: u32) -> Term {
+    if primitive.parameter_function(index).is_some() {
+        return anything();
+    }
     match primitive.parameter_type(index) {
         Some(type_atom) => type_on(&type_atom, level + 1),
         None => repeated(&num_type(level + 1)),
     }
+}
+
+/// The arguments among `held` that are not functions: a function has no level of its own.
+fn not_functions(primitive: &dyn Primitive, held: &[Term]) -> Vec<Term> {
+    let held = held.iter().enumerate();
+    held.filter(|(index, _)| primitive.parameter_function(*index).is_none())
+        .map(|(_, argument)| argument.clone())
+        .collect()
 }
 
 /// The one level of the atoms of `held` and `word`; 0 when they have none, `None` when several.
@@ -171,18 +193,26 @@ pub(super) fn apply_builtin(
     argument: &Term,
 ) -> Result<Applied, EvalError> {
     spend_application()?;
+    let primitive = builtin.primitive.as_ref();
+    let numbers_held = not_functions(primitive, held);
+    if primitive.parameter_function(held.len()).is_some() {
+        let level = one_level(&numbers_held, &[]).unwrap_or(0);
+        let value = take(builtin, held, argument.clone(), level)?;
+        return Ok(Applied::taking(value, argument.clone(), true));
+    }
     let (mut values, mut taken, mut exact) = (Vec::new(), Vec::new(), true);
     for word in alternatives(argument) {
         let word_term = from_alternatives(vec![word.clone()]);
-        let Some(level) = one_level(held, &word) else {
+        let Some(level) = one_level(&numbers_held, &word) else {
             record(FindingKind::MixedLevels);
             taken.push(word_term);
             continue;
         };
-        let domain = domain_on(builtin.primitive.as_ref(), held.len(), level);
+        let domain = domain_on(primitive, held.len(), level);
         let fitting = part(&word_term, &domain)?;
         exact &= fitting.exact;
         for fitted in alternatives(&fitting.term) {
+            let fitted = from_alternatives(vec![fitted]);
             values.push(take(builtin, held, fitted, level)?);
         }
         taken.push(fitting.term);
@@ -191,14 +221,9 @@ pub(super) fn apply_builtin(
 }
 
 /// The builtin holding one argument more: again a builtin, or its result when that was the last.
-fn take(
-    builtin: &Builtin,
-    held: &[Term],
-    argument: Alternative,
-    level: u32,
-) -> Result<Term, EvalError> {
+fn take(builtin: &Builtin, held: &[Term], argument: Term, level: u32) -> Result<Term, EvalError> {
     let mut arguments = held.to_vec();
-    arguments.push(from_alternatives(vec![argument]));
+    arguments.push(argument);
     if arguments.len() < builtin.primitive.arity() {
         return Ok(Term::new(builtin.clone(), arguments));
     }
@@ -211,6 +236,9 @@ fn result(
     arguments: &[Term],
     level: u32,
 ) -> Result<Term, EvalError> {
+    let Some(arguments) = with_functions_opened(primitive.as_ref(), arguments, level)? else {
+        return Ok(nothing());
+    };
     let runs: Vec<Alternative> = arguments.iter().map(run_of).collect();
     let widths: Vec<usize> = runs.iter().map(Vec::len).collect();
     let Some(width) = primitive.result_width(&widths) else {
@@ -218,7 +246,7 @@ fn result(
             name: primitive.name().to_owned(),
             widths,
         });
-        return Ok(super::sum::nothing());
+        return Ok(nothing());
     };
     let atoms = match primitive.componentwise() {
         true => (0..width)
@@ -232,6 +260,34 @@ fn result(
     Ok(tuple(&atoms)?)
 }
 
+/// `arguments` with each function among them opened on fresh numbers on `level`, or, when the
+/// other arguments are types, replaced by the type of what it gives; `None` when one gives `!`.
+fn with_functions_opened(
+    primitive: &dyn Primitive,
+    arguments: &[Term],
+    level: u32,
+) -> Result<Option<Vec<Term>>, EvalError> {
+    let others = not_functions(primitive, arguments);
+    let on_types = others
+        .iter()
+        .flat_map(alternatives)
+        .flatten()
+        .any(|a| type_like(&a));
+    let mut opened = Vec::with_capacity(arguments.len());
+    for (index, argument) in arguments.iter().enumerate() {
+        let value = match primitive.parameter_function(index) {
+            Some(takes) if on_types => open_type(argument, takes, level)?,
+            Some(takes) => open(argument, takes, level)?,
+            None => argument.clone(),
+        };
+        if value == nothing() {
+            return Ok(None);
+        }
+        opened.push(value);
+    }
+    Ok(Some(opened))
+}
+
 /// The atoms of an argument, which is one alternative.
 pub(super) fn run_of(argument: &Term) -> Alternative {
     alternatives(argument).remove(0)
@@ -242,6 +298,14 @@ fn repeat(run: &[Term], i: usize) -> Term {
     run[if run.len() == 1 { 0 } else { i }].clone()
 }
 
+/// Whether an atom is a type of values a builtin takes: `Num`, a base type, a hole lifted for
+/// checking.
+fn type_like(atom: &Term) -> bool {
+    atom.get::<BaseType<Number>>().is_some()
+        || atom.get::<OpaqueType>().is_some()
+        || atom.get::<Hole>().is_some_and(|(h, ())| h.up > 0)
+}
+
 /// What the atoms of the arguments are, together.
 enum Known {
     Numbers(Vec<Vec<f64>>),
@@ -250,13 +314,7 @@ enum Known {
 }
 
 fn known(runs: &[Alternative]) -> Known {
-    let atoms = || runs.iter().flatten();
-    let type_like = |a: &Term| {
-        a.get::<BaseType<Number>>().is_some()
-            || a.get::<OpaqueType>().is_some()
-            || a.get::<Hole>().is_some_and(|(h, ())| h.up > 0)
-    };
-    if atoms().any(type_like) {
+    if runs.iter().flatten().any(type_like) {
         return Known::BaseType;
     }
     let numbers: Option<Vec<Vec<f64>>> = runs
