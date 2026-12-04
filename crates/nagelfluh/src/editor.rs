@@ -134,7 +134,7 @@ pub fn graph(term: &Term, checker: &mut Checker) -> Result<EditorGraph, TypeErro
 #[derive(Clone)]
 enum Bound {
     Definition { name: String, pixel: bool },
-    Parameter { index: usize },
+    Parameter { index: usize, name: String },
 }
 
 /// The definitions so far, to build probes: name hint, value.
@@ -228,7 +228,11 @@ fn node(
                 .collect();
             (Some(builtin.name.clone()), rows, None)
         }
-        _ => (None, reads(value, scope), Some(text(value, &names(scope)))),
+        _ => (
+            None,
+            reads(value, scope),
+            Some(shortened(text(value, &names(scope)))),
+        ),
     };
     let inner = function_inside(value, ty, scope, cx);
     let probe = (!chain.is_empty() || key != RESULT).then(|| probe(chain, key, value));
@@ -318,7 +322,7 @@ fn feed(argument: &Term, scope: &[Bound]) -> Feed {
     if let Some((Param(k), ())) = argument.get::<Param>() {
         return match bound(scope, *k) {
             Some(Bound::Definition { name, .. }) => Feed::Node(name.clone()),
-            Some(Bound::Parameter { index }) => Feed::Parameter(*index),
+            Some(Bound::Parameter { index, .. }) => Feed::Parameter(*index),
             None => Feed::Expression(argument.to_string()),
         };
     }
@@ -334,7 +338,7 @@ fn feed(argument: &Term, scope: &[Bound]) -> Feed {
     if let Some((Int(n), ())) = argument.get::<Int>() {
         return Feed::Literal(n.to_string());
     }
-    Feed::Expression(text(argument, &names(scope)))
+    Feed::Expression(shortened(text(argument, &names(scope))))
 }
 
 /// The rows of an expression node: each definition or parameter it reads, each knob in it.
@@ -350,7 +354,10 @@ fn collect(term: &Term, depth: i32, scope: &[Bound], rows: &mut Vec<InputRow>) {
             let fed = feed(&Term::new(Param(*k - depth), ()), scope);
             let name = match &fed {
                 Feed::Node(n) => n.clone(),
-                Feed::Parameter(i) => format!("parameter {i}"),
+                Feed::Parameter(i) => match bound(scope, *k - depth) {
+                    Some(Bound::Parameter { name, .. }) => name.clone(),
+                    _ => format!("parameter {i}"),
+                },
                 _ => return,
             };
             if !rows.iter().any(|r| r.feed == fed) {
@@ -404,7 +411,10 @@ fn function_inside(value: &Term, ty: &Term, scope: &[Bound], cx: &Checker) -> Op
         ..EditorGraph::default()
     };
     let mut scope: Vec<Bound> = scope.to_vec();
-    scope.push(Bound::Parameter { index: 0 });
+    scope.push(Bound::Parameter {
+        index: 0,
+        name: inner.parameters[0].0.clone(),
+    });
     inner_walk(&body, &mut scope, &mut inner);
     Some(inner)
 }
@@ -453,7 +463,11 @@ fn untyped_node(
                 .collect();
             (Some(builtin.name.clone()), rows, None)
         }
-        _ => (None, reads(value, scope), Some(text(value, &names(scope)))),
+        _ => (
+            None,
+            reads(value, scope),
+            Some(shortened(text(value, &names(scope)))),
+        ),
     };
     EditorNode {
         key: key.into(),
@@ -499,7 +513,7 @@ fn names(scope: &[Bound]) -> Vec<String> {
         .iter()
         .map(|b| match b {
             Bound::Definition { name, .. } => name.clone(),
-            Bound::Parameter { index } => format!("x{index}"),
+            Bound::Parameter { name, .. } => name.clone(),
         })
         .collect()
 }
@@ -578,6 +592,18 @@ impl Text {
         if let Some(builtin) = constant_of(term) {
             return builtin.name.clone();
         }
+        if let Some(infix) = self.infix(term, depth) {
+            return infix;
+        }
+        if let Some((field, [record])) = term.get::<crate::kernel::LabelProject>() {
+            return format!("{}.{}", self.of(record, depth), field.label);
+        }
+        if let Some((_, (tuple, [index]))) = term.get::<crate::kernel::Project>() {
+            return format!("{}.{}", self.of(tuple, depth), self.of(index, depth));
+        }
+        if let Some(name) = whole_given(term) {
+            return name;
+        }
         if let Some((_, (head, [argument]))) = term.get::<Apply>() {
             let argument = self.of(argument, depth);
             let argument = if argument.contains(' ') {
@@ -592,6 +618,48 @@ impl Text {
             return format!("({})", elements.join(", "));
         }
         term.to_string()
+    }
+}
+
+/// The operators written as such in the source.
+const INFIX: [(&str, &str); 4] = [("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")];
+/// Longest text an expression node shows.
+pub const MAX_TEXT: usize = 28;
+
+impl Text {
+    /// `a + b` for an operator applied to two arguments.
+    fn infix(&self, term: &Term, depth: usize) -> Option<String> {
+        let (_, (head, [right])) = term.get::<Apply>()?;
+        let (_, (head, [left])) = head.get::<Apply>()?;
+        let name = constant_of(head)?.name.clone();
+        let (_, symbol) = INFIX.iter().find(|(n, _)| *n == name)?;
+        let side = |t: &Term| {
+            let text = self.of(t, depth);
+            if text.contains(' ') {
+                format!("({text})")
+            } else {
+                text
+            }
+        };
+        Some(format!("{} {symbol} {}", side(left), side(right)))
+    }
+}
+
+/// The name of a tuple of all the components of one given (`(p.x, p.y, p.z)` is `p`).
+fn whole_given(term: &Term) -> Option<String> {
+    let (_, elements) = term.get::<Tup>()?;
+    let names: Vec<String> = elements
+        .iter()
+        .map(|e| e.get::<Given>().map(|(g, _)| given_text(g)))
+        .collect::<Option<_>>()?;
+    (names.iter().all(|n| *n == names[0])).then(|| names[0].clone())
+}
+
+/// `text`, cut at `MAX_TEXT` characters.
+pub fn shortened(text: String) -> String {
+    match text.char_indices().nth(MAX_TEXT) {
+        Some((at, _)) => format!("{} ..", &text[..at]),
+        None => text,
     }
 }
 
