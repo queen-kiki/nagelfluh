@@ -3,11 +3,13 @@
 //! takes the part of `X` that fits its domain (`fitting.rs`), as one whole value; `!` fitting
 //! gives `!`.
 //! `()` applied to an argument holding `()` is `()` [9.13]; any other single atom gives `!`.
-//! A tuple of two or more atoms is applied side by side (`side_by_side.rs`). Knows closures and
-//! the alternatives view; no other kind of atom.
+//! A builtin takes its next argument (`builtin.rs`). A tuple of two or more atoms is applied side
+//! by side (`side_by_side.rs`). Knows closures, builtins and the alternatives view; no other kind
+//! of atom.
 
 use super::{
     alternatives::{AlgebraError, alternatives, within},
+    builtin::{Builtin, apply_builtin},
     closure::Closure,
     evaluation::{EvalError, spend_application, with_budget},
     findings::{Applied, in_body},
@@ -35,6 +37,8 @@ pub enum Fit {
 pub(super) enum Shape<'a> {
     Unit,
     Function(&'a Closure),
+    /// A builtin and the arguments it holds.
+    Builtin(&'a Builtin, &'a [Term]),
     /// A single atom that is not a function.
     Other,
     /// Two or more atoms.
@@ -44,10 +48,15 @@ pub(super) enum Shape<'a> {
 pub(super) fn shape(alternative: &[Term]) -> Shape<'_> {
     match alternative {
         [] => Shape::Unit,
-        [atom] => match atom.get::<Closure>() {
-            Some((function, ())) => Shape::Function(function),
-            None => Shape::Other,
-        },
+        [atom] => {
+            if let Some((function, ())) = atom.get::<Closure>() {
+                return Shape::Function(function);
+            }
+            match atom.get::<Builtin>() {
+                Some((builtin, held)) => Shape::Builtin(builtin, held),
+                None => Shape::Other,
+            }
+        }
         atoms => Shape::SideBySide(atoms),
     }
 }
@@ -76,6 +85,7 @@ pub(super) fn apply_detailed(
             Shape::Unit => apply_unit(argument),
             Shape::Other => Applied::not_a_function(),
             Shape::Function(closure) => apply_closure(closure, argument)?,
+            Shape::Builtin(builtin, held) => apply_builtin(builtin, held, argument)?,
             Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument, at_least)?,
         };
         merged = merged.merge(one)?;

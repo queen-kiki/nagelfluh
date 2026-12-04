@@ -33,6 +33,17 @@ use super::lex::Token;
 
 pub type Span = Range<usize>;
 
+/// The environment names the operators apply, with their spelling and binding (higher binds
+/// tighter); `-a` is `NEGATION a` and binds as `UNARY_BINDING`.
+pub const BINARY: [(&str, &str, u8); 4] = [
+    ("add", "+", 1),
+    ("sub", "-", 1),
+    ("mul", "*", 2),
+    ("div", "/", 2),
+];
+pub const NEGATION: &str = "neg";
+pub const UNARY_BINDING: u8 = 3;
+
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
 /// `name = value;`.
@@ -285,7 +296,7 @@ where
     let operator = |token, name: &'static str| just(token).map_with(move |_, e| (name, span(e)));
     let unary = recursive(|unary| {
         choice((
-            operator(Token::Minus, "neg")
+            operator(Token::Minus, NEGATION)
                 .then(unary.clone())
                 .map(|((name, at), a)| Ast::Operator(name, at, vec![a])),
             just(Token::Lift)
@@ -299,18 +310,24 @@ where
     let mul = unary
         .clone()
         .foldl(
-            choice((operator(Token::Star, "mul"), operator(Token::Slash, "div")))
-                .then(unary)
-                .repeated(),
+            choice((
+                operator(Token::Star, BINARY[2].0),
+                operator(Token::Slash, BINARY[3].0),
+            ))
+            .then(unary)
+            .repeated(),
             move |a, (op, b)| binary(op, a, b),
         )
         .boxed();
     let add = mul
         .clone()
         .foldl(
-            choice((operator(Token::Plus, "add"), operator(Token::Minus, "sub")))
-                .then(mul)
-                .repeated(),
+            choice((
+                operator(Token::Plus, BINARY[0].0),
+                operator(Token::Minus, BINARY[1].0),
+            ))
+            .then(mul)
+            .repeated(),
             move |a, (op, b)| binary(op, a, b),
         )
         .boxed();

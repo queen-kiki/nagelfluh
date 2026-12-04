@@ -46,6 +46,10 @@ pub enum FindingKind {
     PastTheEndOfSome,
     /// A label over content on more than one level; it takes the lowest.
     LabelOverLevels,
+    /// The atoms of a builtin's arguments are on more than one level.
+    MixedLevels,
+    /// A builtin takes no arguments of these widths.
+    WrongWidths { name: String, widths: Vec<usize> },
     /// A limit of the kernel, not a fault of the program; evaluation went on with a larger
     /// result.
     CannotCheck,
@@ -62,6 +66,8 @@ impl FindingKind {
             | FindingKind::LabelMissing
             | FindingKind::PastTheEnd
             | FindingKind::LabelOverLevels
+            | FindingKind::MixedLevels
+            | FindingKind::WrongWidths { .. }
             | FindingKind::Stopped(_) => Severity::Error,
             FindingKind::PartDropped
             | FindingKind::LabelMissingInSome

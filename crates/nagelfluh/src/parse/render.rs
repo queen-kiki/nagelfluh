@@ -21,6 +21,11 @@ pub fn message(kind: &FindingKind) -> String {
         FindingKind::PastTheEndOfSome => "past the end of some",
         FindingKind::LabelOverLevels => "label over more than one level",
         FindingKind::CannotCheck => "not checked here",
+        FindingKind::MixedLevels => "numbers on more than one level",
+        FindingKind::WrongWidths { name, widths } => {
+            let widths: Vec<String> = widths.iter().map(usize::to_string).collect();
+            return format!("{name} takes no numbers of widths {}", widths.join(", "));
+        }
         FindingKind::Stopped(error) => return error.to_string(),
     };
     fixed.to_owned()

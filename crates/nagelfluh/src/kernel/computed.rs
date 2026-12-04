@@ -1,0 +1,112 @@
+//! A computed unknown: a number not known yet because a builtin met unknowns, holding the
+//! primitive, its arguments (each a flat tuple of atoms) and, when the result is a vector, which
+//! component it is. It stands for one value of `Num` on its level, as an `Unknown` does, and
+//! lifts to that type atom. Two made the same way from the same parts are the same atom, so a
+//! term keeps its sharing. `rebuild` computes it again on new arguments (`substitute`). These are
+//! the nodes a shader program is lowered from. Knows builtins; no particular primitive.
+
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Formatter},
+    sync::Arc,
+};
+
+use super::{
+    builtin::{Primitive, PrimitiveError, combine, run_of},
+    fitting::AtomPart,
+    number::num_type,
+    term::{Symbol, Term},
+    unknown::part_of_one_value,
+};
+
+/// The symbol of a computed unknown; its children are the primitive's arguments.
+#[derive(Clone, Debug)]
+pub struct Computed {
+    pub primitive: Arc<dyn Primitive>,
+    /// Which atom of a result wider than one this is.
+    pub component: Option<usize>,
+    pub level: u32,
+}
+
+impl PartialEq for Computed {
+    fn eq(&self, other: &Self) -> bool {
+        self.primitive.name() == other.primitive.name()
+            && self.component == other.component
+            && self.level == other.level
+    }
+}
+
+impl Computed {
+    pub(super) fn term(
+        primitive: Arc<dyn Primitive>,
+        arguments: Vec<Term>,
+        component: Option<usize>,
+        level: u32,
+    ) -> Term {
+        Term::new(
+            Computed {
+                primitive,
+                component,
+                level,
+            },
+            arguments,
+        )
+    }
+
+    /// This unknown made again on `arguments`: a number when they are all known.
+    pub fn rebuild(&self, arguments: &[Term]) -> Result<Term, PrimitiveError> {
+        let runs: Vec<_> = arguments.iter().map(run_of).collect();
+        let widths: Vec<usize> = runs.iter().map(Vec::len).collect();
+        let width = self
+            .primitive
+            .result_width(&widths)
+            .ok_or_else(|| PrimitiveError {
+                name: self.primitive.name().to_owned(),
+                message: format!("takes no widths {widths:?}"),
+            })?;
+        let mut atoms = combine(&self.primitive, &runs, width, self.level)?;
+        Ok(atoms.swap_remove(self.component.unwrap_or(0)))
+    }
+
+    fn type_atom(&self) -> Term {
+        num_type(self.level + 1)
+    }
+}
+
+impl Symbol for Computed {
+    type Children = Vec<Term>;
+
+    /// `name(a, b)`, `.k` after it for a component.
+    fn display(&self, arguments: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}(", self.primitive.name())?;
+        for (position, argument) in arguments.iter().enumerate() {
+            if position > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{argument}")?;
+        }
+        f.write_str(")")?;
+        match self.component {
+            Some(k) => write!(f, ".{k}"),
+            None => Ok(()),
+        }
+    }
+
+    /// Its type atom, `Num` one level up.
+    fn lift(&self, _: &Vec<Term>) -> Option<Term> {
+        Some(self.type_atom())
+    }
+
+    fn on_level(&self, _: &Vec<Term>, level: u32) -> bool {
+        level == self.level
+    }
+
+    fn levels(&self, _: &Vec<Term>, into: &mut BTreeSet<u32>) {
+        into.insert(self.level);
+    }
+
+    fn part_within(&self, arguments: &Vec<Term>, domain: &Term) -> AtomPart {
+        let this = Term::new(self.clone(), arguments.clone());
+        part_of_one_value(&this, &self.type_atom(), domain)
+    }
+}

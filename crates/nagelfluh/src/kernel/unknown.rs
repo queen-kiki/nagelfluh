@@ -2,7 +2,8 @@
 //! evaluated (the position of a pixel, the time). An `Unknown` atom stands for exactly one value
 //! of a type atom, the same one wherever it appears; what a program gives on unknowns is its
 //! result in terms of them. `unknowns` builds the value of an input of a type, `substitute` fills
-//! the values in once they are known. Knows boxes and closures as formers, the hook
+//! the values in once they are known; a computed unknown whose parts become known is computed.
+//! Knows boxes, closures, builtins and computed unknowns as formers, the hook
 //! `Symbol::as_input` for every other kind of atom.
 //!
 //! `substitute` goes into boxes and into the domain and environment of a closure; it does not go
@@ -10,14 +11,16 @@
 //! an unknown.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fmt::{self, Formatter},
 };
 
 use super::{
     alternatives::{AlgebraError, Former, alternatives, from_alternatives, push_new},
     boxed::{Boxed, boxed},
+    builtin::{Builtin, PrimitiveError},
     closure::Closure,
+    computed::Computed,
     fitting::{AtomPart, part},
     of_type::of_type,
     sum::nothing,
@@ -95,19 +98,24 @@ impl Symbol for Unknown {
         into.extend(above.into_iter().filter_map(|level| level.checked_sub(1)));
     }
 
-    /// All of it when the domain atom is or holds its type; nothing when they share nothing;
-    /// else whether this value is in the domain is not known yet.
     fn part_within(&self, _: &(), domain: &Term) -> AtomPart {
-        if *domain == self.type_atom || domain.holds(&self.type_atom) {
-            return AtomPart::Parts(vec![Term::new(self.clone(), ())]);
-        }
-        let Some(values) = self.type_atom.lower_atom() else {
-            return AtomPart::Unknown;
-        };
-        match part(&values, domain) {
-            Ok(shared) if shared.exact && shared.term == nothing() => AtomPart::Disjoint,
-            _ => AtomPart::Unknown,
-        }
+        part_of_one_value(&Term::new(self.clone(), ()), &self.type_atom, domain)
+    }
+}
+
+/// The part within `domain` of `value`, one value of `type_atom` not known yet: all of it when
+/// the domain atom is or holds the type; nothing when they share nothing; else whether the value
+/// is in the domain is not known yet.
+pub(super) fn part_of_one_value(value: &Term, type_atom: &Term, domain: &Term) -> AtomPart {
+    if domain == type_atom || domain.holds(type_atom) {
+        return AtomPart::Parts(vec![value.clone()]);
+    }
+    let Some(values) = type_atom.lower_atom() else {
+        return AtomPart::Unknown;
+    };
+    match part(&values, domain) {
+        Ok(shared) if shared.exact && shared.term == nothing() => AtomPart::Disjoint,
+        _ => AtomPart::Unknown,
     }
 }
 
@@ -115,6 +123,8 @@ impl Symbol for Unknown {
 pub enum UnknownError {
     #[error(transparent)]
     Algebra(#[from] AlgebraError),
+    #[error(transparent)]
+    Primitive(#[from] PrimitiveError),
     #[error("input type {type_of_input} has no alternative")]
     NoAlternative { type_of_input: Term },
     #[error("input type {type_of_input} has {count} alternatives, not one")]
@@ -219,58 +229,94 @@ fn atom_type_of_identity(atom: &Term, identity: u64) -> Option<Term> {
     if let Some((unknown, ())) = atom.get::<Unknown>() {
         return (unknown.identity == identity).then(|| unknown.type_atom.clone());
     }
-    if let Some((Boxed, inside)) = atom.get::<Boxed>() {
-        return inside
-            .iter()
-            .find_map(|a| atom_type_of_identity(a, identity));
+    if let Some((closure, ())) = atom.get::<Closure>() {
+        return std::iter::once(&closure.domain)
+            .chain(&closure.environment)
+            .chain(&closure.arguments)
+            .find_map(|t| type_of_identity(t, identity));
     }
-    let (closure, ()) = atom.get::<Closure>()?;
-    std::iter::once(&closure.domain)
-        .chain(&closure.environment)
-        .chain(&closure.arguments)
-        .find_map(|t| type_of_identity(t, identity))
+    let mut found = None;
+    atom.clone().map_children(&mut |child| {
+        if found.is_none() {
+            found = type_of_identity(&child, identity);
+        }
+        child
+    });
+    found
+}
+
+/// The values to fill in, and what each computed unknown met so far became, by address: a
+/// term shares its computed unknowns, so each is computed again once.
+struct Filling<'a> {
+    values: &'a [(u64, Term)],
+    done: HashMap<usize, (Term, Term)>,
 }
 
 fn substitute_checked(term: &Term, values: &[(u64, Term)]) -> Result<Term, UnknownError> {
-    let mut words = Vec::new();
-    for (part, word) in alternatives(term).iter().enumerate() {
-        let atoms = word
-            .iter()
-            .map(|atom| substitute_atom(atom, values))
-            .collect::<Result<Vec<_>, _>>()?;
-        for found in alternatives(&tuple(&atoms)?) {
-            push_new(&mut words, found, Former::Sum { part })?;
-        }
-    }
-    Ok(from_alternatives(words))
-}
-
-fn substitute_atom(atom: &Term, values: &[(u64, Term)]) -> Result<Term, UnknownError> {
-    if let Some((unknown, ())) = atom.get::<Unknown>() {
-        let value = values.iter().find(|(id, _)| *id == unknown.identity);
-        return Ok(value.map_or_else(|| atom.clone(), |(_, v)| v.clone()));
-    }
-    if let Some((Boxed, inside)) = atom.get::<Boxed>() {
-        let content = substitute_checked(&tuple(inside)?, values)?;
-        return Ok(boxed(&content)?);
-    }
-    if let Some((closure, ())) = atom.get::<Closure>() {
-        return substitute_closure(closure, values);
-    }
-    Ok(atom.clone())
-}
-
-fn substitute_closure(closure: &Closure, values: &[(u64, Term)]) -> Result<Term, UnknownError> {
-    let each = |t: &Term| substitute_checked(t, values);
-    let filled = Closure {
-        domain: each(&closure.domain)?,
-        body: closure.body.clone(),
-        environment: closure
-            .environment
-            .iter()
-            .map(each)
-            .collect::<Result<_, _>>()?,
-        arguments: closure.arguments.as_ref().map(each).transpose()?,
+    let mut filling = Filling {
+        values,
+        done: HashMap::new(),
     };
-    Ok(Term::new(filled, ()))
+    filling.term(term)
+}
+
+impl Filling<'_> {
+    fn term(&mut self, term: &Term) -> Result<Term, UnknownError> {
+        let mut words = Vec::new();
+        for (part, word) in alternatives(term).iter().enumerate() {
+            let atoms = word
+                .iter()
+                .map(|atom| self.atom(atom))
+                .collect::<Result<Vec<_>, _>>()?;
+            for found in alternatives(&tuple(&atoms)?) {
+                push_new(&mut words, found, Former::Sum { part })?;
+            }
+        }
+        Ok(from_alternatives(words))
+    }
+
+    fn all(&mut self, terms: &[Term]) -> Result<Vec<Term>, UnknownError> {
+        terms.iter().map(|t| self.term(t)).collect()
+    }
+
+    fn atom(&mut self, atom: &Term) -> Result<Term, UnknownError> {
+        if let Some((unknown, ())) = atom.get::<Unknown>() {
+            let value = self.values.iter().find(|(id, _)| *id == unknown.identity);
+            return Ok(value.map_or_else(|| atom.clone(), |(_, v)| v.clone()));
+        }
+        if let Some((Boxed, inside)) = atom.get::<Boxed>() {
+            let content = self.term(&tuple(inside)?)?;
+            return Ok(boxed(&content)?);
+        }
+        if let Some((closure, ())) = atom.get::<Closure>() {
+            return self.closure(closure);
+        }
+        if let Some((builtin, held)) = atom.get::<Builtin>() {
+            return Ok(Term::new(builtin.clone(), self.all(held)?));
+        }
+        if let Some((computed, arguments)) = atom.get::<Computed>() {
+            if let Some((_, done)) = self.done.get(&atom.address()) {
+                return Ok(done.clone());
+            }
+            let filled = computed.rebuild(&self.all(arguments)?)?;
+            self.done
+                .insert(atom.address(), (atom.clone(), filled.clone()));
+            return Ok(filled);
+        }
+        Ok(atom.clone())
+    }
+
+    fn closure(&mut self, closure: &Closure) -> Result<Term, UnknownError> {
+        let filled = Closure {
+            domain: self.term(&closure.domain)?,
+            body: closure.body.clone(),
+            environment: self.all(&closure.environment)?,
+            arguments: closure
+                .arguments
+                .as_ref()
+                .map(|t| self.term(t))
+                .transpose()?,
+        };
+        Ok(Term::new(filled, ()))
+    }
 }

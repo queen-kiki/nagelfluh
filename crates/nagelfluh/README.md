@@ -113,6 +113,27 @@ a narrower one the part is unknown (`Fit::Unknown`, `CannotTell`) and it is kept
 filling in gives the run on values; in general the run on values is within it; the lift of the
 staged value is within the checked type where the staged run could tell.
 
+## Builtins
+
+A builtin (`builtin.rs`) is an atom in function position computing a `Primitive` the host
+provides: a name, an arity, whether it is componentwise, the result width for argument widths,
+and a computation on `f64`s. It is curried; each argument is a flat tuple of numbers, its domain
+`Num*` on the argument's level, where `T*` (`repeated.rs`, no surface spelling) covers every run
+of atoms each within `T`. Per component (or per whole vector when not componentwise): literals
+compute to a literal on their level; a base type among them gives the base type on that level;
+otherwise the result is a `Computed` unknown (`computed.rs`) holding the primitive, its argument
+atoms and, for a vector result, its component. It lifts to `Num` one level up, so
+`lift (op v)` is `op (lift v)`. Atoms on several levels are `MixedLevels`, widths the primitive
+does not take `WrongWidths`; both errors, both give `!`. `substitute` computes a computed unknown
+again once its parts are known. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
+builtins is not applied side by side.
+
+`builtin/` bridges a `nagelfluh_module::Module` to builtins: each `Constant` with number
+parameters and a CPU realisation; its typing rule gives the widths. The glue crate's numbers are
+`f32`; a result comes back as the `f64` of the `f32`'s shortest decimal. `modules/arithmetic.rs`
+builds the arithmetic module from the table `modules/arithmetic_table.rs` (name, kind, CPU
+function, WGSL); `core_environment()` holds its builtins.
+
 ## Machinery
 
 The general machinery of terms (`src/kernel/`):
@@ -126,8 +147,8 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-The files of the scene compiler, the residual program, WGSL emission, the editor and the modules
-are kept in `src/` but are not compiled.
+The files of the scene compiler, the residual program, WGSL emission, the editor and the scene and
+filter modules are kept in `src/` but are not compiled.
 
 ## Surface syntax
 
@@ -136,22 +157,27 @@ are kept in `src/` but are not compiled.
 givens (`given T`, each a free variable, the first written outermost, with the closed program of
 its type) and the span of every place. The grammar is in `parse/grammar.rs`. Names resolve to
 lambda parameters and definitions, else to the `Environment`, a table of names to normal forms;
-`core_environment()` holds `Num` and `Text`. `a + b` is `add (a, b)`, `-a` is `neg a`, with those
-names looked up in the environment. `#name` is the named atom on level 0. `evaluate_parsed` runs a
+`core_environment()` holds `Num`, `Text` and the arithmetic builtins. `a + b` is `add a b`, `-a`
+is `neg a`, with those names looked up in the environment. `#name` is the named atom on level 0. `evaluate_parsed` runs a
 parsed program with its givens supplied as values, types (a check) or unknowns. `print` writes a
-value so it parses back where it can; `render_errors` and `render_findings` render with ariadne.
+value so it parses back where it can, a computed unknown with the operators where it has one and,
+when it occurs more than once, as `$1` after the root; `render_errors` and `render_findings` render with ariadne.
 
 
 ## Architecture
 
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
-          the alternatives view and within; programs, closures, application, arrows; unknowns
+          the alternatives view and within; programs, closures, application, arrows; unknowns;
+          builtins over a Primitive, computed unknowns, run types
+builtin/  a module's constants as Primitives
+modules/  the arithmetic module and its table
 parse/    surface syntax to programs, values to text, errors and findings rendered
 ```
 
-`parse` depends on the kernel; the kernel depends on nothing else in the workspace. Extension
-point: a new `Symbol`.
+`parse` depends on the kernel, `builtin` and `modules`; `builtin` on the kernel and
+`nagelfluh-module`; the kernel depends on nothing else in the workspace. Extension points: a new
+`Symbol`; a new `Primitive`, or a module whose constants `builtin` bridges.
 
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
 for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels

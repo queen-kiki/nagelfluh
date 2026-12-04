@@ -18,8 +18,8 @@ mod support;
 
 use support::generate::{Generator, Seed, value};
 
-/// The operators' names, each bound to `x => {#name, x}`.
-const OPERATORS: [&str; 5] = ["add", "sub", "mul", "div", "neg"];
+/// The binary operators' names, each bound to `x => y => {#name, x, y}`.
+const BINARY: [&str; 4] = ["add", "sub", "mul", "div"];
 /// Seeds of the generated cases.
 const SEEDS: u64 = 300;
 /// Nesting of generated values and programs.
@@ -29,8 +29,12 @@ const GIVENS: usize = 2;
 
 fn environment() -> Environment {
     let mut environment = core_environment();
-    for name in OPERATORS {
-        let tagging = parse_term(&format!("x => {{#{name}, x}}"), &environment).unwrap();
+    let sources = BINARY
+        .iter()
+        .map(|name| (*name, format!("x => y => {{#{name}, x, y}}")))
+        .chain([("neg", "x => {#neg, x}".to_owned())]);
+    for (name, source) in sources {
+        let tagging = parse_term(&source, &environment).unwrap();
         let function = evaluate(&tagging.program, &[]).unwrap();
         environment.insert(name.to_owned(), function);
     }
@@ -224,10 +228,8 @@ fn corners() {
 }
 
 #[test]
-fn operators_are_unbound_in_the_core() {
-    let errors = parse_term("1 + -2", &core_environment()).unwrap_err();
-    let spans: Vec<_> = errors.iter().map(|e| e.span()).collect();
-    assert_eq!(spans, [2..3, 4..5], "{errors:?}");
+fn operators_are_bound_in_the_core() {
+    assert!(parse_term("1 + -2", &core_environment()).is_ok());
 }
 
 #[test]

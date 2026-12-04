@@ -207,15 +207,13 @@ impl<'a, 's> Resolver<'a, 's> {
         Program::Constant(nothing())
     }
 
-    /// The environment's `name` applied to the operand, or to the tuple of two.
+    /// The environment's `name` applied to the operands one at a time.
     fn operator(&mut self, name: &str, span: &Span, operands: &'a [Ast<'s>]) -> Program {
         let function = self.environment_value(name, span);
-        let mut parts: Vec<Program> = operands.iter().map(|o| self.resolve(o)).collect();
-        let argument = match parts.len() {
-            1 => parts.remove(0),
-            _ => Program::Tuple(parts),
-        };
-        self.at(span, Program::apply(function, argument))
+        let applied = operands
+            .iter()
+            .fold(function, |f, o| Program::apply(f, self.resolve(o)));
+        self.at(span, applied)
     }
 
     /// A given: the next free variable outside every binder, its type resolved on its own.

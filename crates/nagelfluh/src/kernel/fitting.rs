@@ -21,13 +21,15 @@
 //! In rules 2 and 3 a piece of the domain is covered or held by a lifted atom, so it sits on
 //! level 1 or above and has a `lower`; where `lower` gives nothing anyway, rule 4 applies.
 //! Knows the alternatives view and the hooks `lift`, `lower`, `holds`, `covers_run`,
-//! `part_within`; of the kinds of atom boxes (`level_pure`) and universes (`against_universe`).
+//! `part_within`; of the kinds of atom boxes (`level_pure`), universes (`against_universe`) and
+//! run types (`each_atom_within`).
 
 use super::{
     alternatives::{
         AlgebraError, Alternative, Former, alternatives, covers, from_alternatives, push_new,
     },
     boxed::Boxed,
+    repeated::Repeated,
     term::Term,
     universe::Universe,
 };
@@ -98,6 +100,11 @@ pub(super) fn word_part(word: &[Term], piece: &[Term]) -> WordPart {
             None => WordPart::Unknown,
         };
     }
+    if let [run_type] = piece
+        && let Some((Repeated, content)) = run_type.get::<Repeated>()
+    {
+        return each_atom_within(word, content);
+    }
     if let [universe] = piece
         && covers_runs(universe)
         && let Some(found) = against_universe(word, &lifted, universe)
@@ -114,6 +121,27 @@ pub(super) fn word_part(word: &[Term], piece: &[Term]) -> WordPart {
         return WordPart::Words(Vec::new());
     }
     position_by_position(word, piece)
+}
+
+/// An argument alternative, not covered, against a domain that is one run type `T*`: every
+/// choice of one part per atom, each atom's part within `T`.
+fn each_atom_within(word: &[Term], content: &Term) -> WordPart {
+    let mut words: Vec<Alternative> = vec![Vec::new()];
+    for atom in word {
+        let found = match part(atom, content) {
+            Ok(found) if found.exact => found.term,
+            _ => return WordPart::Unknown,
+        };
+        let parts = alternatives(&found);
+        if parts.is_empty() {
+            return WordPart::Words(Vec::new());
+        }
+        words = words
+            .iter()
+            .flat_map(|w| parts.iter().map(move |p| [w.as_slice(), p].concat()))
+            .collect();
+    }
+    WordPart::Words(words)
 }
 
 /// An atom that covers the run of length 0 covers runs of other lengths too (a universe), so

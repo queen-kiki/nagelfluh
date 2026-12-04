@@ -19,7 +19,7 @@ use super::{
     evaluation::EvalError,
     findings::{Applied, in_body},
     fitting::part,
-    lift::lift_normal_form,
+    lift::{lift_normal_form, lower_normal_form},
     sum::{nothing, sum},
     term::Term,
     tuple::tuple,
@@ -123,7 +123,7 @@ fn at_least_as_large(
 ) -> Option<Result<Applied, EvalError>> {
     let mut results = Vec::new();
     for function in std::iter::once(first).chain(rest.iter().copied()) {
-        let all_it_takes = lowered(&function.domain)?;
+        let all_it_takes = lower_normal_form(&function.domain)?;
         results.push(in_body(|| function.result_on(&all_it_takes)));
     }
     Some(
@@ -137,19 +137,6 @@ fn at_least_as_large(
                 Ok(applied)
             }),
     )
-}
-
-/// `domain` one level down, atom by atom; `None` when an atom has nothing one level down.
-fn lowered(domain: &Term) -> Option<Term> {
-    let words = alternatives(domain)
-        .iter()
-        .map(|word| word.iter().map(Term::lower_atom).collect())
-        .collect::<Option<Vec<Alternative>>>()?;
-    let terms: Vec<Term> = words
-        .into_iter()
-        .map(|w| from_alternatives(vec![w]))
-        .collect();
-    sum(&terms).ok()
 }
 
 /// An atom standing for runs of any length (a universe).

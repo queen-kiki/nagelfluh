@@ -11,6 +11,7 @@ use super::{
     alternatives::AlgebraError,
     apply::apply_detailed,
     boxed::boxed,
+    builtin::PrimitiveError,
     closure::closure,
     eval::deep,
     findings::{
@@ -36,6 +37,8 @@ pub const MAX_APPLICATIONS: usize = 10_000;
 pub enum EvalError {
     #[error(transparent)]
     Algebra(#[from] AlgebraError),
+    #[error(transparent)]
+    Primitive(#[from] PrimitiveError),
     #[error("did not finish within {limit} applications")]
     DidNotFinish { limit: usize },
     #[error("variable #{index} is bound neither by a lambda nor by the environment")]

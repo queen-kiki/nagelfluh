@@ -21,7 +21,11 @@ use chumsky::{
     prelude::*,
 };
 
-use crate::kernel::{Place, Program, Term, num_type, text_type};
+use crate::{
+    builtin::bridge,
+    kernel::{Place, Program, Term, num_type, text_type},
+    modules::arithmetic,
+};
 
 pub use grammar::Span;
 pub use print::print;
@@ -31,12 +35,15 @@ pub use supply::{Supply, SupplyError, evaluate_parsed};
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Term>;
 
-/// The environment of the core: the base types `Num` and `Text` on level 1.
+/// The environment of the core: the base types `Num` and `Text` on level 1, and the builtins of
+/// the arithmetic module.
 pub fn core_environment() -> Environment {
-    Environment::from([
+    let mut environment = Environment::from([
         ("Num".to_owned(), num_type(1)),
         ("Text".to_owned(), text_type(1)),
-    ])
+    ]);
+    environment.extend(bridge(&arithmetic::module()).builtins);
+    environment
 }
 
 /// An input of a program: the program computing its type, closed, and where it is written.
