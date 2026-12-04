@@ -204,7 +204,7 @@ pub(super) fn is_number(atom: &Term) -> bool {
 
 /// The numbers of a state of one alternative, through boxes and past labels, in order; `None`
 /// when it holds anything else.
-pub(super) fn numbers_of(state: &Term) -> Option<Vec<Term>> {
+pub fn numbers_of(state: &Term) -> Option<Vec<Term>> {
     let [word] = alternatives(state).try_into().ok()?;
     let mut numbers = Vec::new();
     collect(&word, &mut numbers).then_some(numbers)

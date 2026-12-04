@@ -16,7 +16,7 @@ use crate::{
     host::Host,
     kernel::{
         Finding, FindingKind, Identities, OpaqueType, Program, Ran, Severity, Term, Unknown,
-        alternatives, get, num_type,
+        alternatives, get, num_type, numbers_of,
     },
     parse::{
         Environment, Given, Parsed, Span, Supply, SupplyError, SyntaxError, core_environment,
@@ -296,8 +296,9 @@ fn without_errors(parsed: &Parsed, findings: Vec<Finding>) -> Result<Vec<Finding
     Ok(findings)
 }
 
-/// Each unknown of the inputs, bound to its label's source. An input is unknown numbers, or one
-/// unknown value of a base type.
+/// Each unknown of the inputs, bound to its label's source. An input is unknown numbers, a
+/// record of them (its numbers in the order written, through records inside it), or one unknown
+/// value of a base type.
 fn bind(
     inputs: &[Given],
     values: &[Term],
@@ -311,7 +312,8 @@ fn bind(
             .ok_or_else(|| CompileError::Unlabelled {
                 span: input.span.clone(),
             })?;
-        let numbers: Vec<Term> = alternatives(value).into_iter().flatten().collect();
+        let atoms = || alternatives(value).into_iter().flatten().collect();
+        let numbers: Vec<Term> = numbers_of(value).unwrap_or_else(atoms);
         bind_label(label, &numbers, sources, &mut bound)?;
     }
     Ok(bound)

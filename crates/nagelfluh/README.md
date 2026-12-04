@@ -264,7 +264,9 @@ exactly one of them by that label alone. `tests/modules.rs` checks all of this.
 
 ## Scenes
 
-A scene is a file whose value, run on unknowns of its givens, is one number, a distance:
+A scene is a file whose value, run on unknowns of its givens, is one number, a distance, or
+one value of a base type a module's constant computes (a picture). An input may be a record of
+numbers; its source gives them in the order written. A distance:
 
 ```text
 open given (p: (Num, Num, Num), t: Num);

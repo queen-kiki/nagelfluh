@@ -70,7 +70,7 @@ pub use label::{field, get, get_at};
 pub use level::levels;
 pub use lift::lift;
 pub use literal::{BaseType, Literal, LiteralKind, base_type, literal};
-pub use looped::{LoopOutput, LoopParts};
+pub use looped::{LoopOutput, LoopParts, numbers_of};
 pub use named::{Named, named};
 pub use number::{Number, NumberValue, num_type, number};
 pub use of_type::of_type;
