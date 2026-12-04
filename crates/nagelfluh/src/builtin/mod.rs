@@ -14,7 +14,8 @@ use nagelfluh_module::{Constant, Type, Value, Width};
 
 use crate::{
     kernel::{
-        AppliedTyping, Checker, Float, Hint, Int, Lam, Param, Poly, Symbol, Term, Tup, TypeError,
+        AppliedTyping, Checker, Float, Hint, Int, Lam, LamOf, Param, Poly, Symbol, Term, Tup,
+        TypeError,
     },
     module_types::Bridge,
 };
@@ -136,6 +137,16 @@ impl Builtin {
         }
     }
 
+    /// The kernel types of the declared parameters, when each has one.
+    fn declared_domains(&self) -> Option<Vec<Term>> {
+        let bridge = Bridge::default();
+        self.constant
+            .parameters
+            .iter()
+            .map(|p| bridge.to_kernel(&p.ty))
+            .collect()
+    }
+
     /// The builtin as a closed term: λs around a `Prim` node, so it applies one argument at a
     /// time like any function, typed by its applications (`Poly`).
     pub fn term(self: &Arc<Self>, hint: Hint) -> Term {
@@ -151,6 +162,17 @@ impl Builtin {
             },
             params,
         );
+        if self.constant.typing.is_none()
+            && let Some(domains) = self.declared_domains()
+        {
+            // Declared types: a curried function of those types, which applies partly too.
+            return domains.into_iter().rev().fold(node, |body, domain| {
+                Term::new(
+                    LamOf(hint.clone()),
+                    (domain, Term::new(Lam(hint.clone()), body)),
+                )
+            });
+        }
         let function = (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body));
         Poly::term(Arc::new(Typing(self.clone())), function, hint)
     }
@@ -231,6 +253,11 @@ impl Symbol for Prim {
 
     fn span(&self) -> Option<Range<usize>> {
         self.hint.span.clone()
+    }
+
+    /// The constant's typing on the arguments' types.
+    fn infer(&self, children: &Vec<Term>, cx: &mut Checker) -> Result<Term, TypeError> {
+        Typing(self.builtin.clone()).infer(children, cx)
     }
 
     fn display(&self, children: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {

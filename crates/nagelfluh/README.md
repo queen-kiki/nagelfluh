@@ -20,7 +20,7 @@ own file for `iterate`), as a table at its top.
 | boxes and records (`record.rs`) | `{A}`, `l: A`, and a tuple of types, are types | `{e} : {A}`, `l: e : l: A`; a tuple's type is the tuple of its atoms' types | `t.l` the contents of the box labelled `l`; `t.i` the atom at position i (a box stays a box); `unbox b` | `(.., l: e, ..).l = e`, `unbox {e} = e` |
 | `Bool` (`boolean.rs`) | `Bool : Type` | `true`, `false` | `if c a b : A` | `if true a b = a`, `if false a b = b` |
 | `Text` (`atom.rs`) | `Text : Type` | `"..."` | | |
-| track types (`track_types.rs`) | `Sound`, `Spectra`, `Events : Type`; `Curve n : Type` | none yet | none yet | |
+| a module's base type (`module_types.rs`) | `Sound`, `Curve`, .. : `Type`, declared by a module (`viz-data` declares the track types) | the module's constants and givens | the module's constants | the module's realisations |
 
 - A tuple is a flat sequence of atoms. `{e}` is one atom flattening does not look into; `l: e`
   is a box with a name, part of its type. A tuple of labelled boxes is a record, written as a
@@ -82,9 +82,9 @@ primary := float | nat | string | "{" term "}"
 - `a + b` is the builtin `add a b`, whatever `add` is bound to; `-a` is `neg a`.
 - `1.5` is a `Num 1`, `2` a `Nat`. After a dot, `0.1` is two indices: `t.0.1`.
 - `//` starts a comment.
-- Free names: the types (`Type`, `Nat`, `Num`, `Bool`, `Text`, `Sound`, `Spectra`, `Curve`,
-  `Events`), `true`, `false`, `if`, `p : Num 3`, `t : Num 1`, `iterate`, the features of the
-  track (`Num 1 -> Num 1`), the filters, the builtins.
+- Free names: the core's (`Type`, `Nat`, `Num`, `Bool`, `Text`, `true`, `false`, `if`, `unbox`,
+  `iterate`), the features of the track (`Num 1 -> Num 1`), and every declaration of the loaded
+  modules (`p : Num 3`, `t : Num 1`, the builtins, the filters, a host's types and constants).
 
 ## Writing a scene
 
@@ -124,7 +124,7 @@ kernel/       Term, Symbol (rule, typing, span), Intro/Elim, the type formers, C
 builtin/      Prim over any module's constant: fold, distribute, apply, its typing through the bridge
 module_types  between module types (glue crate, data) and kernel types; NamedType for base types
 modules/      this crate's own modules: scene (p, t), arithmetic and vectors (arithmetic_table.rs),
-              filters (smooth, envelope), track types
+              filters (smooth, envelope)
 given.rs      Given: a declared given's component (per pixel or per frame), signal time, loop state
 iterate.rs    Iterate: unrolling, its typing
 signal/       Filtered (a module constant with a track realisation, read at a time), Sample
@@ -145,7 +145,12 @@ crate of the workspace.
 Extension point: a module (`Environment::with_modules`). Everything a program names beyond the
 core of the calculus (its types, `iterate`, `if`, `unbox`) and the track's features is a module's
 declaration: the givens `p` and `t` (module `scene`), arithmetic and vectors (`arithmetic`), the
-filters (`filters`), the track types (`track`).
+filters (`filters`). A host loads more: `viz-data` declares the track types and their readers.
+A constant with declared types (no computed rule) is a curried function of those types and applies
+partly; a computed rule types only full applications. A whole-track value (a given of a base
+type, a track realisation applied to numbers and whole-track values) is a handle in the residual
+program, computed once per edit through a memo the host keeps (`Residual::tabulate_with`), and
+read per frame by a constant's frame realisation.
 
 ### The value seam
 

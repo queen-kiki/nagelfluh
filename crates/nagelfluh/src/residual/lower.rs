@@ -306,7 +306,12 @@ impl<'s> Lowering<'s> {
                 _ => Type::num(self.nodes[c].width as u32),
             })
             .collect();
-        match builtin.result_type(&types).map_err(|_| mismatch())? {
+        // Declared types were checked already; a computed rule is asked again for the widths.
+        let result = match builtin.constant.typing {
+            None => builtin.constant.result.clone(),
+            Some(_) => builtin.result_type(&types).map_err(|_| mismatch())?,
+        };
+        match result {
             Type::Num(Width::Literal(w)) => Ok(w as usize),
             Type::Nat | Type::Bool => Ok(1),
             _ => Err(mismatch()),

@@ -88,7 +88,7 @@ fn a_host_constant_is_typed_by_its_declared_types() {
         .unwrap()
         .unwrap();
     let error = Checker::new().infer(&term).unwrap_err();
-    assert_eq!(error.message, "twice takes other arguments");
+    assert_eq!(error.message, "expected Num 1, found Num 2");
 }
 
 #[test]
@@ -334,4 +334,40 @@ fn a_whole_track_value_cannot_be_read_per_pixel() {
     let environment = Environment::with_modules(vec![waves(Arc::default())], &[]).unwrap();
     let term = parse_in("level wave p.0", &environment).unwrap().unwrap();
     assert!(lower(&term).is_err());
+}
+
+#[test]
+fn viz_data_offers_its_types_and_reads_a_curve_per_frame() {
+    use nagelfluh::scene::{Track, lower_in};
+    use nagelfluh_module::{Given, GivenStage};
+    let given = Declaration {
+        name: "level".into(),
+        kind: Kind::Given(Given {
+            ty: Type::named("Curve"),
+            stage: GivenStage::Track,
+        }),
+        tooltip: None,
+        colour: ColourRole::Track,
+    };
+    let host = Module {
+        name: "host".into(),
+        requires: vec![viz_data::module::NAME.into()],
+        declarations: vec![given],
+    };
+    let environment =
+        Environment::with_modules(vec![viz_data::module::module(), host], &[]).unwrap();
+    let curve = viz_data::Curve::linear(2, 1.0, vec![1.0, 10.0, 2.0, 20.0, 3.0, 30.0]);
+    let level = viz_data::module::handle(viz_data::Value::Curve(curve), "host");
+    let givens = |name: &str| (name == "level").then(|| level.clone());
+    let src = "first = read level; length p - first t - column 1 level t";
+    let residual = lower_in(&parse_in(src, &environment).unwrap().unwrap(), &environment).unwrap();
+    let track = Track {
+        features: vec![],
+        duration_seconds: 3.0,
+    };
+    let tables = residual
+        .tabulate_with(&track, &|_, _| 0.0, &givens, &mut Default::default())
+        .unwrap();
+    let distance = residual.distance([0.0; 3], 1.5, &|_, _| 0.0, &tables);
+    assert!((distance - (0.0 - 2.5 - 25.0)).abs() < 1e-5, "{distance}");
 }
