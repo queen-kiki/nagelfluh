@@ -203,36 +203,36 @@ proptest! {
     }
 }
 
+fn has_error_or_warning(findings: &[Finding]) -> bool {
+    findings.iter().any(|f| f.severity() >= Severity::Warning)
+}
+
 proptest! {
-    /// Does not hold: see `no_checked_error_means_no_run_error`.
     #[test]
-    #[ignore = "a checked warning can be a run error for some values"]
-    fn no_checked_error_means_no_run_error_for_any_program(seed in any::<u64>()) {
+    fn no_checked_error_or_warning_means_no_run_error(seed in any::<u64>()) {
         let (program, values, types) = case(seed);
         let ran = run(&program, &values);
         let checked = check(&program, &types);
-        if !has_error(&checked.findings) {
-            prop_assert!(!has_error(&ran.findings), "{}", program);
+        if !has_error_or_warning(&checked.findings) {
+            prop_assert!(!has_error(&ran.findings), "{} {:?}", program, ran.findings);
         }
     }
 }
 
-/// The second half of the property the checker rests on does not hold as stated: a check that
-/// warns (some of `Num` does not fit `1`) admits a value of which nothing fits, an error in the
-/// run. The run's error is at a place where the check reported something, so the first half
-/// holds; only "no error in the check means no error in the run" fails.
+/// A warning in the check says some values of the type are not taken: for those the run has an
+/// error, for the others nothing.
 #[test]
-#[ignore = "a checked warning can be a run error for some values"]
-fn no_checked_error_means_no_run_error() {
+fn a_checked_warning_is_a_run_error_for_some_values() {
     let program = apply_at(
         1,
         lambda(number(1.0, 1), Program::Variable(0)),
         Program::Variable(0),
     );
     let checked = check(&program, &[num_type(1)]);
-    let ran = run(&program, &[n(2.0)]);
-    assert!(!has_error(&checked.findings), "{checked:?}");
-    assert!(!has_error(&ran.findings), "{ran:?}");
+    assert_eq!(only(&checked.findings), (Some(1), FindingKind::PartDropped));
+    let refused = run(&program, &[n(2.0)]);
+    assert_eq!(only(&refused.findings), (Some(1), FindingKind::NothingFits));
+    assert!(run(&program, &[n(1.0)]).findings.is_empty());
 }
 
 fn checked_findings(program: &Program, types: &[Term]) -> Vec<Finding> {

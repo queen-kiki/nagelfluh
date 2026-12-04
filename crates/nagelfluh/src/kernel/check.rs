@@ -27,7 +27,9 @@ pub struct Ran {
 }
 
 /// Checks `program` with `types_of_givens` for its free variables, innermost last: `up program`
-/// run on them.
+/// run on them. No finding: every run on values of those types reports nothing. No error or
+/// warning: no such run reports an error. A warning: some such values are not taken. A note:
+/// the kernel could not tell here; nothing follows from it.
 pub fn check(program: &Program, types_of_givens: &[Term]) -> Checked {
     let Ran { value, findings } = run(&program.up(), types_of_givens);
     Checked {
