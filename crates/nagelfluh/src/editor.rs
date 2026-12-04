@@ -196,13 +196,20 @@ fn walk(
         let evaluated = cx.evaluate(&value);
         let body = body.clone();
         let result = cx.under(ty, Some(evaluated), |cx, _| {
-            walk(&body, scope, chain, cx, roles, graph)
+            crate::kernel::deep(|| walk(&body, scope, chain, cx, roles, graph))
         });
         scope.pop();
         chain.pop();
         return result;
     }
-    let ty = cx.infer(term)?;
+    // A hole as the whole result is the distance not connected yet.
+    let ty = match term.get::<crate::hole::Hole>() {
+        Some(_) => {
+            cx.check(term, &crate::kernel::num_type(1))?;
+            crate::kernel::num_type(1)
+        }
+        None => cx.infer(term)?,
+    };
     let mut result = node(RESULT, term, &ty, term.span(), scope, chain, cx, roles);
     result.probe = None;
     graph.nodes.push(result);

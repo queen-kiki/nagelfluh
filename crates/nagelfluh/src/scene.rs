@@ -124,20 +124,25 @@ pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, Comp
             Some(add) => Checker::with_nat_add(add),
             None => Checker::new(),
         };
-        let ty = checker.infer(term)?;
-        checker.convert(&ty, &num_type(1)).map_err(|_| TypeError {
-            message: format!("a distance is a Num 1, found {}", checker.show(&ty)),
-            span: term.span(),
-        })?;
-        if !checker.holes().is_empty() {
-            let holes = checker
-                .holes()
-                .iter()
-                .map(|(span, _)| span.clone())
-                .collect();
+        // Holes first: the editor's walk checks a program with holes, the result one included,
+        // which inferring the whole program cannot.
+        let mut walk = checker_in(environment);
+        let roles = |name: &str| environment.type_role(name);
+        if crate::editor::graph(term, &mut walk, &roles).is_ok() && !walk.holes().is_empty() {
+            let holes = walk.holes().iter().map(|(span, _)| span.clone()).collect();
             return Err(CompileError::Open(holes));
         }
+        result_type(term, &mut checker)?;
         Ok(lower_scene(&Value::evaluate(term))?)
+    })
+}
+
+/// Checks a scene's result is a distance, `Num 1`.
+fn result_type(term: &Term, checker: &mut Checker) -> Result<(), TypeError> {
+    let ty = checker.infer(term)?;
+    checker.convert(&ty, &num_type(1)).map_err(|_| TypeError {
+        message: format!("a distance is a Num 1, found {}", checker.show(&ty)),
+        span: term.span(),
     })
 }
 
