@@ -77,6 +77,19 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         false
     }
 
+    /// Whether this atom, read as a type, covers the run of consecutive atoms `run`, of any
+    /// length, beyond covering one atom by equality or `holds` (a universe covers every run on
+    /// its level). The default: no run.
+    fn covers_run(&self, _children: &Self::Children, _run: &[Term]) -> bool {
+        false
+    }
+
+    /// Whether this atom is on level `level`: every name in it, at any depth, has that level
+    /// (SPEC section 7). An atom with nothing in it is on every level. The default: on none.
+    fn on_level(&self, _children: &Self::Children, _level: u32) -> bool {
+        false
+    }
+
     /// The symbol's name in messages.
     fn name(&self) -> String {
         let full = std::any::type_name::<Self>();
@@ -103,6 +116,8 @@ trait AnyNode: Any + Debug + Send + Sync {
     fn span(&self) -> Option<Range<usize>>;
     fn lift(&self) -> Option<Term>;
     fn holds(&self, other: &Term) -> bool;
+    fn covers_run(&self, run: &[Term]) -> bool;
+    fn on_level(&self, level: u32) -> bool;
 }
 
 impl<S: Symbol> AnyNode for Node<S> {
@@ -116,6 +131,14 @@ impl<S: Symbol> AnyNode for Node<S> {
 
     fn holds(&self, other: &Term) -> bool {
         self.sym.holds(&self.children, other)
+    }
+
+    fn covers_run(&self, run: &[Term]) -> bool {
+        self.sym.covers_run(&self.children, run)
+    }
+
+    fn on_level(&self, level: u32) -> bool {
+        self.sym.on_level(&self.children, level)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -214,6 +237,16 @@ impl Term {
     /// Whether this atom holds `other` beyond equality (`Symbol::holds`).
     pub fn holds(&self, other: &Term) -> bool {
         self.0.holds(other)
+    }
+
+    /// Whether this atom covers the run `run` beyond one atom (`Symbol::covers_run`).
+    pub fn covers_run(&self, run: &[Term]) -> bool {
+        self.0.covers_run(run)
+    }
+
+    /// Whether this atom is on level `level` (`Symbol::on_level`).
+    pub fn on_level(&self, level: u32) -> bool {
+        self.0.on_level(level)
     }
 
     /// Tries the symbol's rule once on this node as it is. `Err` holds the node when the rule

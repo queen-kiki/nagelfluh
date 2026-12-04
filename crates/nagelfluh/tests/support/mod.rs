@@ -60,6 +60,9 @@ pub enum Letter {
     Number(u64, u32),
     Text(String, u32),
     Box(Vec<Letter>),
+    /// `Univ n`: a pattern, not a letter of any tuple. It stands for every run of letters on
+    /// level n + 1 and is read only by `within_patterns`.
+    Univ(u32),
 }
 
 /// One level up, inside boxes too (`Letter.lift`).
@@ -69,6 +72,7 @@ pub fn up(letter: &Letter) -> Letter {
         Letter::Number(v, level) => Letter::Number(*v, level + 1),
         Letter::Text(t, level) => Letter::Text(t.clone(), level + 1),
         Letter::Box(word) => Letter::Box(word.iter().map(up).collect()),
+        Letter::Univ(n) => Letter::Univ(n + 1),
     }
 }
 
@@ -99,4 +103,66 @@ pub fn get(l: &str, t: &Lang<Letter>) -> Lang<Letter> {
         }
     }
     words
+}
+
+/// The name the universes' runs are made of in `expand`; no test writes it.
+const FRESH: &str = "fresh";
+/// Lengths of the runs a universe stands for in `expand`. Only a universe on the wider side can
+/// match a run of `FRESH`, and one that matches a run of one matches any run, so 0 to 2 suffice.
+const RUN_LENGTHS: [usize; 3] = [0, 1, 2];
+
+/// Whether a concrete letter is on level `n` (`Letter.isLevel`); an empty box is on every level.
+pub fn on_level(letter: &Letter, n: u32) -> bool {
+    match letter {
+        Letter::Name(_, k) | Letter::Number(_, k) | Letter::Text(_, k) => *k == n,
+        Letter::Box(word) => word.iter().all(|l| on_level(l, n)),
+        Letter::Univ(k) => k + 1 == n,
+    }
+}
+
+/// The concrete words a pattern word stands for, with each universe `Univ k` replaced by runs
+/// of `FRESH` on level k + 1 of every length in `RUN_LENGTHS`, inside boxes too.
+pub fn expand(pattern: &[Letter]) -> Lang<Letter> {
+    let mut words = one();
+    for letter in pattern {
+        let choices: Lang<Letter> = match letter {
+            Letter::Univ(k) => RUN_LENGTHS
+                .iter()
+                .map(|&n| vec![Letter::Name(FRESH.into(), k + 1); n])
+                .collect(),
+            Letter::Box(content) => boxed(&expand(content)),
+            other => letters(std::slice::from_ref(other)),
+        };
+        words = tup(&words, &choices);
+    }
+    words
+}
+
+/// Whether the pattern word `pattern` stands for the concrete word `word`, by trying every
+/// division of `word` among the letters of `pattern`.
+pub fn matches(pattern: &[Letter], word: &[Letter]) -> bool {
+    match pattern.split_first() {
+        None => word.is_empty(),
+        Some((Letter::Univ(k), rest)) => (0..=word.len())
+            .any(|j| word[..j].iter().all(|l| on_level(l, k + 1)) && matches(rest, &word[j..])),
+        Some((Letter::Box(content), rest)) => match word.split_first() {
+            Some((Letter::Box(inside), tail)) => matches(content, inside) && matches(rest, tail),
+            _ => false,
+        },
+        Some((letter, rest)) => word.first() == Some(letter) && matches(rest, &word[1..]),
+    }
+}
+
+/// `a within b` for sets of pattern words: every concrete word of `a` is one of `b`.
+pub fn within_patterns(a: &Lang<Letter>, b: &Lang<Letter>) -> bool {
+    a.iter()
+        .flat_map(|p| expand(p))
+        .all(|word| b.iter().any(|w| matches(w, &word)))
+}
+
+/// Every letter of every concrete word of `e` is on level `n`.
+pub fn all_on_level(e: &Lang<Letter>, n: u32) -> bool {
+    e.iter()
+        .flat_map(|p| expand(p))
+        .all(|word| word.iter().all(|l| on_level(l, n)))
 }

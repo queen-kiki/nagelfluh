@@ -73,14 +73,34 @@ fn atoms(term: &Term) -> Alternative {
 }
 
 /// Whether the alternative `wider` covers `narrower`: every tuple `narrower` stands for is one
-/// `wider` stands for. Position by position, each atom of `wider` equals or holds the atom of
-/// `narrower` (`Term::holds`: a base type holds its literals).
+/// `wider` stands for. The atoms of `narrower` are divided into consecutive runs, one per atom
+/// of `wider`, and each atom covers its run (`atom_covers`). Tries every division, bounded by
+/// the lengths: `reach[j]` says whether the atoms of `wider` so far cover `narrower[..j]`.
 pub fn covers(wider: &[Term], narrower: &[Term]) -> bool {
-    wider.len() == narrower.len()
-        && wider
-            .iter()
-            .zip(narrower)
-            .all(|(w, n)| w == n || w.holds(n))
+    let mut reach = vec![false; narrower.len() + 1];
+    reach[0] = true;
+    for atom in wider {
+        let mut next = vec![false; narrower.len() + 1];
+        for start in (0..=narrower.len()).filter(|&start| reach[start]) {
+            for end in start..=narrower.len() {
+                if !next[end] && atom_covers(atom, &narrower[start..end]) {
+                    next[end] = true;
+                }
+            }
+        }
+        reach = next;
+    }
+    reach[narrower.len()]
+}
+
+/// One atom of a wider alternative against a run of the narrower one: a single atom it equals
+/// or holds (`Term::holds`: a base type its literals, a box a narrower box), or a run it covers
+/// as a whole (`Term::covers_run`: a universe).
+fn atom_covers(wider: &Term, run: &[Term]) -> bool {
+    match run {
+        [single] if single == wider || wider.holds(single) => true,
+        _ => wider.covers_run(run),
+    }
 }
 
 /// `a within b`: every alternative of `a` is covered by some alternative of `b`.

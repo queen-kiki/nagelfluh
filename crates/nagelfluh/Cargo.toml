@@ -17,6 +17,10 @@ path = "tests/levels.rs"
 name = "boxes"
 path = "tests/boxes.rs"
 
+[[test]]
+name = "universes"
+path = "tests/universes.rs"
+
 [dependencies]
 ariadne = "0.6.0"
 chumsky = "0.14.2"

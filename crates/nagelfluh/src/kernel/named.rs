@@ -26,6 +26,10 @@ impl Symbol for Named {
     fn lift(&self, _: &()) -> Option<Term> {
         Some(named(&self.name, self.level + 1))
     }
+
+    fn on_level(&self, _: &(), level: u32) -> bool {
+        self.level == level
+    }
 }
 
 /// The term `name@level`.

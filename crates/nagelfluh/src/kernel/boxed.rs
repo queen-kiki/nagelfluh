@@ -36,6 +36,11 @@ impl Symbol for Boxed {
         ))
     }
 
+    /// When everything it holds is; the empty box is on every level.
+    fn on_level(&self, atoms: &Vec<Term>, level: u32) -> bool {
+        atoms.iter().all(|atom| atom.on_level(level))
+    }
+
     /// `{a} within {A}` exactly when `a within A` [6.2].
     fn holds(&self, atoms: &Vec<Term>, other: &Term) -> bool {
         other

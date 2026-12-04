@@ -22,6 +22,7 @@ mod sum;
 mod term;
 mod text;
 mod tuple;
+mod universe;
 
 pub use alternatives::{
     AlgebraError, Alternative, Former, MAX_ALTERNATIVES, alternatives, covers, same, within,
@@ -43,3 +44,4 @@ pub use sum::{Sum, nothing, sum};
 pub use term::{Children, Node, Symbol, Term};
 pub use text::{Text, TextValue, text, text_type};
 pub use tuple::{Tuple, tuple, unit};
+pub use universe::{Universe, univ};
