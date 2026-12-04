@@ -375,3 +375,25 @@ proptest! {
         prop_assert_eq!(value(&host, &split), value(&Host::new(), &whole));
     }
 }
+
+/// The host serving the module files of the crate.
+fn files() -> Host {
+    Host::new().with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+}
+
+#[test]
+fn std_names_the_types_of_math() {
+    let source = "use std;
+open given (p: std.math.Vec3, t: Num);
+ball = (q :: std.math.Vec3) => (r :: Num) => length q - r;
+provide ball p 0.5";
+    assert!(compile(source, &sources_of(&scene::module()), &files()).is_ok());
+}
+
+#[test]
+fn a_value_that_is_no_vec2_does_not_fit_the_name() {
+    let source = "use std;
+open given (p: std.math.Vec3, t: Num);
+provide length (p :: std.math.Vec2)";
+    assert!(compile(source, &sources_of(&scene::module()), &files()).is_err());
+}

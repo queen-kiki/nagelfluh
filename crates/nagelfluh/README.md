@@ -257,7 +257,9 @@ the labels of a module's value, or of the record a module with givens gives, for
 whether a member is a type. `Host::serve_beside(scene)` also serves the directory of the open
 scene, without the scene itself. An unbound name a native module or a file loaded so far provides says so
 (`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` (served from `modules::DIRECTORY`) holds signed distance functions, rotations and a
-smooth minimum. `tests/modules.rs` checks all of this.
+smooth minimum. `modules/math.nf` names the types `Vec2`, `Vec3` and `Vec4`; `modules/std.nf` provides it
+as `std.math`. A record whose content is on several levels is `LabelOverLevels`, so a module
+provided inside another holds types only or values only. `tests/modules.rs` checks all of this.
 
 ## Scenes
 
