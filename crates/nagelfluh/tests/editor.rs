@@ -51,6 +51,7 @@ fn scene_names() -> Vec<String> {
     let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
     let mut names: Vec<String> = scenes
         .map(|e| e.unwrap().file_name().to_str().unwrap().to_owned())
+        .filter(|name| name.ends_with(".nf"))
         .collect();
     names.sort();
     names

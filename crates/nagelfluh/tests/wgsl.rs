@@ -187,6 +187,9 @@ fn every_scene_validates() {
     let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
     for entry in scenes {
         let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "nf") {
+            continue;
+        }
         let name = path.file_name().unwrap().to_str().unwrap();
         let source = std::fs::read_to_string(&path).unwrap();
         let compiled = compile(&source, &sources, &host)
