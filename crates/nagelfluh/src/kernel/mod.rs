@@ -5,9 +5,13 @@
 //! environments (`eval.rs`). Knows no parser, no module and no program built on it.
 
 mod alternatives;
+mod apply;
 mod boxed;
+mod closure;
 mod elim;
 mod eval;
+mod evaluation;
+mod function_type;
 mod hint;
 mod label;
 mod lift;
@@ -17,6 +21,7 @@ mod number;
 mod of_type;
 mod param;
 mod print;
+mod program;
 mod project;
 mod sum;
 mod term;
@@ -27,9 +32,13 @@ mod universe;
 pub use alternatives::{
     AlgebraError, Alternative, Former, MAX_ALTERNATIVES, alternatives, covers, same, within,
 };
+pub use apply::{Fit, apply, fits};
 pub use boxed::{Boxed, boxed};
+pub use closure::{Closure, closure};
 pub use elim::{Elim, Intro};
-pub use eval::{deep, evaluate, evaluate_closed, session};
+pub use eval::{deep, evaluate as evaluate_term, evaluate_closed, session};
+pub use evaluation::{EvalError, MAX_APPLICATIONS, evaluate};
+pub use function_type::{arrow, cod, dom};
 pub use hint::Hint;
 pub use label::{field, get};
 pub use lift::lift;
@@ -39,6 +48,7 @@ pub use number::{Number, NumberValue, num_type, number};
 pub use of_type::of_type;
 pub use param::Param;
 pub use print::MAX_PRINTED;
+pub use program::Program;
 pub use project::project;
 pub use sum::{Sum, nothing, sum};
 pub use term::{Children, Node, Symbol, Term};

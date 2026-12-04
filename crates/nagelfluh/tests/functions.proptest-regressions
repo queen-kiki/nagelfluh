@@ -1,0 +1,17 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 164e8de57641f32ebc943e907911042095adb9ac2713b4c7bcb6d9c1e31614e2 # shrinks to seed = 10974169671439583040
+cc 25a54d57b99bc3e243b46330401412087404d6a2f295aa9eaae4b680a986190d # shrinks to seed = 11122180203112734848
+cc 272b0b22b878a80d2e5fea3cc5dd4ae34b1d917c0865f9bab3fa23a1b101e4e2 # shrinks to seed = 16629201429892587829
+cc 5a5728eee72de221a2768e7d9281fa47b4c6a438d59fa912b103b1784719ddbb # shrinks to seed = 16804127317389668359
+cc b83335e8d98e5b9c9093adf372eba1f5a6080a5f83b15cb20f444f639a883cbe # shrinks to seed = 14705780108868688762
+cc ffd88c816e76e768d0801eab863c3053726569f21439aa71e3363337344d8066 # shrinks to seed = 17800798745764194431
+cc 2b108937976a4353475ad97de54749859ca1500121452720d176d035b180d2e1 # shrinks to seed = 10333350857444931120
+cc 6a5baa827ba3a55232f4ffa7f1d3d773de1cb9c2f93e16cd4efe2a0c6847b31c # shrinks to seed = 14378618575876516384
+cc 0c487e92e5c3a8b1fe5cf427684484677bcafb34c0f094c3c624d27ec20b1448 # shrinks to seed = 15325761404464436800
+cc e08b8a9abbbeeb0ddc7eba8d3360f4b75e44e90d96481639ae26e295ce7590a3 # shrinks to seed = 820317233325130948
+cc e849d9ce8d6d4de189ba43e361419f058749145ef5be8e4b4694fe2d1e04a9ca # shrinks to seed = 1272860827101875158

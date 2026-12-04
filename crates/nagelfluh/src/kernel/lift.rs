@@ -15,3 +15,9 @@ pub fn lift(term: &Term) -> Result<Term, AlgebraError> {
     }
     Ok(from_alternatives(words))
 }
+
+/// `lift term` for a normal form, which is never over the size bound: lift makes one
+/// alternative of each, so it cannot have more than `term`.
+pub(super) fn lift_normal_form(term: &Term) -> Term {
+    lift(term).expect("lift keeps the number of alternatives of a normal form")
+}

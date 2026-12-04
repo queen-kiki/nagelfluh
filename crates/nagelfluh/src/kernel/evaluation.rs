@@ -1,0 +1,107 @@
+//! Evaluation of programs to normal forms (SPEC section 13, `Term.eval`): the parts first, then
+//! the normalising former; a lambda becomes a closure, an application goes to `apply.rs`. Every
+//! application spends one step of a budget shared by everything evaluated while it runs,
+//! including the evaluations `within` makes on functions. Knows programs and the formers; no
+//! kind of atom.
+
+use std::cell::Cell;
+
+use super::{
+    alternatives::AlgebraError, apply::apply_values, boxed::boxed, closure::closure, eval::deep,
+    label::get, lift::lift, program::Program, project::project, sum::sum, term::Term, tuple::tuple,
+};
+
+/// The most applications one evaluation may make, nested evaluations included. Bounds the time
+/// of a program whose result is too large to compute.
+pub const MAX_APPLICATIONS: usize = 10_000;
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum EvalError {
+    #[error(transparent)]
+    Algebra(#[from] AlgebraError),
+    #[error("did not finish within {limit} applications")]
+    DidNotFinish { limit: usize },
+    #[error("variable #{index} is bound neither by a lambda nor by the environment")]
+    Unbound { index: usize },
+    #[error("a tuple of {atoms} atoms applied side by side is not built yet")]
+    SideBySide { atoms: usize },
+}
+
+/// The applications left, and whether the budget ran out at any point, even where the error
+/// was turned into "not shown".
+#[derive(Clone, Copy)]
+struct Budget {
+    left: usize,
+    ran_out: bool,
+}
+
+thread_local! {
+    static BUDGET: Cell<Option<Budget>> = const { Cell::new(None) };
+}
+
+/// The value of `program`, its free variables taken from `environment`, innermost last.
+pub fn evaluate(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
+    with_budget(|| value(program, environment))
+}
+
+/// Runs `work` under the budget already running, or under a fresh one. A budget that ran out
+/// anywhere inside makes the outermost result an error.
+pub(super) fn with_budget<T>(work: impl FnOnce() -> Result<T, EvalError>) -> Result<T, EvalError> {
+    let outermost = BUDGET.get().is_none();
+    if outermost {
+        BUDGET.set(Some(Budget {
+            left: MAX_APPLICATIONS,
+            ran_out: false,
+        }));
+    }
+    let result = work();
+    if outermost && BUDGET.take().is_some_and(|budget| budget.ran_out) {
+        return Err(EvalError::DidNotFinish {
+            limit: MAX_APPLICATIONS,
+        });
+    }
+    result
+}
+
+/// Spends one application; called inside `with_budget` only.
+pub(super) fn spend_application() -> Result<(), EvalError> {
+    let Some(mut budget) = BUDGET.get() else {
+        return Ok(());
+    };
+    let spent = budget.left.checked_sub(1);
+    budget.ran_out |= spent.is_none();
+    budget.left = spent.unwrap_or(0);
+    BUDGET.set(Some(budget));
+    match spent {
+        Some(_) => Ok(()),
+        None => Err(EvalError::DidNotFinish {
+            limit: MAX_APPLICATIONS,
+        }),
+    }
+}
+
+fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
+    let all = |parts: &[Program]| -> Result<Vec<Term>, EvalError> {
+        parts.iter().map(|p| value(p, environment)).collect()
+    };
+    let one = |p: &Program| value(p, environment);
+    deep(|| match program {
+        Program::Variable(index) => environment
+            .len()
+            .checked_sub(index + 1)
+            .and_then(|at| environment.get(at))
+            .cloned()
+            .ok_or(EvalError::Unbound { index: *index }),
+        Program::Constant(term) => Ok(term.clone()),
+        Program::Tuple(parts) => Ok(tuple(&all(parts)?)?),
+        Program::Sum(parts) => Ok(sum(&all(parts)?)?),
+        Program::Boxed(inside) => Ok(boxed(&one(inside)?)?),
+        Program::Lift(inside) => Ok(lift(&one(inside)?)?),
+        Program::Project(inside, position) => Ok(project(&one(inside)?, *position)?),
+        Program::Get(inside, name) => Ok(get(&one(inside)?, name)?),
+        Program::Apply(function, argument) => apply_values(&one(function)?, &one(argument)?),
+        Program::Lambda { domain, body } => {
+            Ok(closure(one(domain)?, body.clone(), environment.to_vec()))
+        }
+    })
+}

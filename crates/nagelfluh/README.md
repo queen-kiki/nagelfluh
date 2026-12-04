@@ -38,6 +38,29 @@ is a new `Symbol`; it states its own lift (`Symbol::lift`), what it holds (`Symb
 covers (`Symbol::covers_run`) and its level (`Symbol::on_level`). Projection and label lookup
 do not look inside a universe: one that meets a universe returns
 `AlgebraError::MeetsUniverse`, since its result cannot be exact.
+`within` is "the kernel can show it": exact on terms without functions, and between two
+functions it shows equality and the arrow case only; `false` never means "shown false".
+
+## Functions
+
+A `Program` (`program.rs`) is a term still to be computed: a variable (de Bruijn), a constant
+normal form, or a former of SPEC section 13 applied to programs; the formers are a closed list,
+so it is an enum. `evaluate(program, environment)` (`evaluation.rs`) gives the normal form; each
+application spends one of `MAX_APPLICATIONS` (10 000), shared with the evaluations `within`
+makes, and running out is `EvalError::DidNotFinish`. `Program::up` lifts every constant and every
+lambda domain.
+
+| former | file | builds |
+|---|---|---|
+| `(x :: D) => e` | `closure.rs` | a `Closure` atom: domain, body, environment; lifts to domain and environment lifted, body `up` |
+| `F X` | `apply.rs` | `apply(f, x)`: each alternative of `f` on its own, summed; a closure on the alternatives of `x` that fit, as one value; `()` on an argument holding `()` is `()`; another atom gives `!`; a tuple of functions is `EvalError::SideBySide` |
+| fit | `apply.rs` | `fits(closure, x)`: `Fit::All`, `Nothing` or `Part` |
+| `A -> B`, `dom`, `cod` | `function_type.rs` | `arrow(a, b)` is the closure of `(_ :: lift A) => B`; `dom` the written domain, `cod` the lifted body on the domain |
+
+Fit keeps or drops whole alternatives: a type atom (`Num`, a universe) or a function that fits a
+domain only in part is dropped whole, where the model keeps the part (see the ignored tests in
+`tests/functions.rs`).
+
 A sum drops an alternative covered by another, in either order of writing. Terms print in the spec's notation; `,` binds tighter than `|`.
 
 ## Machinery
@@ -48,7 +71,7 @@ The general machinery of terms (`src/kernel/`):
   own file.
 - `Param`: a variable as a de Bruijn index, and substitution (`Term::replace`).
 - `Elim` and `Intro`: an elimination paired with the symbol it eliminates.
-- `evaluate`: strict evaluation by environments, with values shared by address in a session.
+- `evaluate_term`: strict evaluation of terms by environments, with values shared by address in a session.
 - Printing with sharing: a subterm reached twice prints once, as `$1`, after the root; cut at
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
@@ -60,7 +83,7 @@ modules are kept in `src/` but are not compiled.
 
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
-          the alternatives view and within
+          the alternatives view and within; programs, closures, application, arrows
 ```
 
 The kernel depends on nothing else in the workspace. Extension point: a new `Symbol`.
@@ -68,7 +91,9 @@ The kernel depends on nothing else in the workspace. Extension point: a new `Sym
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
 for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels
 and projection ([4.6], [6.1] to [6.5], [8.1] to [8.13]), `tests/universes.rs` for universes
-([7.1] to [7.9], and section 3 with universes in the terms). The model is `tests/support/`.
+([7.1] to [7.9], and section 3 with universes in the terms), `tests/functions.rs` for
+programs and functions (sections 9 to 13) against the reference interpreter
+`tests/support/program.rs`. The model is `tests/support/`.
 
 ## Commands
 

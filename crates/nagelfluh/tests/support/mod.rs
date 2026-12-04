@@ -1,11 +1,12 @@
 //! The reference for the kernel's tests: the set model of `Nagelfluh.lean` sections 1 to 5 and
-//! 7, a term as a finite set of words. The semiring is generic over the letter; `Letter` is the
+//! 7, a term as a finite set of words; programs and function values in `program.rs`. The semiring is generic over the letter; `Letter` is the
 //! nesting letter of the model. Calls nothing in the kernel (`read.rs` reads kernel terms).
 
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
 
+pub mod program;
 pub mod read;
 
 /// What a term means: the set of its words.
@@ -63,6 +64,8 @@ pub enum Letter {
     /// `Univ n`: a pattern, not a letter of any tuple. It stands for every run of letters on
     /// level n + 1 and is read only by `within_patterns`.
     Univ(u32),
+    /// A function value of the reference interpreter (`program.rs`).
+    Fun(Box<program::Function>),
 }
 
 /// One level up, inside boxes too (`Letter.lift`).
@@ -73,6 +76,7 @@ pub fn up(letter: &Letter) -> Letter {
         Letter::Text(t, level) => Letter::Text(t.clone(), level + 1),
         Letter::Box(word) => Letter::Box(word.iter().map(up).collect()),
         Letter::Univ(n) => Letter::Univ(n + 1),
+        Letter::Fun(function) => Letter::Fun(Box::new(function.lifted())),
     }
 }
 
@@ -117,6 +121,7 @@ pub fn on_level(letter: &Letter, n: u32) -> bool {
         Letter::Name(_, k) | Letter::Number(_, k) | Letter::Text(_, k) => *k == n,
         Letter::Box(word) => word.iter().all(|l| on_level(l, n)),
         Letter::Univ(k) => k + 1 == n,
+        Letter::Fun(_) => false,
     }
 }
 
@@ -147,6 +152,12 @@ pub fn matches(pattern: &[Letter], word: &[Letter]) -> bool {
             .any(|j| word[..j].iter().all(|l| on_level(l, k + 1)) && matches(rest, &word[j..])),
         Some((Letter::Box(content), rest)) => match word.split_first() {
             Some((Letter::Box(inside), tail)) => matches(content, inside) && matches(rest, tail),
+            _ => false,
+        },
+        Some((Letter::Fun(wider), rest)) => match word.split_first() {
+            Some((Letter::Fun(narrower), tail)) => {
+                (wider == narrower || wider.holds(narrower)) && matches(rest, tail)
+            }
             _ => false,
         },
         Some((letter, rest)) => word.first() == Some(letter) && matches(rest, &word[1..]),
