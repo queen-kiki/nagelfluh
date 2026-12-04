@@ -21,6 +21,10 @@ name = "wgsl"
 path = "tests/wgsl.rs"
 
 [[test]]
+name = "knobs"
+path = "tests/knobs.rs"
+
+[[test]]
 name = "mandelbulb"
 path = "tests/mandelbulb.rs"
 

@@ -103,6 +103,17 @@ box ((0.35, 0.35, 0.35) * (1.0 + 0.4 * kick))
 `scenes/mandelbulb.nf` (power on smoothed `mel_2`) and `scenes/kick_box.nf` (onsets kick a carved
 box and its satellites) are examples. In the window, `--graph` reloads the file on save.
 
+## Knobs
+
+`knob 0.3` boxes a literal: it never folds, its value is supplied per frame (the boxed literal
+unless the host overrides it), and it reaches the shader as a uniform, so turning it changes no
+WGSL. `knob 3` is a `Nat`. Optional overrides follow in parentheses: `knob 0.3 (min: 0.1, max:
+0.6, step: 0.01, unit: "s", label: "size")`; otherwise the control is the one of the parameter the
+knob is plugged into. In an `iterate` count a knob makes a loop counted per frame. As an
+operator's or a filter's parameter it is read at its boxed value; a change rewrites the literal
+and re-tabulates what depends on it. `Residual::knobs` lists them (place, value, control),
+`Residual::frame_with_knobs` evaluates with values set.
+
 ## Program of a scene
 
 - The stage of a node follows from what it depends on: `p` is the pixel stage (WGSL), `t` and

@@ -47,6 +47,11 @@ pub enum Op {
     Sample(Arc<str>),
     /// `signals[i]` read at the time given by the child.
     Filtered(usize),
+    /// `knobs[index]`, its boxed value used when nothing overrides it.
+    Knob {
+        index: usize,
+        value: f32,
+    },
     /// The whole-track value `tracks[i]`, a handle. No components; a builtin with a frame
     /// realisation reads it.
     Handle(usize),
@@ -121,6 +126,18 @@ impl TrackSource {
     }
 }
 
+/// A knob of a scene: its place, its boxed value, and the control of the parameter it is
+/// plugged into with the marker's overrides over it.
+#[derive(Clone, Debug)]
+pub struct KnobEntry {
+    pub span: Option<Range<usize>>,
+    pub value: f32,
+    pub whole: bool,
+    pub control: nagelfluh_module::Control,
+    /// The marker's overrides, kept to merge with the parameter's control once it is known.
+    pub overrides: nagelfluh_module::Control,
+}
+
 /// A scene: the program of the distance, the signals it reads and the whole-track values. A
 /// signal's program reads only signals before it; a track value only track values before it.
 #[derive(Clone, Debug)]
@@ -128,6 +145,8 @@ pub struct Residual {
     pub program: Program,
     pub signals: Vec<Signal>,
     pub tracks: Vec<TrackSource>,
+    /// The knobs, in the order lowering met them.
+    pub knobs: Vec<KnobEntry>,
 }
 
 impl Node {

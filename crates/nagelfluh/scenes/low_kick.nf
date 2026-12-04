@@ -7,7 +7,7 @@ onsets = onset_pick 2.0 0.1 50.0 0.07 (onset_strength_curve 3.0 low) (band_maxim
 kick = clamp (read (envelope_curve 0.005 0.3 (trigger 200.0 0.0 onsets)) t) 0.0 1.0;
 level = clamp (read (rms_curve 2048.0 512.0 audio) t / 0.4) 0.0 1.0;
 
-size = 0.3 + 0.25 * kick;
+size = knob 0.3 (min: 0.1, max: 0.6) + knob 0.25 (min: 0.0, max: 0.6, label: "kick size") * kick;
 q = abs p - (size, size, size);
 box = length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0 - 0.03;
 satellites = length (abs p - (0.7, 0.7, 0.7) * (1.0 + 0.3 * level)) - 0.08;

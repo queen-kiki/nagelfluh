@@ -56,6 +56,13 @@ pub enum Neutral {
     Filtered(Arc<Builtin>, Vec<Value>),
     /// An application whose head is not a function; the head as printed.
     Applied(String),
+    /// A knob: its boxed value, whether it is whole, the span of its literal, its overrides.
+    Knob {
+        value: f32,
+        whole: bool,
+        span: Option<Range<usize>>,
+        overrides: nagelfluh_module::Control,
+    },
     /// Anything else, as printed: a string, a value that did not terminate.
     Other(String),
 }
@@ -151,6 +158,15 @@ impl Value {
         }
         if let Some((filtered, children)) = term.get::<Filtered>() {
             return Neutral::Filtered(filtered.filter.clone(), values(children));
+        }
+        if let Some((knob, ())) = term.get::<crate::knob::Knob>() {
+            let span = knob.hint.span.clone();
+            return Neutral::Knob {
+                value: knob.value,
+                whole: knob.whole,
+                span,
+                overrides: knob.overrides.clone(),
+            };
         }
         if let Some((_, (head, _))) = term.get::<Apply>() {
             return Neutral::Applied(head.to_string());

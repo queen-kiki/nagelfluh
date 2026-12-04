@@ -115,11 +115,24 @@ impl Residual {
 
     /// The frame stage with the givens' values: every node up to `Stage::Frame`.
     pub fn frame_with(&self, givens: Givens, features: Features, tables: &Tables) -> Values {
+        self.frame_with_knobs(givens, features, tables, &[])
+    }
+
+    /// As `frame_with`, the knobs at `knobs` (by index into `Residual::knobs`) instead of their
+    /// boxed values.
+    pub fn frame_with_knobs(
+        &self,
+        givens: Givens,
+        features: Features,
+        tables: &Tables,
+        knobs: &[f32],
+    ) -> Values {
         let inputs = Inputs {
             givens,
             time: 0.0,
             features,
             tables,
+            knobs,
         };
         eval::evaluate(&self.program, &inputs, Stage::Frame)
     }
@@ -143,6 +156,7 @@ impl Residual {
             time,
             features,
             tables,
+            knobs: &[],
         };
         eval::result(&self.program, &inputs)[0]
     }

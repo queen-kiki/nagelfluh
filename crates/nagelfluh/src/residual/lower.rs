@@ -8,7 +8,7 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use nagelfluh_module::{Type, Width};
 
 use super::{
-    Loop, LowerError, Node, NodeId, Op, Program, Residual, Signal, Stage, TrackArgument,
+    KnobEntry, Loop, LowerError, Node, NodeId, Op, Program, Residual, Signal, Stage, TrackArgument,
     TrackSource,
 };
 use crate::{
@@ -44,6 +44,7 @@ pub fn lower_value(value: &Value) -> Result<Residual, LowerError> {
         program,
         signals: shared.signals,
         tracks: shared.tracks,
+        knobs: shared.knobs,
     })
 }
 
@@ -52,6 +53,7 @@ pub fn lower_value(value: &Value) -> Result<Residual, LowerError> {
 struct Shared {
     signals: Vec<Signal>,
     tracks: Vec<TrackSource>,
+    knobs: Vec<KnobEntry>,
 }
 
 /// Which givens a program may read.
@@ -75,6 +77,7 @@ enum Key {
     Sample(Arc<str>),
     Filtered(usize),
     Handle(usize),
+    Knob(usize),
 }
 
 fn key(op: &Op) -> Key {
@@ -88,6 +91,7 @@ fn key(op: &Op) -> Key {
         Op::Sample(name) => Key::Sample(name.clone()),
         Op::Filtered(i) => Key::Filtered(*i),
         Op::Handle(i) => Key::Handle(*i),
+        Op::Knob { index, .. } => Key::Knob(*index),
     }
 }
 
@@ -174,6 +178,12 @@ impl<'s> Lowering<'s> {
             } => self.lower_loop(&count, &function, &init, span),
             Neutral::Sample(feature, time) => self.lower_sample(feature, &time, span),
             Neutral::Filtered(filter, children) => self.lower_filtered(filter, &children, span),
+            Neutral::Knob {
+                value,
+                whole,
+                span: place,
+                overrides,
+            } => Ok(self.knob_node(value, whole, place, overrides, span)),
             Neutral::Applied(head) => Err(LowerError::NotAFunction {
                 head,
                 span: span.clone(),
@@ -271,6 +281,7 @@ impl<'s> Lowering<'s> {
             return self.lower_track(builtin, arguments, span);
         }
         let children = self.lower_all(arguments, span)?;
+        self.plug_knobs(&builtin, &children);
         let width = self.builtin_width(&builtin, &children, span)?;
         let stage = self.stage_of(&children);
         let reads_track = children
@@ -329,9 +340,12 @@ impl<'s> Lowering<'s> {
         let mut track_arguments = Vec::new();
         for argument in arguments {
             let node = self.lower(argument, span)?;
+            self.plug_knobs(&constant, &[node]);
             track_arguments.push(match &self.nodes[node].op {
                 Op::Handle(i) => TrackArgument::Track(*i),
                 Op::Constant(x) => TrackArgument::Number(vec![*x]),
+                // Read at its boxed value: a change recompiles and re-tabulates.
+                Op::Knob { value, .. } => TrackArgument::Number(vec![*value]),
                 _ => {
                     let what = format!("{} of a value that changes per frame", constant.name);
                     return Err(LowerError::NotAValue {
@@ -351,6 +365,59 @@ impl<'s> Lowering<'s> {
             ty,
         };
         Ok(self.track_node(source, span))
+    }
+
+    /// The node of a knob, one per place; it lives in the frame stage.
+    fn knob_node(
+        &mut self,
+        value: f32,
+        whole: bool,
+        place: Span,
+        overrides: nagelfluh_module::Control,
+        span: &Span,
+    ) -> NodeId {
+        let knobs = &mut self.shared.knobs;
+        let index = match knobs
+            .iter()
+            .position(|k| k.span == place && place.is_some())
+        {
+            Some(index) => index,
+            None => {
+                let control = overrides.clone();
+                knobs.push(KnobEntry {
+                    span: place,
+                    value,
+                    whole,
+                    control,
+                    overrides,
+                });
+                knobs.len() - 1
+            }
+        };
+        self.push(Op::Knob { index, value }, vec![], 1, Stage::Frame, span)
+    }
+
+    /// Gives each knob among `children` the control of the parameter it is plugged into, the
+    /// marker's overrides over it, the first time it is plugged in.
+    fn plug_knobs(&mut self, builtin: &Builtin, children: &[NodeId]) {
+        let offset = builtin.arity().saturating_sub(children.len());
+        for (i, &child) in children.iter().enumerate() {
+            if let Some(parameter) = builtin.constant.parameters.get(offset + i) {
+                self.plug_knob(child, &parameter.control);
+            }
+        }
+    }
+
+    /// Gives the knob at `node`, if it is one, the control `control` with its overrides over it,
+    /// the first time it is plugged in.
+    fn plug_knob(&mut self, node: NodeId, control: &nagelfluh_module::Control) {
+        let Op::Knob { index, .. } = self.nodes[node].op else {
+            return;
+        };
+        let knob = &mut self.shared.knobs[index];
+        if knob.control == knob.overrides {
+            knob.control = crate::knob::merged(control, &knob.overrides);
+        }
     }
 
     /// The node of a whole-track value, the same source once.
@@ -619,7 +686,22 @@ impl<'s> Lowering<'s> {
             if index == signal_at {
                 continue;
             }
-            let View::Number(x) = value.view() else {
+            let x = match value.view() {
+                View::Number(x) => Some(x),
+                // Read at its boxed value: a change re-tabulates.
+                View::Neutral(Neutral::Knob {
+                    value,
+                    whole,
+                    span: place,
+                    overrides,
+                }) => {
+                    let node = self.knob_node(value, whole, place, overrides, span);
+                    self.plug_knob(node, &declared.control);
+                    Some(value)
+                }
+                _ => None,
+            };
+            let Some(x) = x else {
                 return Err(LowerError::Parameter {
                     filter: filter.name.clone(),
                     parameter: declared.name.clone(),

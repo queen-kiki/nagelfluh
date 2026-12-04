@@ -59,7 +59,11 @@ pub fn merged(base: &Control, overrides: &Control) -> Control {
         step: overrides.step.or(base.step),
         unit: overrides.unit.clone().or_else(|| base.unit.clone()),
         default: overrides.default.clone().or_else(|| base.default.clone()),
-        options: if overrides.options.is_empty() { base.options.clone() } else { overrides.options.clone() },
+        options: if overrides.options.is_empty() {
+            base.options.clone()
+        } else {
+            overrides.options.clone()
+        },
         tooltip: overrides.tooltip.clone().or_else(|| base.tooltip.clone()),
     }
 }

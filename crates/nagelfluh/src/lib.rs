@@ -6,6 +6,7 @@ pub mod eval;
 pub mod given;
 pub mod iterate;
 pub mod kernel;
+pub mod knob;
 pub mod module_types;
 pub mod modules;
 pub mod parse;
