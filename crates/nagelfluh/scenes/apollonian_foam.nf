@@ -19,7 +19,7 @@ k_inv = 1.24 + 0.22 * bass + 0.10 * kick;
 drift = 0.06 * sin (0.25 * t) + 0.08 * bright;
 
 // One Apollonian fold: tile into [-1, 1]^3, then sphere-invert.
-step_apo = state =>
+step_apo : Num 4 -> Num 4 = state =>
     z0 = (state.0, state.1, state.2);
     z1 = mod (z0 + 1.0) 2.0 - 1.0;
     z2 = z1 + (drift, -drift, 0.5 * drift) * 0.12;

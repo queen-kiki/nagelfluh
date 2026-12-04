@@ -32,7 +32,7 @@ sf2 = sin fold_tilt;
 hole_shift = 0.94 + 0.14 * level;
 
 // Menger fold with per-iteration micro-rotation.
-step_menger = state =>
+step_menger : Num 4 -> Num 4 = state =>
     x0 = abs state.0;
     y0 = abs state.1;
     z0 = abs state.2;

@@ -28,7 +28,7 @@ c2 = cos a2;
 s2 = sin a2;
 
 // Octahedral fold -> sort axes -> rotate -> scale & shift.
-step_kifs = state =>
+step_kifs : Num 4 -> Num 4 = state =>
     x0 = abs state.0;
     y0 = abs state.1;
     z0 = abs state.2;
