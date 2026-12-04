@@ -4,30 +4,14 @@
 //! all the pool's numbers would be the base type in the model but not in the kernel.
 
 use nagelfluh::kernel::{
-    BaseType, Literal, Named, Number, Term, Text, alternatives, lift, named, nothing, num_type,
-    number, of_type, same, sum, text, text_type, tuple, unit, within,
+    Term, lift, named, nothing, num_type, number, of_type, same, sum, text, text_type, tuple, unit,
+    within,
 };
 use proptest::prelude::*;
 
 mod support;
 
-use support::Lang;
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Letter {
-    Name(String, u32),
-    /// The bit pattern of the number.
-    Number(u64, u32),
-    Text(String, u32),
-}
-
-fn up(letter: &Letter) -> Letter {
-    match letter {
-        Letter::Name(n, level) => Letter::Name(n.clone(), level + 1),
-        Letter::Number(v, level) => Letter::Number(*v, level + 1),
-        Letter::Text(t, level) => Letter::Text(t.clone(), level + 1),
-    }
-}
+use support::{Lang, Letter, up};
 
 #[derive(Clone, Copy, Debug)]
 enum Atom {
@@ -84,37 +68,15 @@ fn letters_of(a: Atom) -> Vec<Letter> {
     }
 }
 
-/// A kernel atom read back as the atom it is.
-fn read_atom(term: &Term) -> Atom {
-    if let Some((n, ())) = term.get::<Named>() {
-        return Atom::Name(n.name.to_string().leak(), n.level);
-    }
-    if let Some((l, ())) = term.get::<Literal<Number>>() {
-        return Atom::Number(l.value.0, l.level);
-    }
-    if let Some((l, ())) = term.get::<Literal<Text>>() {
-        return Atom::Text(l.value.0.to_string().leak(), l.level);
-    }
-    if let Some((b, ())) = term.get::<BaseType<Number>>() {
-        return Atom::NumType(b.level);
-    }
-    if let Some((b, ())) = term.get::<BaseType<Text>>() {
-        return Atom::TextType(b.level);
-    }
-    panic!("unknown atom {term}")
-}
-
 /// The kernel's alternatives read as a set of words of the model.
 fn read(term: &Term) -> Lang<Letter> {
-    let mut all = Lang::new();
-    for word in alternatives(term) {
-        let mut words = support::one();
-        for a in &word {
-            words = support::tup(&words, &support::letters(&letters_of(read_atom(a))));
-        }
-        all = support::sum(&all, &words);
-    }
-    all
+    support::read::read(
+        term,
+        &support::read::Values {
+            numbers: &NUMBERS,
+            texts: &TEXTS,
+        },
+    )
 }
 
 #[derive(Clone, Debug)]

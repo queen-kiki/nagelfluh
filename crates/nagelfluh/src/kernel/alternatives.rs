@@ -19,8 +19,17 @@ pub enum Former {
     Sum {
         part: usize,
     },
-    /// `part` counts the alternatives of the lifted term.
+    /// In `Lift`, `Box`, `Project` and `Get`, `part` counts the alternatives of the argument.
     Lift {
+        part: usize,
+    },
+    Box {
+        part: usize,
+    },
+    Project {
+        part: usize,
+    },
+    Get {
         part: usize,
     },
 }
@@ -31,6 +40,9 @@ impl std::fmt::Display for Former {
             Former::Tuple { part } => write!(f, "tuple at part {part}"),
             Former::Sum { part } => write!(f, "sum at part {part}"),
             Former::Lift { part } => write!(f, "lift at alternative {part}"),
+            Former::Box { part } => write!(f, "box at alternative {part}"),
+            Former::Project { part } => write!(f, "projection at alternative {part}"),
+            Former::Get { part } => write!(f, "label lookup at alternative {part}"),
         }
     }
 }

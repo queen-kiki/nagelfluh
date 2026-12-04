@@ -1,0 +1,36 @@
+//! Labels (SPEC sections 6 and 8): `l: e` is written for the box `{l, e}`, with `l` a named atom
+//! at a level, and `t.l` reads the contents of the boxes that start with `l`, at any level.
+//! Knows boxes and named atoms; no other kind of atom.
+
+use super::{
+    alternatives::{AlgebraError, Former, alternatives, from_alternatives, push_new},
+    boxed::{Boxed, boxed},
+    named::{Named, named},
+    term::Term,
+    tuple::tuple,
+};
+
+/// `name@level: e`, the box `{name@level, e}`.
+pub fn field(name: &str, level: u32, e: &Term) -> Result<Term, AlgebraError> {
+    boxed(&tuple(&[named(name, level), e.clone()])?)
+}
+
+/// `term.name`: from each alternative, for every box whose content starts with `name` on any
+/// level, the rest of that content; summed. A missing label gives `!`.
+pub fn get(term: &Term, name: &str) -> Result<Term, AlgebraError> {
+    let mut words = Vec::new();
+    for (part, word) in alternatives(term).iter().enumerate() {
+        for content in word.iter().filter_map(|atom| labelled(atom, name)) {
+            push_new(&mut words, content.to_vec(), Former::Get { part })?;
+        }
+    }
+    Ok(from_alternatives(words))
+}
+
+/// The content after the label, when `atom` is a box that starts with `name`.
+fn labelled<'a>(atom: &'a Term, name: &str) -> Option<&'a [Term]> {
+    let (Boxed, inside) = atom.get::<Boxed>()?;
+    let (label, rest) = inside.split_first()?;
+    let (Named { name: found, .. }, ()) = label.get::<Named>()?;
+    (**found == *name).then_some(rest)
+}

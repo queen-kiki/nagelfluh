@@ -17,6 +17,9 @@ term is a sum of alternatives, each a flat tuple of atoms.
 | `"a"`, `Text` | `text.rs` | `text(value, level)`, `text_type(level)` |
 | `lift a` | `lift.rs` | `lift(term)`: every atom one level up |
 | `e :: T` | `of_type.rs` | `of_type(e, t)`: `lift e` within `t` |
+| `{a}` | `boxed.rs` | `boxed(term)`: one box per alternative; `{!}` is `!`, `{}` the empty box |
+| `l: e`, `t.l` | `label.rs` | `field(name, level, e)` is `{name@level, e}`; `get(term, name)`: the rest of every box starting with `name` on any level, summed |
+| `t.i` | `project.rs` | `project(term, i)`: the atom at position `i` of each alternative, summed |
 
 A literal is an atom with a value and a level; the base type of its kind holds every literal of
 that kind on the base type's own level, so a literal on level n has the base type on level n+1.
@@ -58,7 +61,8 @@ kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tu
 The kernel depends on nothing else in the workspace. Extension point: a new `Symbol`.
 
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
-for `lift`, literals, base types and `::` ([4.1] to [5.12]). The model is `tests/support/`.
+for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels
+and projection ([4.6], [6.1] to [6.5], [8.1] to [8.13]). The model is `tests/support/`.
 
 ## Commands
 
