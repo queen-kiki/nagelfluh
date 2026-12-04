@@ -1,6 +1,7 @@
 //! CPU evaluation of residual programs, the stages of their nodes, and the end-to-end statement
 //! that lowering preserves meaning: for random arithmetic scenes, the residual program on the
-//! CPU gives what the scene gives when run on the inputs' values directly.
+//! CPU gives what the scene gives when run on the inputs' values directly, also through a loop
+//! whose count is known only per frame.
 
 use nagelfluh::{
     kernel::{Literal, Number, field, number, tuple},
@@ -249,6 +250,39 @@ proptest! {
         let body = format!("provide {body}");
         let lowered = distance(&scene(&body), position, time);
         let want = direct(&body, position, time);
+        let scale = want.abs().max(1.0);
+        prop_assert!((lowered - want).abs() <= TOLERANCE * scale, "{body}: {lowered} want {want}");
+    }
+}
+
+/// Steps the looped scenes take at most.
+const MOST_STEPS: u32 = 12;
+
+/// A loop over a record state whose count is the time, and a loop nested in its body.
+const LOOPS: [&str; 2] = [
+    "f = (s :: (z: (Num, Num), d: Num)) => (z: abs s.z * 0.9 - (in.p.0, 0.25), d: s.d * 0.5 + 1.0);
+     r = iterate (floor in.t) f (z: (in.p.1, in.p.2), d: 1.0);
+     provide r.z.0 + r.z.1 * r.d",
+    "g = (y :: Num) => iterate (floor (in.t * 0.5)) ((x :: Num) => sin x + y) y;
+     provide iterate (floor in.t) g in.p.0",
+];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    #[test]
+    fn a_looped_residual_computes_what_the_scene_computes(
+        which in 0..LOOPS.len(),
+        steps in 0..MOST_STEPS,
+        position in prop::array::uniform3(-3.0f32..3.0),
+    ) {
+        let body = LOOPS[which];
+        let residual = scene(body);
+        let looped = residual.program.nodes.iter().any(|n| matches!(n.op, Op::Iterate(_)));
+        prop_assert!(looped);
+        let time = steps as f32;
+        let lowered = distance(&residual, position, time);
+        let want = direct(body, position, time);
         let scale = want.abs().max(1.0);
         prop_assert!((lowered - want).abs() <= TOLERANCE * scale, "{body}: {lowered} want {want}");
     }

@@ -61,6 +61,7 @@ fn each_alternative(
             Shape::Other => Ok(nothing()),
             Shape::Function(closure) => of_closure(closure),
             Shape::Builtin(_, held) => Ok(of_builtin(held)),
+            Shape::Iterate(_) => Ok(anything()),
             Shape::SideBySide(atoms) => {
                 let parts = atoms
                     .iter()

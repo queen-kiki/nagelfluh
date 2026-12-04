@@ -1,12 +1,12 @@
 //! The residual program: what is left of a value after evaluation on unknowns, as plain data. A
 //! first-order DAG of primitive nodes over inputs and constants, each node with its width (a
-//! number of components) and its stage. Knows the seam it is lowered from, not how it is
+//! number of components) and its stage, and loops whose bodies are nodes of the same DAG. Knows the seam it is lowered from, not how it is
 //! evaluated or emitted.
 
 mod error;
 mod lower;
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crate::kernel::Primitive;
 
@@ -52,6 +52,23 @@ pub enum Op {
     Tuple,
     /// One component of the child.
     Component(usize),
+    /// The final state of `Program::loops[i]`, one component per number. Children: the count,
+    /// then the initial state, one scalar each.
+    Iterate(usize),
+    /// Number `component` of the state of `Program::loops[loop_index]` as its body sees it, set
+    /// before each pass over the body.
+    LoopState {
+        loop_index: usize,
+        component: usize,
+    },
+}
+
+/// A loop whose count is not known at evaluation: its state nodes and the state after one pass
+/// over its body, one scalar node per number.
+#[derive(Clone, Debug, Default)]
+pub struct Loop {
+    pub state: Vec<NodeId>,
+    pub next: Vec<NodeId>,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +85,7 @@ pub struct Node {
 pub struct Program {
     pub nodes: Vec<Node>,
     pub result: NodeId,
+    pub loops: Vec<Loop>,
 }
 
 /// A parameter of the pixel stage's function: a pixel input's source, by name and width.
@@ -98,6 +116,33 @@ pub fn wgsl_type(width: usize) -> Option<&'static str> {
 }
 
 impl Program {
+    /// For each node, the loop whose body it belongs to: the innermost loop whose state it
+    /// depends on. A loop lowered inside another's body has the larger index; a loop's own node
+    /// depends on what its count, its initial state and its body depend on, but its own state.
+    pub fn scopes(&self) -> Vec<Option<usize>> {
+        let mut depends: Vec<BTreeSet<usize>> = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let mut on: BTreeSet<usize> = node
+                .children
+                .iter()
+                .flat_map(|&c| depends[c].iter().copied())
+                .collect();
+            match node.op {
+                Op::LoopState { loop_index, .. } => {
+                    on.insert(loop_index);
+                }
+                Op::Iterate(loop_index) => {
+                    let next = &self.loops[loop_index].next;
+                    on.extend(next.iter().flat_map(|&n| depends[n].iter().copied()));
+                    on.remove(&loop_index);
+                }
+                _ => {}
+            }
+            depends.push(on);
+        }
+        depends.iter().map(|on| on.last().copied()).collect()
+    }
+
     /// Number of nodes per stage, in the order of `Stage`.
     pub fn census(&self) -> [usize; 4] {
         let mut counts = [0; 4];

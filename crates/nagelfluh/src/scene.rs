@@ -206,7 +206,8 @@ fn bind_label(
     Ok(())
 }
 
-/// The value of a run, when it is one number: a literal, an input or a computed node.
+/// The value of a run, when it is one number: a literal, an input, a computed node or a number
+/// of a loop.
 fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     without_errors(parsed, ran.findings)?;
     let Some(term) = ran.value else {
@@ -216,7 +217,7 @@ fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     };
     let value = Value::new(term);
     match value.view() {
-        View::Number(_) | View::Input(_) | View::Computed { .. } => Ok(value),
+        View::Number(_) | View::Input(_) | View::Computed { .. } | View::Loop { .. } => Ok(value),
         _ => Err(CompileError::NotOneNumber {
             found: value.describe(),
         }),

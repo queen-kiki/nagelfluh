@@ -1,13 +1,15 @@
 //! The seam between evaluation and lowering: what lowering sees of a value a program gave on
 //! unknowns. A value is a number, a tuple of values, an input (an unknown number, by identity),
-//! a computed node (a primitive on values, maybe one component of a vector result), or
+//! a computed node (a primitive on values, maybe one component of a vector result), a number of
+//! the final state of a loop, or
 //! something lowering does not take, said as printed. The residual program sees values only
 //! through this module; a different kernel provides the same `Value` and `View`.
 
 use std::sync::Arc;
 
 use crate::kernel::{
-    Builtin, Closure, Computed, Literal, Number, Primitive, Term, Unknown, alternatives, num_type,
+    Builtin, Closure, Computed, Iterate, Literal, LoopOutput, Number, Primitive, Term, Unknown,
+    alternatives, num_type,
 };
 
 /// A value: a normal form of the kernel. Cheap to clone; shared by reference.
@@ -28,6 +30,17 @@ pub enum View {
         primitive: Arc<dyn Primitive>,
         arguments: Vec<Value>,
         component: Option<usize>,
+    },
+    /// Number `component` of the final state of a loop whose count is not known yet. `loop_id`
+    /// is the same for every output of one loop while it is alive; `next` is the state after
+    /// one step from the inputs `state`, one number each.
+    Loop {
+        loop_id: usize,
+        component: usize,
+        count: Value,
+        initial: Vec<Value>,
+        next: Vec<Value>,
+        state: Vec<u64>,
     },
     /// A function, as printed: a closure, or a builtin short of arguments.
     Function(String),
@@ -82,7 +95,22 @@ fn atom_view(atom: Term) -> View {
             component: computed.component,
         };
     }
-    if atom.get::<Closure>().is_some() || atom.get::<Builtin>().is_some() {
+    if let Some((output, children)) = atom.get::<LoopOutput>() {
+        let parts = LoopOutput::parts(children);
+        let values = |terms: Vec<Term>| terms.into_iter().map(Value).collect();
+        return View::Loop {
+            loop_id: parts.body.address(),
+            component: output.component,
+            count: Value(parts.count),
+            initial: values(parts.initial),
+            next: values(parts.next),
+            state: parts.state,
+        };
+    }
+    let function = atom.get::<Closure>().is_some()
+        || atom.get::<Builtin>().is_some()
+        || atom.get::<Iterate>().is_some();
+    if function {
         return View::Function(atom.to_string());
     }
     View::Other(atom.to_string())

@@ -50,6 +50,18 @@ pub enum FindingKind {
     MixedLevels,
     /// A builtin takes no arguments of these widths.
     WrongWidths { name: String, widths: Vec<usize> },
+    /// The count of `iterate` is not a number.
+    CountNotANumber,
+    /// The count of `iterate` is a number that is not whole, or negative.
+    CountNotWhole,
+    /// A known count of `iterate` above the steps the kernel unrolls.
+    TooManySteps { limit: usize },
+    /// The type of the state of `iterate` is not stable after widening it once.
+    StepWidens,
+    /// The state of a loop holds something other than numbers, boxes and labels.
+    LoopStateNotNumbers,
+    /// A step of a loop changes the shape of its state.
+    LoopShapeChanges,
     /// A limit of the kernel, not a fault of the program; evaluation went on with a larger
     /// result.
     CannotCheck,
@@ -68,6 +80,12 @@ impl FindingKind {
             | FindingKind::LabelOverLevels
             | FindingKind::MixedLevels
             | FindingKind::WrongWidths { .. }
+            | FindingKind::CountNotANumber
+            | FindingKind::CountNotWhole
+            | FindingKind::TooManySteps { .. }
+            | FindingKind::StepWidens
+            | FindingKind::LoopStateNotNumbers
+            | FindingKind::LoopShapeChanges
             | FindingKind::Stopped(_) => Severity::Error,
             FindingKind::PartDropped
             | FindingKind::LabelMissingInSome

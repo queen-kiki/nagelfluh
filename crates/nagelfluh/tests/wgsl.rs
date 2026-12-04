@@ -1,4 +1,5 @@
-//! Emitted WGSL: valid in a minimal module, shared nodes once, uniforms fed by the frame stage.
+//! Emitted WGSL: valid in a minimal module, shared nodes once, uniforms fed by the frame stage,
+//! loops with a named bound.
 
 use nagelfluh::{
     modules::scene,
@@ -46,12 +47,13 @@ fn shader(body: &str) -> Shader {
     emit(&scene(body), "distance_to_scene", "Scene").unwrap()
 }
 
-const SCENES: [&str; 4] = [
+const SCENES: [&str; 5] = [
     "provide length in.p - 1.0",
     "b = (1.0, 0.5, 0.25); q = abs in.p - b;
      provide length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0",
     "provide length in.p - (1.0 + 0.2 * sin in.t)",
     "n = normalize in.p; provide dot n (0.0, 1.0, 0.0) + (max (n * 2.0) 0.5).1",
+    "provide (iterate (floor (3.0 + in.t)) ((z :: (Num, Num, Num)) => abs z * 1.5 - 0.5) in.p).0",
 ];
 
 #[test]
@@ -106,4 +108,21 @@ fn uniforms_follow_wgsl_layout() {
     assert_eq!(fields, [(1, 0), (1, 4), (1, 8), (1, 12)], "{}", shader.text);
     assert_eq!(shader.size_bytes, 16);
     validate(&shader);
+}
+
+#[test]
+fn a_loop_with_a_frame_count_has_a_named_bound() {
+    let residual = scene(SCENES[4]);
+    let text = emit(&residual, "distance_to_scene", "Scene").unwrap().text;
+    assert!(
+        text.contains("for (var l0_i = 0; l0_i < l0_count; l0_i++)"),
+        "{text}"
+    );
+    // At t = 1.2 the count is floor(4.2) = 4.
+    let mut want = [0.9_f32, -0.3, 0.2];
+    for _ in 0..4 {
+        want = want.map(|z| z.abs() * 1.5 - 0.5);
+    }
+    let got = residual.distance(&scene::givens([0.9, -0.3, 0.2], 1.2));
+    assert!((got - want[0]).abs() < TOLERANCE, "{got} want {}", want[0]);
 }

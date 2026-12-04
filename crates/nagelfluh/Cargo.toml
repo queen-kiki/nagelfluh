@@ -58,6 +58,14 @@ name = "evaluate"
 path = "tests/evaluate.rs"
 
 [[test]]
+name = "iterate"
+path = "tests/iterate.rs"
+
+[[test]]
+name = "mandelbulb"
+path = "tests/mandelbulb.rs"
+
+[[test]]
 name = "scale"
 path = "tests/scale.rs"
 

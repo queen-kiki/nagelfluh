@@ -15,7 +15,7 @@
 use std::{
     any::TypeId,
     collections::HashMap,
-    hash::{Hash, Hasher},
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{LazyLock, Mutex},
 };
 
@@ -28,18 +28,19 @@ use super::{
 /// last sweep.
 const FIRST_SWEEP: usize = 4096;
 
-/// One atom of a key.
+/// One atom of a key. A leaf carries its hash, computed before the table is locked: printing
+/// it may build interned nodes.
 #[derive(Clone, Debug)]
 enum AtomKey {
     Address(usize),
-    Leaf(Term),
+    Leaf(Term, u64),
 }
 
 impl PartialEq for AtomKey {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (AtomKey::Address(a), AtomKey::Address(b)) => a == b,
-            (AtomKey::Leaf(a), AtomKey::Leaf(b)) => a == b,
+            (AtomKey::Leaf(a, _), AtomKey::Leaf(b, _)) => a == b,
             _ => false,
         }
     }
@@ -51,9 +52,7 @@ impl Hash for AtomKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
             AtomKey::Address(address) => address.hash(state),
-            // A leaf has no hash of its own; its printed form is short and equal for equal
-            // leaves.
-            AtomKey::Leaf(term) => term.to_string().hash(state),
+            AtomKey::Leaf(_, hash) => hash.hash(state),
         }
     }
 }
@@ -120,6 +119,12 @@ fn child_key(child: &Term) -> Vec<Vec<AtomKey>> {
 fn atom_key(atom: Term) -> AtomKey {
     match atom.interned() {
         true => AtomKey::Address(atom.address()),
-        false => AtomKey::Leaf(atom),
+        false => {
+            // A leaf has no hash of its own; its printed form is short and equal for equal
+            // leaves.
+            let mut hasher = DefaultHasher::new();
+            atom.to_string().hash(&mut hasher);
+            AtomKey::Leaf(atom, hasher.finish())
+        }
     }
 }

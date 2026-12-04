@@ -2,11 +2,12 @@
 //! widths and staging. Sees values only through `crate::value`. A shared value is lowered once
 //! (remembered by its id), and nodes are hash-consed by their op and children, so two equal
 //! computed nodes built apart become one node without comparing them deeply: the walk is linear
-//! in the number of distinct values.
+//! in the number of distinct values. A loop is lowered once per loop: its state becomes nodes
+//! the body is lowered over, its outputs components of its node.
 
 use std::{collections::HashMap, sync::Arc};
 
-use super::{Input, LowerError, Node, NodeId, Op, Program, Stage};
+use super::{Input, Loop, LowerError, Node, NodeId, Op, Program, Stage};
 use crate::{
     kernel::{Primitive, deep},
     value::{Value, View},
@@ -27,11 +28,15 @@ pub fn lower(value: &Value, inputs: &HashMap<u64, Bound>) -> Result<Program, Low
         by_id: HashMap::new(),
         by_structure: HashMap::new(),
         alive: Vec::new(),
+        loops: Vec::new(),
+        loops_made: HashMap::new(),
+        state_of: HashMap::new(),
     };
     let result = lowering.lower(value)?;
     Ok(Program {
         nodes: lowering.nodes,
         result,
+        loops: lowering.loops,
     })
 }
 
@@ -43,6 +48,8 @@ enum Key {
     Primitive(String),
     Tuple,
     Component(usize),
+    Iterate(usize),
+    LoopState(usize, usize),
 }
 
 fn key(op: &Op) -> Key {
@@ -52,6 +59,11 @@ fn key(op: &Op) -> Key {
         Op::Primitive(primitive) => Key::Primitive(primitive.name().to_owned()),
         Op::Tuple => Key::Tuple,
         Op::Component(i) => Key::Component(*i),
+        Op::Iterate(i) => Key::Iterate(*i),
+        Op::LoopState {
+            loop_index,
+            component,
+        } => Key::LoopState(*loop_index, *component),
     }
 }
 
@@ -62,6 +74,11 @@ struct Lowering<'i> {
     by_structure: HashMap<(Key, Vec<NodeId>), NodeId>,
     /// Every value remembered by id, kept alive so no id is reused.
     alive: Vec<Value>,
+    loops: Vec<Loop>,
+    /// The node of each loop, by the loop's id.
+    loops_made: HashMap<usize, NodeId>,
+    /// The state node of each unknown a loop's body is lowered over.
+    state_of: HashMap<u64, NodeId>,
 }
 
 impl Lowering<'_> {
@@ -85,6 +102,22 @@ impl Lowering<'_> {
                 arguments,
                 component,
             } => self.lower_computed(primitive, &arguments, component),
+            View::Loop {
+                loop_id,
+                component,
+                count,
+                initial,
+                next,
+                state,
+            } => {
+                let made = self.loops_made.get(&loop_id).copied();
+                let iterate = match made {
+                    Some(iterate) => iterate,
+                    None => self.lower_loop(&count, &initial, &next, &state)?,
+                };
+                self.loops_made.insert(loop_id, iterate);
+                Ok(self.push(Op::Component(component), vec![iterate], 1, Stage::Pixel))
+            }
             View::Function(found) => Err(LowerError::Function { found }),
             View::Sum(found) => Err(LowerError::Sum { found }),
             View::Other(found) => Err(LowerError::NotANumber { found }),
@@ -118,6 +151,9 @@ impl Lowering<'_> {
     }
 
     fn lower_input(&mut self, identity: u64) -> Result<NodeId, LowerError> {
+        if let Some(&state) = self.state_of.get(&identity) {
+            return Ok(state);
+        }
         let bound = self
             .inputs
             .get(&identity)
@@ -137,6 +173,50 @@ impl Lowering<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let stage = self.stage_of(&children);
         Ok(self.push(Op::Tuple, children.clone(), children.len(), stage))
+    }
+
+    /// The node of a loop: its count and initial state outside, its state nodes, and its body
+    /// lowered over them. Every loop runs per pixel.
+    fn lower_loop(
+        &mut self,
+        count: &Value,
+        initial: &[Value],
+        next: &[Value],
+        state: &[u64],
+    ) -> Result<NodeId, LowerError> {
+        let count = self.lower(count)?;
+        let initial = self.scalars(initial)?;
+        if self.nodes[count].width != 1 {
+            let widths = vec![self.nodes[count].width];
+            let primitive = "iterate".to_owned();
+            return Err(LowerError::Mismatch { primitive, widths });
+        }
+        let loop_index = self.loops.len();
+        self.loops.push(Loop::default());
+        let state_nodes: Vec<NodeId> = (0..state.len())
+            .map(|component| {
+                let op = Op::LoopState {
+                    loop_index,
+                    component,
+                };
+                self.push(op, vec![], 1, Stage::Pixel)
+            })
+            .collect();
+        for (&identity, &node) in state.iter().zip(&state_nodes) {
+            self.state_of.insert(identity, node);
+        }
+        let next = self.scalars(next)?;
+        self.loops[loop_index] = Loop {
+            state: state_nodes,
+            next,
+        };
+        let children = std::iter::once(count).chain(initial).collect();
+        Ok(self.push(Op::Iterate(loop_index), children, state.len(), Stage::Pixel))
+    }
+
+    /// Nodes of values that are one number each.
+    fn scalars(&mut self, values: &[Value]) -> Result<Vec<NodeId>, LowerError> {
+        values.iter().map(|v| self.lower(v)).collect()
     }
 
     /// The node of the primitive on its arguments, and of the component taken from it.

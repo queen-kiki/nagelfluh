@@ -2,11 +2,12 @@
 //! same distance estimator. The fixture is a copy of the scene, so the scene can change.
 //!
 //! The literal count of 8 unrolls. The tests also replace it by 1, and by a count that is not
-//! known at checking, which lowers to a loop.
+//! known until a frame, which lowers to a loop.
 
 use nagelfluh::{
+    modules::scene,
     residual::{Op, Residual},
-    scene::{Track, compile},
+    scene::{compile, sources_of},
     wgsl::emit,
 };
 
@@ -17,27 +18,18 @@ const MANDELBULB_TOLERANCE: f32 = 1e-4;
 const SOURCE: &str = include_str!("fixtures/mandelbulb.nf");
 const LITERAL_COUNT: &str = "iterations = 8;";
 
-/// A constant band level in dB, so its smoothing is the same constant: halfway between -70 and
-/// -30 dB, so the power is 6 + 4 * 0.5.
-const BAND_DECIBELS: f32 = -50.0;
 const POWER: f32 = 8.0;
 const BAILOUT: f32 = 2.0;
-
-fn features(_: &str, _: f32) -> f32 {
-    BAND_DECIBELS
-}
-
-fn track() -> Track {
-    Track {
-        features: vec!["mel_2".into()],
-        duration_seconds: 1.0,
-    }
-}
+/// The time the scenes are evaluated at; the count of the loop does not depend on it.
+const TIME: f32 = 0.5;
 
 fn with_count(count: &str) -> Residual {
     assert!(SOURCE.contains(LITERAL_COUNT));
     let src = SOURCE.replace(LITERAL_COUNT, &format!("iterations = {count};"));
-    compile(&src, &track()).unwrap_or_else(|e| panic!("{}", e.render(&src)))
+    let compiled = compile(&src, &sources_of(&scene::module()));
+    compiled
+        .unwrap_or_else(|e| panic!("{}", e.render(&src)))
+        .residual
 }
 
 /// The same estimator, written directly: the state is kept once past the bailout.
@@ -72,9 +64,8 @@ const POINTS: [[f32; 3]; 5] = [
 ];
 
 fn agrees(residual: &Residual, iterations: usize) {
-    let tables = residual.tabulate(&track(), &features).unwrap();
     for point in POINTS {
-        let got = residual.distance(point, 0.5, &features, &tables);
+        let got = residual.distance(&scene::givens(point, TIME));
         let want = reference(point, iterations);
         let error = (got - want).abs() / want.abs().max(1.0);
         assert!(error < MANDELBULB_TOLERANCE, "{point:?}: {got} want {want}");
@@ -130,8 +121,8 @@ fn eight_unrolled_steps_agree_and_validate() {
 
 #[test]
 fn eight_steps_as_a_loop_agree_and_validate() {
-    // `0.0 * t` is not folded, so the count is a frame-stage value and the iterate a loop.
-    let residual = with_count("count (8.0 + 0.0 * t)");
+    // `0.0 * in.t` is not folded, so the count is a frame-stage value and the iterate a loop.
+    let residual = with_count("floor (8.0 + 0.0 * in.t)");
     assert!(
         residual
             .program
@@ -142,14 +133,4 @@ fn eight_steps_as_a_loop_agree_and_validate() {
     agrees(&residual, 8);
     let text = validate(&residual);
     assert!(text.contains("l0_i < l0_count"));
-}
-
-#[test]
-fn power_follows_the_smoothed_feature() {
-    let residual = with_count("1");
-    let rising = |_: &str, time: f32| if time < 0.5 { -70.0 } else { -30.0 };
-    let tables = residual.tabulate(&track(), &rising).unwrap();
-    let early = residual.distance(POINTS[2], 0.4, &rising, &tables);
-    let late = residual.distance(POINTS[2], 1.0, &rising, &tables);
-    assert_ne!(early, late);
 }

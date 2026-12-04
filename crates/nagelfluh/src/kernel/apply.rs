@@ -3,7 +3,7 @@
 //! takes the part of `X` that fits its domain (`fitting.rs`), as one whole value; `!` fitting
 //! gives `!`.
 //! `()` applied to an argument holding `()` is `()` [9.13]; any other single atom gives `!`.
-//! A builtin takes its next argument (`builtin.rs`). A tuple of two or more atoms is applied side
+//! A builtin takes its next argument (`builtin.rs`), `iterate` too (`iterate.rs`). A tuple of two or more atoms is applied side
 //! by side (`side_by_side.rs`). Knows closures, builtins and the alternatives view; no other kind
 //! of atom.
 
@@ -14,6 +14,7 @@ use super::{
     evaluation::{EvalError, spend_application, with_budget},
     findings::{Applied, in_body},
     fitting::part,
+    iterate::{Iterate, apply_iterate},
     side_by_side::apply_side_by_side,
     sum::nothing,
     term::Term,
@@ -39,6 +40,8 @@ pub(super) enum Shape<'a> {
     Function(&'a Closure),
     /// A builtin and the arguments it holds.
     Builtin(&'a Builtin, &'a [Term]),
+    /// `iterate` and the arguments it holds.
+    Iterate(&'a [Term]),
     /// A single atom that is not a function.
     Other,
     /// Two or more atoms.
@@ -51,6 +54,9 @@ pub(super) fn shape(alternative: &[Term]) -> Shape<'_> {
         [atom] => {
             if let Some((function, ())) = atom.get::<Closure>() {
                 return Shape::Function(function);
+            }
+            if let Some((Iterate, held)) = atom.get::<Iterate>() {
+                return Shape::Iterate(held);
             }
             match atom.get::<Builtin>() {
                 Some((builtin, held)) => Shape::Builtin(builtin, held),
@@ -86,6 +92,7 @@ pub(super) fn apply_detailed(
             Shape::Other => Applied::not_a_function(),
             Shape::Function(closure) => apply_closure(closure, argument)?,
             Shape::Builtin(builtin, held) => apply_builtin(builtin, held, argument)?,
+            Shape::Iterate(held) => apply_iterate(held, argument)?,
             Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument, at_least)?,
         };
         merged = merged.merge(one)?;

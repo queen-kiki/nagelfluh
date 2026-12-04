@@ -22,6 +22,12 @@ pub fn message(kind: &FindingKind) -> String {
         FindingKind::LabelOverLevels => "label over more than one level",
         FindingKind::CannotCheck => "not checked here",
         FindingKind::MixedLevels => "numbers on more than one level",
+        FindingKind::CountNotANumber => "count not a number",
+        FindingKind::CountNotWhole => "count not a whole number of at least 0",
+        FindingKind::TooManySteps { limit } => return format!("count above {limit}"),
+        FindingKind::StepWidens => "state type not stable",
+        FindingKind::LoopStateNotNumbers => "loop state not made of numbers",
+        FindingKind::LoopShapeChanges => "step changes the shape of the state",
         FindingKind::WrongWidths { name, widths } => {
             let widths: Vec<String> = widths.iter().map(usize::to_string).collect();
             return format!("{name} takes no numbers of widths {}", widths.join(", "));

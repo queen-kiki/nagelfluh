@@ -1,7 +1,9 @@
 //! WGSL for the pixel stage: one self-contained function from the pixel inputs to a distance,
 //! and the declaration of the struct of uniforms it reads, which the frame stage fills. Every
-//! pixel node is one `let`, so a shared node is computed once. How the text is spliced into a
-//! shader is the caller's business. Knows the residual program, not the renderer.
+//! pixel node is one `let`, so a shared node is computed once; a loop is a `for` with a named
+//! bound and one `var` per number of its state. How the text is spliced into a shader is the
+//! caller's business. Knows the residual program, not the renderer. Over 300 lines: the emitter
+//! of every op and of loops, which share one naming of nodes.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -66,10 +68,12 @@ pub fn emit(
     let (uniforms, size_bytes) = layout(program);
     let mut emitter = Emitter {
         program,
+        scopes: program.scopes(),
         uniform_of: uniforms.iter().map(|u| (u.node, u.name.clone())).collect(),
         body: String::new(),
+        depth: 1,
     };
-    emitter.block()?;
+    emitter.block(None)?;
     let result = emitter.expr(program.result)?;
     let mut parameters = String::new();
     for parameter in &residual.parameters {
@@ -145,24 +149,64 @@ fn declaration(name: &str, uniforms: &[Uniform]) -> String {
 
 struct Emitter<'p> {
     program: &'p Program,
+    scopes: Vec<Option<usize>>,
     uniform_of: HashMap<NodeId, String>,
     body: String,
+    /// Indentation of the next line, in levels.
+    depth: usize,
 }
 
 impl Emitter<'_> {
-    /// The pixel nodes, in order.
-    fn block(&mut self) -> Result<(), EmitError> {
+    fn line(&mut self, text: &str) {
+        let _ = writeln!(self.body, "{}{text}", "    ".repeat(self.depth));
+    }
+
+    /// The pixel nodes of a loop body, or of the function outside every loop, in order.
+    fn block(&mut self, scope: Option<usize>) -> Result<(), EmitError> {
         for (id, node) in self.program.nodes.iter().enumerate() {
-            if node.stage == Stage::Pixel {
+            if node.stage == Stage::Pixel && self.scopes[id] == scope {
                 self.statement(id, node)?;
             }
         }
         Ok(())
     }
 
+    /// A loop with a named upper bound; its state is one `var` per number.
+    fn emit_loop(&mut self, loop_index: usize, node: &Node) -> Result<(), EmitError> {
+        let state = |c: usize| format!("l{loop_index}_s{c}");
+        for (c, &initial) in node.children[1..].iter().enumerate() {
+            let initial = self.expr(initial)?;
+            self.line(&format!("var {}: f32 = {initial};", state(c)));
+        }
+        let count = self.expr(node.children[0])?;
+        self.line(&format!("let l{loop_index}_count = i32({count});"));
+        let i = format!("l{loop_index}_i");
+        self.line(&format!(
+            "for (var {i} = 0; {i} < l{loop_index}_count; {i}++) {{"
+        ));
+        self.depth += 1;
+        self.block(Some(loop_index))?;
+        let next: Vec<String> = self.program.loops[loop_index]
+            .next
+            .iter()
+            .map(|&n| self.expr(n))
+            .collect::<Result<_, _>>()?;
+        for (c, value) in next.iter().enumerate() {
+            self.line(&format!("let l{loop_index}_n{c} = {value};"));
+        }
+        for c in 0..next.len() {
+            self.line(&format!("{} = l{loop_index}_n{c};", state(c)));
+        }
+        self.depth -= 1;
+        self.line("}");
+        Ok(())
+    }
+
     fn statement(&mut self, id: NodeId, node: &Node) -> Result<(), EmitError> {
         let value = match &node.op {
-            Op::Input(_) => return Ok(()),
+            Op::Input(_) | Op::LoopState { .. } => return Ok(()),
+            Op::Iterate(loop_index) => return self.emit_loop(*loop_index, node),
+            Op::Component(_) if self.reads_state(node) => return Ok(()),
             Op::Tuple => self.vector(id, node)?,
             Op::Primitive(primitive) => {
                 let Some(template) = wgsl_of(primitive.as_ref()) else {
@@ -182,7 +226,7 @@ impl Emitter<'_> {
             }
         };
         let ty = node.wgsl_type().ok_or_else(|| width_error(id, node))?;
-        let _ = writeln!(self.body, "    let n{id}: {ty} = {value};");
+        self.line(&format!("let n{id}: {ty} = {value};"));
         Ok(())
     }
 
@@ -195,9 +239,25 @@ impl Emitter<'_> {
             Stage::Pixel => Ok(match &node.op {
                 Op::Input(input) if input.width == 1 => input.name.to_string(),
                 Op::Input(input) => format!("{}.{}", input.name, AXES[input.component]),
+                Op::LoopState {
+                    loop_index,
+                    component,
+                } => format!("l{loop_index}_s{component}"),
+                Op::Component(i) if self.reads_state(node) => {
+                    let Op::Iterate(loop_index) = self.program.nodes[node.children[0]].op else {
+                        return Err(width_error(id, node));
+                    };
+                    format!("l{loop_index}_s{i}")
+                }
                 _ => format!("n{id}"),
             }),
         }
+    }
+
+    /// A number of a loop's final state is its state variable: it needs no `let`.
+    fn reads_state(&self, node: &Node) -> bool {
+        matches!(node.op, Op::Component(_))
+            && matches!(self.program.nodes[node.children[0]].op, Op::Iterate(_))
     }
 
     fn constant(&self, id: NodeId, node: &Node) -> Result<String, EmitError> {

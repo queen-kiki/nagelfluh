@@ -136,6 +136,27 @@ parameters and a CPU realisation; its typing rule gives the widths. The glue cra
 builds the arithmetic module from the table `modules/arithmetic_table.rs` (name, kind, CPU
 function, WGSL); `core_environment()` holds its builtins.
 
+## Iterate
+
+`iterate n f z` (`kernel/iterate.rs`) applies `f` to `z`, `n` times; an atom in function
+position curried over three arguments, in `core_environment()`. It takes a function, which the
+bridge for a module's number constants does not map, so it is a kernel atom of its own. By what
+the count is:
+
+- a number literal, whole and not negative: unrolled through the ordinary application, at most
+  `MAX_UNROLL` (1024) steps; above, `TooManySteps`; not whole or negative, `CountNotWhole`;
+- `Num` (checking): the type of the state after any number of steps. `z` when `f z` is within
+  it; else `z | f z` when `f` takes it whole and `f (z | f z)` is within it; else that with its
+  number literals taken to `Num`; else `StepWidens` at the application. A wider argument gives a
+  wider value, so a type `T` holding `z` and `f T` holds every run's state;
+- a number not known yet: a loop (`kernel/looped.rs`). The state must be numbers through boxes
+  and labels (`LoopStateNotNumbers`); the kernel applies `f` once to fresh unknowns in the
+  state's shape, which must come back (`LoopShapeChanges`), and the value is the state with each
+  number a `LoopOutput`: count, initial state, body and the fresh unknowns, interned.
+  `substitute` unrolls it once the count is a known whole number.
+
+`tests/iterate.rs` checks the three behaviours, the findings, and staging through a loop.
+
 ## Machinery
 
 The general machinery of terms (`src/kernel/`):
@@ -149,7 +170,7 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-The editor, givens, iteration, knobs, holes, signals and the filter module are kept in `src/` but
+The editor, givens, knobs, holes, signals and the filter module are kept in `src/` but
 are not compiled.
 
 ## Scenes
@@ -168,21 +189,28 @@ are read by, their count and their `Stage`. `sources_of(module)` reads them from
 givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t` per frame.
 
 - `value.rs`, the seam: what lowering sees of a value (a number, a tuple, an input, a computed
-  node; a function, a sum or anything else is an error that says what it is).
+  node, a number of a loop; a function, a sum or anything else is an error that says what it is).
 - `residual/`: the residual program as plain data, a DAG of constants, inputs, primitives, tuples
   and components, each node with a width and a stage, the latest of its children's. A value
   shared by address is lowered once and nodes are hash-consed, so equal computed nodes are one.
-- `eval.rs`: the program on the CPU, up to a stage (`Residual::frame`, `Residual::distance`).
+  A loop is `Op::Iterate` over its count and initial state, its body nodes over
+  `Op::LoopState` nodes, its numbers `Op::Component`s of it; `Program::scopes` says which loop
+  body a node is in. Loops run per pixel.
+- `eval.rs`: the program on the CPU, up to a stage (`Residual::frame`, `Residual::distance`); a
+  loop runs its body as often as its count, taken down to a whole number.
 - `wgsl.rs`: the pixel stage as one WGSL function of the pixel sources and a uniform struct fed
-  by the frame-stage nodes it reads.
+  by the frame-stage nodes it reads; a loop is a `for` up to `l<i>_count`, its state `var`s.
 
 ```sh
 cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/sphere.nf
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/mandelbulb.nf
 ```
 
 `tests/evaluate.rs` states that lowering preserves meaning: for generated arithmetic scenes the
 residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
-with naga; `tests/scale.rs` compiles a chain of 2000 definitions.
+with naga; `tests/scale.rs` compiles a chain of 2000 definitions, a loop unrolled 1024 times and
+two nested unrolled loops; `tests/mandelbulb.rs` checks `scenes/mandelbulb.nf` against the
+estimator written in Rust, unrolled and as a loop.
 
 ## Surface syntax
 
@@ -191,7 +219,7 @@ with naga; `tests/scale.rs` compiles a chain of 2000 definitions.
 givens (`given T`, each a free variable, the first written outermost, with the closed program of
 its type) and the span of every place. The grammar is in `parse/grammar.rs`. Names resolve to
 lambda parameters and definitions, else to the `Environment`, a table of names to normal forms;
-`core_environment()` holds `Num`, `Text` and the arithmetic builtins. `a + b` is `add a b`, `-a`
+`core_environment()` holds `Num`, `Text`, the arithmetic builtins and `iterate`. `a + b` is `add a b`, `-a`
 is `neg a`, with those names looked up in the environment. `#name` is the named atom on level 0. `evaluate_parsed` runs a
 parsed program with its givens supplied as values, types (a check) or unknowns. `print` writes a
 value so it parses back where it can, a computed unknown with the operators where it has one and,
@@ -203,7 +231,7 @@ when it occurs more than once, as `$1` after the root; `render_errors` and `rend
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
           the alternatives view and within; programs, closures, application, arrows; unknowns;
-          builtins over a Primitive, computed unknowns, run types
+          builtins over a Primitive, computed unknowns, run types; iterate and loops; interning
 builtin/  a module's constants as Primitives
 modules/  the arithmetic module and its table
 parse/    surface syntax to programs, values to text, errors and findings rendered

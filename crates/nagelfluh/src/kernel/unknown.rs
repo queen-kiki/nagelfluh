@@ -22,6 +22,7 @@ use super::{
     closure::Closure,
     computed::Computed,
     fitting::{AtomPart, part},
+    looped::LoopOutput,
     of_type::of_type,
     sum::nothing,
     term::{Symbol, Term},
@@ -293,6 +294,22 @@ impl Filling<'_> {
         }
         if let Some((builtin, held)) = atom.get::<Builtin>() {
             return Ok(Term::new(builtin.clone(), self.all(held)?));
+        }
+        if let Some((output, children)) = atom.get::<LoopOutput>() {
+            if let Some((_, done)) = self.done.get(&atom.address()) {
+                return Ok(done.clone());
+            }
+            let [count, initial, body, state] = children;
+            let filled_children = [
+                self.term(count)?,
+                self.term(initial)?,
+                self.term(body)?,
+                self.term(state)?,
+            ];
+            let filled = output.rebuild(filled_children)?;
+            self.done
+                .insert(atom.address(), (atom.clone(), filled.clone()));
+            return Ok(filled);
         }
         if let Some((computed, arguments)) = atom.get::<Computed>() {
             if let Some((_, done)) = self.done.get(&atom.address()) {

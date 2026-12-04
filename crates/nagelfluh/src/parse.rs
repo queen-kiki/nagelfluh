@@ -23,7 +23,7 @@ use chumsky::{
 
 use crate::{
     builtin::bridge,
-    kernel::{Place, Program, Term, num_type, text_type},
+    kernel::{Place, Program, Term, iterate, num_type, text_type},
     modules::arithmetic,
 };
 
@@ -43,6 +43,7 @@ pub fn core_environment() -> Environment {
         ("Text".to_owned(), text_type(1)),
     ]);
     environment.extend(bridge(&arithmetic::module()).builtins);
+    environment.insert("iterate".to_owned(), iterate());
     environment
 }
 
