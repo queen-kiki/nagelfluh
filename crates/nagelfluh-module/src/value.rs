@@ -29,6 +29,8 @@ pub struct Function {
     pub name: Arc<str>,
     /// The uniform struct's name in `wgsl`.
     pub uniform_struct: Arc<str>,
+    /// The struct's members in order; a struct without any has one unused `f32`.
+    pub members: Arc<[Member]>,
     /// The uniform buffer for this frame, in 32-bit words, laid out as the struct.
     pub uniforms: Vec<f32>,
 }
@@ -49,6 +51,14 @@ pub enum RealisationError {
         declaration: String,
         message: String,
     },
+}
+
+/// A member of a function's uniform struct: `f32` for one component, `vecN<f32>` for more, and
+/// where its first component is in the uniform buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub components: usize,
+    pub first_word: usize,
 }
 
 impl Value {

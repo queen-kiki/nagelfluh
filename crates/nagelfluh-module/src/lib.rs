@@ -18,4 +18,4 @@ pub use editor::{ColourRole, Control};
 pub use handle::{Handle, HandleError};
 pub use module::Module;
 pub use ty::Type;
-pub use value::{Function, RealisationError, Value};
+pub use value::{Function, Member, RealisationError, Value};

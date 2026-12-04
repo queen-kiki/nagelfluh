@@ -29,8 +29,8 @@ numbers before the parameter of function type, the signal, then the time it is r
 Types are data (`Type`: `Num w` for w numbers, a module's base type by name, functions). A
 parameter that is a function from numbers to numbers takes a function of the program; a `frame`
 realisation receives it as `Value::Function`: its WGSL (the declaration of a uniform struct and
-the function, which takes one vector and that struct), the two names, and the uniform buffer of
-this frame. The text changes once per edit, the uniforms once per frame. Numbers are `f64`.
+the function, which takes one vector and that struct), the two names, the struct's members and
+the uniform buffer of this frame. The text changes once per edit, the uniforms once per frame. Numbers are `f64`.
 
 Editor metadata is plain data the language ignores: per parameter a `Control` (label, bounds,
 step, unit, default, options, tooltip), and per declaration a tooltip and a `ColourRole`.

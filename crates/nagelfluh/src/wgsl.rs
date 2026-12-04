@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, fmt::Write, sync::Arc};
 
-use nagelfluh_module::{Function, Value};
+use nagelfluh_module::{Function, Member, Value};
 
 use crate::{
     builtin::wgsl_of,
@@ -104,6 +104,7 @@ struct Emitted {
     wgsl: Arc<str>,
     name: Arc<str>,
     uniform_struct: Arc<str>,
+    members: Arc<[Member]>,
 }
 
 impl Functions {
@@ -114,7 +115,12 @@ impl Functions {
                 let name = format!("function_{index}");
                 let uniform_struct = format!("Uniforms{index}");
                 let shader = emit_function(program, index, &name, &uniform_struct)?;
+                let members = shader.uniforms.iter().map(|uniform| Member {
+                    components: uniform.width,
+                    first_word: uniform.offset_bytes / 4,
+                });
                 Ok(Emitted {
+                    members: members.collect(),
                     wgsl: shader.text.as_str().into(),
                     shader,
                     name: name.into(),
@@ -132,6 +138,7 @@ impl Functions {
             wgsl: emitted.wgsl.clone(),
             name: emitted.name.clone(),
             uniform_struct: emitted.uniform_struct.clone(),
+            members: emitted.members.clone(),
             uniforms: emitted.shader.pack(frame),
         }))
     }
