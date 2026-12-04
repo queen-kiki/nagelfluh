@@ -2,8 +2,9 @@
 //! every stage in tests. Nodes outside loops are computed once, in order; a loop runs its body's
 //! nodes as often as its count says. Also, once per edit, the whole-track values of a scene,
 //! through a memo the host keeps, and the tabulation of its signals over a track, both of which
-//! the frame stage reads. Knows the residual program and module constants' realisations, not
-//! WGSL. Over 300 lines: one evaluator and the tabulation it feeds.
+//! the frame stage reads. A value of a base type a constant computes per frame is kept beside
+//! the numbers (`Frame::made`). Knows the residual program and module constants' realisations,
+//! not WGSL: a function a constant is given comes from the caller. Over 300 lines: one evaluator and the tabulation it feeds.
 
 use nagelfluh_module::Value;
 
@@ -26,6 +27,21 @@ pub type Features<'a> = &'a dyn Fn(&str, f32) -> f32;
 
 /// The value of every node computed, one entry per component; empty for nodes not computed.
 pub type Values = Vec<Vec<f32>>;
+
+/// `Program::functions[i]` as a constant receives it, from the numbers computed so far.
+pub type Functions<'a> = &'a dyn Fn(usize, &Values) -> Option<Value>;
+
+/// A frame: the numbers of every node up to the frame stage, and the value of every node that
+/// is a value of a base type computed per frame.
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    pub values: Values,
+    pub made: Vec<Option<Value>>,
+}
+
+fn no_functions(_: usize, _: &Values) -> Option<Value> {
+    None
+}
 
 /// Each signal of a residual, filtered and tabulated over a track: sample `k` at time
 /// `k * step_seconds`.
@@ -176,20 +192,41 @@ pub fn evaluate(program: &Program, inputs: &Inputs, last: Stage) -> Values {
 
 /// `evaluate`, with the signal time of a signal's program at `signal_time`.
 fn evaluate_at(program: &Program, inputs: &Inputs, signal_time: f32, last: Stage) -> Values {
+    run(program, inputs, &no_functions, signal_time, last).values
+}
+
+/// The frame stage of `program`: its numbers, and the values of base types its constants
+/// compute per frame, each given the functions it takes through `functions`.
+pub fn frame(program: &Program, inputs: &Inputs, functions: Functions) -> Frame {
+    run(program, inputs, functions, 0.0, Stage::Frame)
+}
+
+fn run(
+    program: &Program,
+    inputs: &Inputs,
+    functions: Functions,
+    signal_time: f32,
+    last: Stage,
+) -> Frame {
     let scopes = program.scopes();
     let mut evaluation = Evaluation {
         program,
         inputs,
+        functions,
         signal_time,
         scopes: &scopes,
         values: vec![Vec::new(); program.nodes.len()],
+        made: vec![None; program.nodes.len()],
     };
     for (id, node) in program.nodes.iter().enumerate() {
         if scopes[id].is_none() && node.stage <= last {
             evaluation.node(id);
         }
     }
-    evaluation.values
+    Frame {
+        values: evaluation.values,
+        made: evaluation.made,
+    }
 }
 
 /// The value of the result, all stages computed.
@@ -200,9 +237,11 @@ pub fn result(program: &Program, inputs: &Inputs) -> Vec<f32> {
 struct Evaluation<'p, 'i> {
     program: &'p Program,
     inputs: &'i Inputs<'i>,
+    functions: Functions<'i>,
     signal_time: f32,
     scopes: &'p [Option<usize>],
     values: Values,
+    made: Vec<Option<Value>>,
 }
 
 impl Evaluation<'_, '_> {
@@ -212,7 +251,11 @@ impl Evaluation<'_, '_> {
         let value = match &node.op {
             Op::Constant(x) => vec![*x],
             Op::Input(input) => vec![(self.inputs.givens)(&input.name, input.component)],
-            Op::Primitive(_) if node.children.iter().any(|&c| self.is_handle(c)) => {
+            Op::Primitive(_) if node.op.holds_no_number() => {
+                self.made[id] = self.make(id);
+                Vec::new()
+            }
+            Op::Primitive(_) if node.children.iter().any(|&c| self.holds_no_number(c)) => {
                 self.read_handles(id)
             }
             // The arguments fit: lowering asked the primitive for their widths. A primitive that
@@ -246,28 +289,47 @@ impl Evaluation<'_, '_> {
         self.values[id] = value;
     }
 
-    fn is_handle(&self, id: NodeId) -> bool {
-        matches!(self.program.nodes[id].op, Op::Handle(_))
+    fn holds_no_number(&self, id: NodeId) -> bool {
+        self.program.nodes[id].op.holds_no_number()
     }
 
-    /// A primitive reading whole-track values, by its CPU realisation: 0 when they are not
-    /// computed, NaN when it fails.
+    /// The arguments of the primitive at `id` as a realisation receives them; `None` when one
+    /// that is no number is not there (a whole-track value not computed, a function the caller
+    /// does not give, a per-frame value that failed).
+    fn arguments(&self, id: NodeId) -> Option<Vec<Value>> {
+        let children = self.program.nodes[id].children.iter();
+        children
+            .map(|&c| match self.program.nodes[c].op {
+                Op::Handle(i) => self.inputs.tables.handles.get(i).cloned(),
+                Op::Function(i) => (self.functions)(i, &self.values),
+                Op::Primitive(_) if self.holds_no_number(c) => self.made[c].clone(),
+                _ => Some(Value::Number(
+                    self.values[c].iter().map(|&x| f64::from(x)).collect(),
+                )),
+            })
+            .collect()
+    }
+
+    /// The value of a base type the primitive at `id` computes per frame; `None` when an
+    /// argument is not there or its realisation fails.
+    fn make(&self, id: NodeId) -> Option<Value> {
+        let Op::Primitive(primitive) = &self.program.nodes[id].op else {
+            return None;
+        };
+        let arguments = self.arguments(id)?;
+        module_constant(primitive.as_ref())?
+            .compute_frame(&arguments)
+            .ok()
+    }
+
+    /// A primitive reading values that are no numbers, by its CPU realisation: 0 when they
+    /// are not there, NaN when it fails.
     fn read_handles(&self, id: NodeId) -> Vec<f32> {
         let node = &self.program.nodes[id];
         let Op::Primitive(primitive) = &node.op else {
             return Vec::new();
         };
-        let arguments: Option<Vec<Value>> = node
-            .children
-            .iter()
-            .map(|&c| match self.program.nodes[c].op {
-                Op::Handle(i) => self.inputs.tables.handles.get(i).cloned(),
-                _ => Some(Value::Number(
-                    self.values[c].iter().map(|&x| f64::from(x)).collect(),
-                )),
-            })
-            .collect();
-        let Some(arguments) = arguments else {
+        let Some(arguments) = self.arguments(id) else {
             return vec![0.0; node.width];
         };
         let computed = module_constant(primitive.as_ref()).map(|c| c.compute_values(&arguments));

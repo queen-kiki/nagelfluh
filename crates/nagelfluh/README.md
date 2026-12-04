@@ -299,6 +299,14 @@ takes an environment in place of the core's.
   function of that parameter and the uniforms it reads; an emitted function holds only the pixel
   nodes its result depends on. A filter's signal is not such a function: it is lowered as the
   signal's program.
+- A constant whose result is one value of a base type and that has no `track` realisation
+  (`Primitive::per_edit`) is an `Op::Primitive` node of the frame stage, as is any primitive
+  reading a node that holds no number (`Op::holds_no_number`: a whole-track value, a function,
+  such a result); read per pixel it is `LowerError::TimeOfPixel`. `eval::frame`
+  (`Residual::frame_made`) computes the frame stage and keeps what such constants make in
+  `Frame::made`, each given its arguments as module values; a function comes from
+  `wgsl::Functions`, which emits every function of a program once and packs its uniforms per
+  frame. A scene's value is one number or one such value.
 - Lowering also gives the signals (`Residual::signals`: a filter, its parameters as numbers or
   knobs, a program of `Op::SignalTime` and the features, the knobs it reads) and the knobs
   (`Residual::knobs`: span, written value, `Control`). A feature is `Op::Feature`, a signal read

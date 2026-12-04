@@ -187,6 +187,18 @@ pub struct Residual {
     pub names: Vec<(NodeId, Arc<str>)>,
 }
 
+impl Op {
+    /// Whether a node of this op is one atom and no number: a whole-track value, a function,
+    /// or a primitive's result of a base type.
+    pub fn holds_no_number(&self) -> bool {
+        match self {
+            Op::Handle(_) | Op::Function(_) => true,
+            Op::Primitive(primitive) => primitive.result_type().is_some(),
+            _ => false,
+        }
+    }
+}
+
 impl Node {
     /// The WGSL type, for one to four components.
     pub fn wgsl_type(&self) -> Option<&'static str> {

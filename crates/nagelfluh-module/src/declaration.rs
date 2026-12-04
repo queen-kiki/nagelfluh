@@ -69,14 +69,13 @@ pub struct Constant {
 pub struct Realisations {
     /// At check time, on constant arguments.
     pub fold: Option<Compute>,
-    /// Once per frame, on the CPU.
+    /// Once per frame: numbers on the CPU, or one value of a base type (a picture, say), which
+    /// its realisation may make on the GPU.
     pub frame: Option<Compute>,
     /// Per pixel, in WGSL.
     pub pixel: Option<Wgsl>,
     /// Over whole-track values, once per edit.
     pub track: Option<TrackComputation>,
-    /// An image-to-image pass of the renderer. Declared only; no stage runs it yet.
-    pub image: Option<ImagePass>,
     /// Over a whole signal, a function of time, given as the parameter of function type; the
     /// parameters before it are its numbers, the one after it the time it is read at.
     pub filter: Option<FilterRun>,
@@ -98,11 +97,6 @@ pub struct Wgsl {
 #[derive(Clone)]
 pub struct TrackComputation {
     pub compute: Compute,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ImagePass {
-    pub name: String,
 }
 
 /// A value the host supplies: its type, and the stage it lives in.

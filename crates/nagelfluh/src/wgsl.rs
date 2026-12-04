@@ -2,10 +2,13 @@
 //! and the declaration of the struct of uniforms it reads, which the frame stage fills. Every
 //! pixel node is one `let`, so a shared node is computed once; a loop is a `for` with a named
 //! bound and one `var` per number of its state. How the text is spliced into a shader is the
-//! caller's business. Knows the residual program, not the renderer. Over 300 lines: the emitter
+//! caller's business. `Functions` holds the functions a program's constants are given, as the
+//! module interface carries them. Knows the residual program, not the renderer. Over 300 lines: the emitter
 //! of every op and of loops, which share one naming of nodes.
 
-use std::{collections::HashMap, fmt::Write};
+use std::{collections::HashMap, fmt::Write, sync::Arc};
+
+use nagelfluh_module::{Function, Value};
 
 use crate::{
     builtin::wgsl_of,
@@ -85,6 +88,53 @@ pub fn emit_function(
 ) -> Result<Shader, EmitError> {
     let of = &program.functions[index];
     emit_result(program, of.result, &of.parameters, function, uniform_struct)
+}
+
+/// The functions of a program as its constants receive them: each emitted once, its uniforms
+/// packed per frame.
+#[derive(Clone, Debug, Default)]
+pub struct Functions {
+    emitted: Vec<Emitted>,
+}
+
+/// One function emitted: its shader and its text and names as shared strings.
+#[derive(Clone, Debug)]
+struct Emitted {
+    shader: Shader,
+    wgsl: Arc<str>,
+    name: Arc<str>,
+    uniform_struct: Arc<str>,
+}
+
+impl Functions {
+    /// Every function of `program`, emitted as `function_<i>` over the struct `Uniforms<i>`.
+    pub fn of(program: &Program) -> Result<Functions, EmitError> {
+        let emitted = (0..program.functions.len())
+            .map(|index| {
+                let name = format!("function_{index}");
+                let uniform_struct = format!("Uniforms{index}");
+                let shader = emit_function(program, index, &name, &uniform_struct)?;
+                Ok(Emitted {
+                    wgsl: shader.text.as_str().into(),
+                    shader,
+                    name: name.into(),
+                    uniform_struct: uniform_struct.into(),
+                })
+            })
+            .collect::<Result<_, EmitError>>()?;
+        Ok(Functions { emitted })
+    }
+
+    /// Function `index` with the uniforms of `frame`.
+    pub fn value(&self, index: usize, frame: &Values) -> Option<Value> {
+        let emitted = self.emitted.get(index)?;
+        Some(Value::Function(Function {
+            wgsl: emitted.wgsl.clone(),
+            name: emitted.name.clone(),
+            uniform_struct: emitted.uniform_struct.clone(),
+            uniforms: emitted.shader.pack(frame),
+        }))
+    }
 }
 
 /// The function computing the node `result` from `parameters` and the uniforms it reads; only

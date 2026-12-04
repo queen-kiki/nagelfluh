@@ -574,15 +574,17 @@ impl<'i, 's> Lowering<'i, 's> {
 
     /// The node of the primitive on its arguments, and of the component taken from it; a
     /// primitive the host supplies is a feature read at its argument; one whose result is a
-    /// whole-track value a handle; one reading a whole-track value runs per frame at the
-    /// earliest.
+    /// whole-track value a handle; one whose result is a value of a base type computed per
+    /// frame, or that reads a value that is no number (a whole-track value, such a result, a
+    /// function), runs per frame.
     fn lower_computed(
         &mut self,
         primitive: Arc<dyn Primitive>,
         arguments: &[Value],
         component: Option<usize>,
     ) -> Result<NodeId, LowerError> {
-        if primitive.result_type().is_some() {
+        let opaque = primitive.result_type().is_some();
+        if opaque && primitive.per_edit() {
             return self.lower_apply(primitive, arguments);
         }
         if let Some(filter) = primitive.filter() {
@@ -608,10 +610,8 @@ impl<'i, 's> Lowering<'i, 's> {
                 widths,
             })?;
         let mut stage = self.stage_of(&children);
-        let reads_handle = children
-            .iter()
-            .any(|&c| matches!(self.nodes[c].op, Op::Handle(_)));
-        if reads_handle {
+        let reads_handle = children.iter().any(|&c| self.nodes[c].op.holds_no_number());
+        if reads_handle || opaque {
             if stage == Stage::Pixel {
                 let what = primitive.name().to_owned();
                 return Err(LowerError::TimeOfPixel { what });

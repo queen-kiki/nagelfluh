@@ -18,16 +18,19 @@ declarations. A program reads them qualified (`use audio;` then `audio.rms_curve
 | `Definition` | source text in nagelfluh, a term that may name the declarations before it and the members of the modules required |
 
 Realisations are a closed set, one per stage a value can live in, and a constant states the ones
-it has: `fold` (at check time, on constants), `frame` (once per frame, on the CPU), `pixel` (a WGSL
+it has: `fold` (at check time, on constants), `frame` (once per frame: numbers on the CPU, or one
+value of a base type, a picture say, which the realisation may make on the GPU), `pixel` (a WGSL
 expression with `{0}`, `{1}`, .. for the arguments, and helper WGSL emitted once), `track` (over
 whole-track values, remembered by the declaration, its arguments and its inputs' identities),
-`image` (an image pass of the renderer, declared only), `filter` (over a whole signal: the
+`filter` (over a whole signal: the
 numbers before the parameter of function type, the signal, then the time it is read at), and
 `supplied` (the host supplies the value per frame; the language never computes it).
 
 Types are data (`Type`: `Num w` for w numbers, a module's base type by name, functions). A
-parameter that is a function from numbers to numbers takes a function of the program; the
-language hands it on as data, not as something to call. Numbers are `f64`.
+parameter that is a function from numbers to numbers takes a function of the program; a `frame`
+realisation receives it as `Value::Function`: its WGSL (the declaration of a uniform struct and
+the function, which takes one vector and that struct), the two names, and the uniform buffer of
+this frame. The text changes once per edit, the uniforms once per frame. Numbers are `f64`.
 
 Editor metadata is plain data the language ignores: per parameter a `Control` (label, bounds,
 step, unit, default, options, tooltip), and per declaration a tooltip and a `ColourRole`.

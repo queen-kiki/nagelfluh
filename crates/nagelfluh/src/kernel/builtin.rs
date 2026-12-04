@@ -101,6 +101,12 @@ pub trait Primitive: Any + Debug + Send + Sync {
     fn parameter_known(&self, _index: usize) -> bool {
         false
     }
+    /// Whether a result that is one value of a base type is computed once per edit, from
+    /// numbers known then and whole-track values; otherwise once per frame. The default: per
+    /// edit.
+    fn per_edit(&self) -> bool {
+        true
+    }
     /// The filter this is, when its result is a signal filtered over the whole track: its
     /// parameters are numbers known before any input, then the signal, a function of time,
     /// then the time it is read at. The default: none.

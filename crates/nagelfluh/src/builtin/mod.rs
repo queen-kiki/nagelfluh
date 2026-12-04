@@ -5,7 +5,8 @@
 //!   name among the module's members and those of the modules it requires) is a builtin
 //!   (`Primitive`): with a number result, when it has a CPU realisation (which reads the values
 //!   of base types it is given) or the host supplies it; with a result of a base type, when it
-//!   has a `track` realisation, which the kernel never runs. Its `widths` (or its declared types)
+//!   has a `track` realisation (once per edit) or else a `frame` realisation (once per frame),
+//!   neither of which the kernel runs. Its `widths` (or its declared types)
 //!   give the result width, a value of a base type one atom;
 //! - a parameter that is a function from numbers to numbers takes a function, which the kernel
 //!   opens on fresh numbers (`kernel/opened.rs`); its width is one atom;
@@ -77,8 +78,19 @@ impl ModuleConstant {
             .ok_or_else(|| self.error("no CPU realisation".into()))?;
         match compute(values).map_err(|e| self.error(e.to_string()))? {
             Value::Number(result) => Ok(result),
-            Value::Handle(handle) => Err(self.error(format!("gave {handle:?}, not numbers"))),
+            other => Err(self.error(format!("gave {other:?}, not numbers"))),
         }
+    }
+
+    /// Its `frame` realisation on values, whatever it gives: a value of a base type computed
+    /// once per frame.
+    pub fn compute_frame(&self, values: &[Value]) -> Result<Value, RealisationError> {
+        let frame = self.constant.realisations.frame.as_ref();
+        let frame = frame.ok_or_else(|| RealisationError::Failed {
+            declaration: self.name.clone(),
+            message: "no frame realisation".into(),
+        })?;
+        frame(values)
     }
 
     /// Its `track` realisation on values: a whole-track value.
@@ -149,6 +161,10 @@ impl Primitive for ModuleConstant {
 
     fn filter(&self) -> Option<Arc<dyn Filter>> {
         self.filter.clone()
+    }
+
+    fn per_edit(&self) -> bool {
+        self.constant.realisations.track.is_some()
     }
 
     fn result_type(&self) -> Option<Term> {
@@ -231,7 +247,7 @@ pub enum Unmapped {
     /// A filter whose parameters are not numbers, one function of numbers, and a time.
     FilterShape,
     /// With a number result, neither a CPU realisation nor supplied by the host; with a result
-    /// of a base type, no `track` realisation.
+    /// of a base type, neither a `track` nor a `frame` realisation.
     NoRealisation,
 }
 
@@ -306,7 +322,7 @@ fn as_builtin(
         return Err(Unmapped::FilterShape);
     }
     let realised = match result_type {
-        Some(_) => realisations.track.is_some(),
+        Some(_) => realisations.track.is_some() || realisations.frame.is_some(),
         None => {
             realisations.frame.is_some()
                 || realisations.fold.is_some()

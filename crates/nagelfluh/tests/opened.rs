@@ -1,17 +1,20 @@
 //! A function given to a module's constant: opened on fresh numbers, lowered as a function of
-//! the residual program, emitted as WGSL of its own.
+//! the residual program, emitted as WGSL of its own, and handed to a constant that computes a
+//! value of a base type once per frame.
 
 use std::sync::Arc;
 
 use nagelfluh::{
+    eval::Inputs,
     host::Host,
     modules::{scene, track},
     residual::{Op, Stage},
     scene::{CompileError, Compiled, compile, sources_of},
-    wgsl::{emit, emit_function},
+    wgsl::{Functions, emit, emit_function},
 };
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
+    ColourRole, Constant, Control, Declaration, Function, Handle, Kind, Module, Parameter,
+    RealisationError, Realisations, Type, Value,
 };
 
 /// A module with `probe.at`, a constant taking a function of three numbers and a number.
@@ -46,10 +49,67 @@ fn probe() -> Module {
     }
 }
 
+/// What `paint.draw` makes: the function it was given and the exposure, as it received them.
+#[derive(Debug, PartialEq)]
+struct Picture {
+    shape: Function,
+    exposure: f64,
+}
+
+/// A module with a base type `Picture` and `paint.draw`, which makes one per frame from a
+/// function of three numbers and a number.
+fn paint() -> Module {
+    let parameter = |name: &str, ty| Parameter {
+        name: name.into(),
+        ty,
+        control: Control::default(),
+    };
+    let draw = Constant {
+        parameters: vec![
+            parameter("shape", Type::function(Type::num(3), Type::num(1))),
+            parameter("exposure", Type::num(1)),
+        ],
+        result: Type::named("Picture"),
+        widths: None,
+        componentwise: false,
+        realisations: Realisations {
+            frame: Some(Arc::new(|arguments| match arguments {
+                [Value::Function(shape), Value::Number(exposure)] => {
+                    let picture = Picture {
+                        shape: shape.clone(),
+                        exposure: exposure[0],
+                    };
+                    Ok(Value::Handle(Handle::new("Picture", "paint", picture)))
+                }
+                _ => Err(RealisationError::Failed {
+                    declaration: "draw".into(),
+                    message: "wants a function and a number".into(),
+                }),
+            })),
+            ..Realisations::default()
+        },
+    };
+    let declaration = |name: &str, kind| Declaration {
+        name: name.into(),
+        kind,
+        tooltip: None,
+        colour: ColourRole::Number,
+    };
+    Module {
+        name: "paint".into(),
+        requires: vec![],
+        declarations: vec![
+            declaration("Picture", Kind::Type),
+            declaration("draw", Kind::Constant(draw)),
+        ],
+    }
+}
+
 fn host() -> Host {
     Host::new()
         .with_native(track::module(&["rms", "onset_strength"]))
         .with_native(probe())
+        .with_native(paint())
         .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
 }
 
@@ -169,4 +229,79 @@ fn a_function_of_the_wrong_width_is_an_error_where_it_is_given() {
         "{HEAD}open given (t: Num);\nshape = (p :: (Num, Num)) => length p;\nprovide probe.at shape 1.0"
     );
     assert!(compiled(&source).is_err());
+}
+
+const PAINTED: &str = "use paint;
+open given (t: Num);
+shape = (p :: (Num, Num, Num)) => length p - (1.0 + 0.2 * sin t);
+provide paint.draw shape (2.0 * t)";
+
+/// The picture the scene `PAINTED` provides at `time`.
+fn picture_at(time: f32) -> Picture {
+    let residual = residual(PAINTED);
+    let functions = Functions::of(&residual.program).unwrap();
+    let givens = scene::givens([0.0; 3], time);
+    let frame = residual.frame_made(&Inputs::givens(&givens), &functions);
+    let Some(Value::Handle(handle)) = &frame.made[residual.program.result] else {
+        panic!("no picture: {:?}", frame.made);
+    };
+    let picture: &Picture = handle.payload("test").unwrap();
+    Picture {
+        shape: picture.shape.clone(),
+        exposure: picture.exposure,
+    }
+}
+
+#[test]
+fn a_scene_may_provide_a_value_of_a_base_type_computed_per_frame() {
+    let residual = residual(PAINTED);
+    let result = &residual.program.nodes[residual.program.result];
+    assert_eq!(result.stage, Stage::Frame);
+    assert!(result.op.holds_no_number());
+    let (early, late) = (picture_at(0.0), picture_at(1.0));
+    assert_eq!(early.exposure, 0.0);
+    assert_eq!(late.exposure, 2.0);
+}
+
+#[test]
+fn the_constant_receives_the_function_as_text_and_this_frames_uniforms() {
+    let (early, late) = (picture_at(0.0), picture_at(1.0));
+    let signature = "fn function_0(x: vec3<f32>, u: Uniforms0) -> f32";
+    assert!(early.shape.wgsl.contains(signature), "{}", early.shape.wgsl);
+    assert_eq!(early.shape.wgsl, late.shape.wgsl);
+    assert_eq!(&*early.shape.name, "function_0");
+    assert_eq!(early.shape.uniforms[0], 1.0);
+    assert_eq!(late.shape.uniforms[0], 1.0 + 0.2 * 1.0_f32.sin());
+}
+
+#[test]
+fn the_text_of_the_function_is_valid_wgsl() {
+    let shape = picture_at(0.0).shape;
+    let module = format!(
+        "{}
+@group(0) @binding(0) var<uniform> uniforms: {};
+
+@fragment
+fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {{
+    return vec4<f32>({}(position.xyz, uniforms));
+}}
+",
+        shape.wgsl, shape.uniform_struct, shape.name
+    );
+    let parsed = naga::front::wgsl::parse_str(&module)
+        .unwrap_or_else(|e| panic!("{}\n{module}", e.emit_to_string(&module)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&parsed)
+    .unwrap_or_else(|e| panic!("{}\n{module}", e.emit_to_string(&module)));
+}
+
+#[test]
+fn a_per_frame_value_read_per_pixel_is_an_error() {
+    let source = "use paint;
+open given (p: (Num, Num, Num), t: Num);
+provide paint.draw (q => length q) p.0";
+    assert!(compiled(source).is_err());
 }

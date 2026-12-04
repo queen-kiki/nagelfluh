@@ -10,7 +10,9 @@ use std::{collections::HashMap, sync::Arc};
 use nagelfluh_module::{GivenStage, Kind, Module, Type};
 
 use crate::{
-    eval::{self, Features, Givens, Inputs, Tables, TrackError, TrackInputs, TrackMemo, Values},
+    eval::{
+        self, Features, Frame, Givens, Inputs, Tables, TrackError, TrackInputs, TrackMemo, Values,
+    },
     host::Host,
     kernel::{
         Finding, FindingKind, Identities, OpaqueType, Program, Ran, Severity, Term, Unknown,
@@ -22,6 +24,7 @@ use crate::{
     },
     residual::{Bound, Input, LowerError, Parameter, Residual, Stage, lower},
     value::{Value, View},
+    wgsl::Functions,
 };
 
 /// Where the numbers of an input label come from: the caller's name of them, how many there
@@ -136,7 +139,7 @@ pub struct Compiled {
 
 /// Parses `source` with the modules of `host`, checks it (a program with holes stops here,
 /// `CompileError::Open`), runs it on unknowns of its givens bound to `sources` by label, and
-/// lowers its value, which must be one number.
+/// lowers its value, which must be one number or one value of a base type a constant computes.
 pub fn compile(source: &str, sources: &[Source], host: &Host) -> Result<Compiled, CompileError> {
     compile_in(source, &core_environment(), sources, host)
 }
@@ -365,8 +368,8 @@ fn bind_label(
     Ok(())
 }
 
-/// The value of a run, when it is one number: a literal, an input, a computed node or a number
-/// of a loop.
+/// The value of a run, when it is one number (a literal, an input, a computed node, a number
+/// of a loop) or one value of a base type a constant computes.
 fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     without_errors(parsed, ran.findings)?;
     let Some(term) = ran.value else {
@@ -376,8 +379,11 @@ fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     };
     let value = Value::new(term);
     match value.view() {
-        View::Number(_) | View::Input(_) | View::Loop { .. } | View::Knob { .. } => Ok(value),
-        View::Computed { primitive, .. } if primitive.result_type().is_none() => Ok(value),
+        View::Number(_)
+        | View::Input(_)
+        | View::Loop { .. }
+        | View::Knob { .. }
+        | View::Computed { .. } => Ok(value),
         _ => Err(CompileError::NotOneNumber {
             found: value.describe(),
         }),
@@ -393,6 +399,14 @@ impl Residual {
     /// The distance with the givens' values, features and signals 0, knobs as written.
     pub fn distance(&self, givens: Givens) -> f32 {
         self.distance_with(&Inputs::givens(givens))
+    }
+
+    /// The frame stage with all inputs and the values of base types its constants compute per
+    /// frame, each given the functions it takes from `functions`.
+    pub fn frame_made(&self, inputs: &Inputs, functions: &Functions) -> Frame {
+        eval::frame(&self.program, inputs, &|index, values| {
+            functions.value(index, values)
+        })
     }
 
     /// The frame stage with all inputs: every node up to `Stage::Frame`.

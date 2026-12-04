@@ -11,11 +11,11 @@ mod ty;
 mod value;
 
 pub use declaration::{
-    Compute, Constant, Declaration, FilterRun, Given, GivenStage, ImagePass, Kind, Parameter,
-    Realisations, TrackComputation, Wgsl, Widths,
+    Compute, Constant, Declaration, FilterRun, Given, GivenStage, Kind, Parameter, Realisations,
+    TrackComputation, Wgsl, Widths,
 };
 pub use editor::{ColourRole, Control};
 pub use handle::{Handle, HandleError};
 pub use module::Module;
 pub use ty::Type;
-pub use value::{RealisationError, Value};
+pub use value::{Function, RealisationError, Value};
