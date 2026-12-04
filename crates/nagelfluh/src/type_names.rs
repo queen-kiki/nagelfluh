@@ -1,11 +1,13 @@
 //! The names modules give to types, for showing a checked type by its name: a type a used
-//! module provides under a label, at any depth of its record, is shown as that label alone
-//! (`std.math.Vec3` as `Vec3`). The first name found wins. Knows the kernel and the host, not
+//! module provides under a label is shown as that label alone (`std.math.Vec3` as `Vec3`,
+//! `render.Camera` as `Camera`). A record that holds values is a module inside the module and
+//! is looked into; a record that is wholly a type is one type, its labels no names. A base
+//! type on its own (`Num`) takes no name. The first name found wins. Knows the kernel and the host, not
 //! the editor's graph.
 
 use crate::{
     host::Host,
-    kernel::{Boxed, Named, OpaqueType, Term, alternatives, levels, tuple},
+    kernel::{BaseType, Boxed, Named, Number, OpaqueType, Term, Text, alternatives, levels, tuple},
 };
 
 /// Types by name, in the order the modules provide them.
@@ -51,24 +53,26 @@ impl TypeNames {
             let Ok(held) = tuple(held) else {
                 continue;
             };
-            let record = held.get::<Boxed>().is_some()
-                || alternatives(&held)
-                    .iter()
-                    .flatten()
-                    .any(|a| a.get::<Boxed>().is_some());
-            if record {
+            let atoms: Vec<Term> = alternatives(&held).into_iter().flatten().collect();
+            let record = atoms.iter().any(|a| a.get::<Boxed>().is_some());
+            if names_a_type(&held) {
+                if self.name(&held).is_none() {
+                    self.named.push((held, label.name.to_string()));
+                }
+            } else if record {
                 self.collect(&held);
-            } else if names_a_type(&held) && self.name(&held).is_none() {
-                self.named.push((held, label.name.to_string()));
             }
         }
     }
 }
 
-/// Whether `term` is a type worth a name: every atom above level 0, and more than a base type
-/// of a module on its own, which prints as its name already.
+/// Whether `term` is a type worth a name: every atom above level 0, and more than one base
+/// type on its own (`Num`, a module's `Sound`), which prints as its name already.
 fn names_a_type(term: &Term) -> bool {
     let found = levels(term);
     let above = !found.is_empty() && found.iter().all(|&level| level >= 1);
-    above && term.get::<OpaqueType>().is_none()
+    let base = term.get::<OpaqueType>().is_some()
+        || term.get::<BaseType<Number>>().is_some()
+        || term.get::<BaseType<Text>>().is_some();
+    above && !base
 }
