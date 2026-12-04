@@ -3,7 +3,10 @@
 //! literal one level down has as type (SPEC section 5, base types; `big` in the Lean model).
 //! A kind of literal is one `LiteralKind` in its own file. Knows no particular kind.
 
-use std::fmt::{self, Debug, Display, Formatter};
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Debug, Display, Formatter},
+};
 
 use super::{
     term::{Symbol, Term},
@@ -75,6 +78,10 @@ impl<K: LiteralKind> Symbol for Literal<K> {
         self.level == level
     }
 
+    fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
+        into.insert(self.level);
+    }
+
     /// A literal one level up has one value, the literal below it.
     fn as_input(&self, _: &()) -> AsInput {
         AsInput::OneValue
@@ -104,6 +111,10 @@ impl<K: LiteralKind> Symbol for BaseType<K> {
     /// On the level of the literals it holds: a sum of them.
     fn on_level(&self, _: &(), level: u32) -> bool {
         self.level == level
+    }
+
+    fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
+        into.insert(self.level);
     }
 
     /// One of its literals, not known yet.

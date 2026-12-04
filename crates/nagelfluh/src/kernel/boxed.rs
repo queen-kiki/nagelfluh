@@ -3,7 +3,10 @@
 //! `{a | b}` is `{a} | {b}` and `{!}` is `!`. Knows the alternatives view and the fitting part
 //! of a word, no kind of atom.
 
-use std::fmt::{self, Formatter};
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Formatter},
+};
 
 use super::{
     alternatives::{AlgebraError, Former, alternatives, covers, from_alternatives, push_new},
@@ -64,6 +67,12 @@ impl Symbol for Boxed {
     /// When everything it holds is; the empty box is on every level.
     fn on_level(&self, atoms: &Vec<Term>, level: u32) -> bool {
         atoms.iter().all(|atom| atom.on_level(level))
+    }
+
+    fn levels(&self, atoms: &Vec<Term>, into: &mut BTreeSet<u32>) {
+        for atom in atoms {
+            atom.levels(into);
+        }
     }
 
     /// The box of the unknowns of its content.

@@ -3,6 +3,7 @@
 use super::{fitting::AtomPart, unknown::AsInput};
 use std::{
     any::Any,
+    collections::BTreeSet,
     fmt::{self, Debug, Display, Formatter},
     ops::Range,
     sync::Arc,
@@ -104,6 +105,10 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         false
     }
 
+    /// Adds to `into` the level of every name in this atom, at any depth (`level.rs`). The
+    /// default: none, an atom without names or without a level.
+    fn levels(&self, _children: &Self::Children, _into: &mut BTreeSet<u32>) {}
+
     /// What a not-yet-known value of this atom, read as a type, is (`unknown.rs`). The
     /// default: not supported.
     fn as_input(&self, _children: &Self::Children) -> AsInput {
@@ -140,6 +145,7 @@ trait AnyNode: Any + Debug + Send + Sync {
     fn holds(&self, other: &Term) -> bool;
     fn covers_run(&self, run: &[Term]) -> bool;
     fn on_level(&self, level: u32) -> bool;
+    fn levels(&self, into: &mut BTreeSet<u32>);
     fn as_input(&self) -> AsInput;
 }
 
@@ -170,6 +176,10 @@ impl<S: Symbol> AnyNode for Node<S> {
 
     fn on_level(&self, level: u32) -> bool {
         self.sym.on_level(&self.children, level)
+    }
+
+    fn levels(&self, into: &mut BTreeSet<u32>) {
+        self.sym.levels(&self.children, into)
     }
 
     fn as_input(&self) -> AsInput {
@@ -292,6 +302,11 @@ impl Term {
     /// Whether this atom is on level `level` (`Symbol::on_level`).
     pub fn on_level(&self, level: u32) -> bool {
         self.0.on_level(level)
+    }
+
+    /// Adds the levels of the names in this atom to `into` (`Symbol::levels`).
+    pub fn levels(&self, into: &mut BTreeSet<u32>) {
+        self.0.levels(into)
     }
 
     /// What a not-yet-known value of this atom, read as a type, is (`Symbol::as_input`).

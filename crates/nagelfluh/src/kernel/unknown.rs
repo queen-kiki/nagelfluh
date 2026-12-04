@@ -9,7 +9,10 @@
 //! into the body of a closure, a program whose constants are written by the user and never hold
 //! an unknown.
 
-use std::fmt::{self, Formatter};
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Formatter},
+};
 
 use super::{
     alternatives::{AlgebraError, Former, alternatives, from_alternatives, push_new},
@@ -83,6 +86,13 @@ impl Symbol for Unknown {
     /// One level below its type atom.
     fn on_level(&self, _: &(), level: u32) -> bool {
         self.type_atom.on_level(level + 1)
+    }
+
+    /// One level below its type atom's.
+    fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
+        let mut above = BTreeSet::new();
+        self.type_atom.levels(&mut above);
+        into.extend(above.into_iter().filter_map(|level| level.checked_sub(1)));
     }
 
     /// All of it when the domain atom is or holds its type; nothing when they share nothing;

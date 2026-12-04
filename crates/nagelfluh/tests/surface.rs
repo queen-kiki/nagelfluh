@@ -1,0 +1,513 @@
+//! The surface syntax: source texts and the values they print as, and the findings they give,
+//! for every construct and every boundary of precedence; printing and parsing back; generated
+//! programs written as source. The operators are bound here to functions that tag their
+//! argument, so the tables show how they group. Over 300 lines: tables of cases, one per
+//! construct and boundary.
+
+use nagelfluh::{
+    kernel::{
+        Identities, Program, Ran, Severity, Term, alternatives, evaluate, run, same, sum, tuple,
+    },
+    parse::{
+        Environment, Supply, core_environment, evaluate_parsed, message, parse_file, parse_term,
+        print,
+    },
+};
+
+mod support;
+
+use support::generate::{Generator, Seed, value};
+
+/// The operators' names, each bound to `x => {#name, x}`.
+const OPERATORS: [&str; 5] = ["add", "sub", "mul", "div", "neg"];
+/// Seeds of the generated cases.
+const SEEDS: u64 = 300;
+/// Nesting of generated values and programs.
+const DEPTH: u32 = 3;
+/// Givens of a generated program, bound in the environment as `g0`, `g1`.
+const GIVENS: usize = 2;
+
+fn environment() -> Environment {
+    let mut environment = core_environment();
+    for name in OPERATORS {
+        let tagging = parse_term(&format!("x => {{#{name}, x}}"), &environment).unwrap();
+        let function = evaluate(&tagging.program, &[]).unwrap();
+        environment.insert(name.to_owned(), function);
+    }
+    environment
+}
+
+/// The value printed, or the syntax errors.
+fn value_of(source: &str) -> String {
+    let parsed = match parse_term(source, &environment()) {
+        Ok(parsed) => parsed,
+        Err(errors) => return syntax_errors(&errors),
+    };
+    let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
+    ran.value.map_or("stopped".to_owned(), |v| print(&v))
+}
+
+fn syntax_errors(errors: &[nagelfluh::parse::SyntaxError]) -> String {
+    let all: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
+    all.join("; ")
+}
+
+/// The findings of a run, each as severity, message and the source at its place.
+fn findings_of(source: &str, supply: fn() -> Supply<'static>) -> String {
+    let parsed = parse_term(source, &environment()).unwrap();
+    let Ran { findings, .. } = evaluate_parsed(&parsed, supply()).unwrap();
+    let all: Vec<String> = findings
+        .iter()
+        .map(|finding| {
+            let severity = match finding.severity() {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Note => "note",
+            };
+            let at = finding
+                .place
+                .and_then(|p| parsed.span(p))
+                .map_or("", |span| &source[span]);
+            format!("{severity}: {} at `{at}`", message(&finding.kind))
+        })
+        .collect();
+    all.join("; ")
+}
+
+fn unknowns() -> Supply<'static> {
+    Supply::Unknowns(Box::leak(Box::new(Identities::new())))
+}
+
+fn types() -> Supply<'static> {
+    Supply::Types
+}
+
+#[track_caller]
+fn check(cases: &[(&str, &str)], of: impl Fn(&str) -> String) {
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|(source, want)| {
+            let got = of(source);
+            (got != *want).then(|| format!("{source}\n    want {want}\n    got  {got}"))
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} wrong:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn every_construct() {
+    check(
+        &[
+            ("2", "2.0"),
+            ("1.5", "1.5"),
+            ("\"a\\\"b\"", "\"a\\\"b\""),
+            ("Num, Text", "Num, Text"),
+            ("#x", "#x"),
+            ("!", "!"),
+            ("()", "()"),
+            ("{}", "{}"),
+            ("{1, 2}", "{1.0, 2.0}"),
+            ("Univ 0", "Univ 0"),
+            ("lift #true", "true@1"),
+            ("lift 1", "1.0@1"),
+            ("1 | 2", "1.0 | 2.0"),
+            ("1, 2", "1.0, 2.0"),
+            ("l: 1", "l: 1.0"),
+            ("l: Num", "l: Num"),
+            ("l: ()", "l: ()"),
+            ("l: (m: 1)", "l: (m: 1.0)"),
+            ("(1, 2).1", "2.0"),
+            ("(l: 1, m: 2).m", "2.0"),
+            ("(l: 1, l: Num).l", "1.0 | Num"),
+            ("(l: 1, l: Num).l@0", "1.0"),
+            ("(l: 1, l: Num).l@1", "Num"),
+            ("(x => x) 1", "1.0"),
+            ("x => x", "x => .."),
+            ("(x :: Num) => x", "(x :: Num) => .."),
+            ("((x :: Num) => x, x) 1.5", "1.5, 1.5"),
+            ("(x :: Num) -> Num", "(x :: Num@2) => .."),
+            ("Num -> Num", "(x :: Num@2) => .."),
+            ("1 :: Num", "1.0"),
+            ("1 | \"a\" :: Num", "1.0"),
+            ("x = 1; x, x", "1.0, 1.0"),
+            ("given (a: Num)", "a: ?0"),
+            ("1 + 2", "add: (1.0, 2.0)"),
+            ("-1", "neg: 1.0"),
+            ("1 // a comment\n, 2", "1.0, 2.0"),
+            ("(x ↦ y ↦ x) 1 2", "1.0"),
+            ("(1 → 2) 1", "2.0"),
+        ],
+        value_of,
+    );
+}
+
+/// For each pair of adjacent levels of the grammar, a case that shows which binds tighter.
+#[test]
+fn precedence() {
+    check(
+        &[
+            // `::` is looser than `|`.
+            ("\"a\" | 1 :: Num", "1.0"),
+            // `|` is looser than `,`.
+            ("1, 2 | 3", "1.0, 2.0 | 3.0"),
+            // `,` is looser than `l:`, and `l:` than `->`.
+            ("l: 1, 2", "l: 1.0, 2.0"),
+            ("(l: 1 -> 2, 3).l 1", "2.0"),
+            // `->` is looser than `+` and right associative.
+            ("(1 + 2 -> 5) (1 + 2)", "5.0"),
+            ("(1 -> 2 -> 3) 1 2", "3.0"),
+            // `+` is looser than `*`; both are left associative.
+            ("1 + 2 * 3", "add: (1.0, mul: (2.0, 3.0))"),
+            ("1 - 2 - 3", "sub: (sub: (1.0, 2.0), 3.0)"),
+            ("1 / 2 / 3", "div: (div: (1.0, 2.0), 3.0)"),
+            // `*` is looser than unary `-` and `lift`.
+            ("-1 * 2", "mul: (neg: 1.0, 2.0)"),
+            ("lift 1, 2", "1.0@1, 2.0"),
+            // Unary `-` and `lift` are looser than application.
+            ("-(x => x) 1", "neg: 1.0"),
+            ("lift (x => x) 1", "1.0@1"),
+            // Application is looser than projection, and left associative.
+            ("(x => (x, 5)) (1, 2).1", "2.0, 5.0"),
+            ("(x => y => x) 1 2", "1.0"),
+            // A lambda's body is a sum: `::` is outside it, `,` and `|` inside.
+            ("x => x, 1 :: Num", "!"),
+            ("(x => x, 1 | 2) 0", "0.0, 1.0 | 2.0"),
+            ("((x :: Num) => x | \"b\") 1", "1.0 | \"b\""),
+            // A definition reaches to the end; its value ends at `;`.
+            ("x = 1, 2; x | 3", "1.0, 2.0 | 3.0"),
+            // `given` takes a primary.
+            ("given (a: Num).a", "?0"),
+        ],
+        value_of,
+    );
+}
+
+#[test]
+fn corners() {
+    check(
+        &[
+            // A definition of `!` is not a function applied: the rest stays.
+            ("x = !; 5", "5.0"),
+            ("x = !; x, 5", "!"),
+            // Definitions shadow, also inside a lambda body.
+            ("x = 1; (y => x = 2; x, y) 3", "2.0, 3.0"),
+            ("x = 1; (y => x = 2; x) 3, x", "2.0, 1.0"),
+            ("x = 1; x = 2; x", "2.0"),
+            ("x = 1; (x => x) 2", "2.0"),
+            // Each given is its own input; the type may use the definitions above it.
+            ("given (a: Num), given (a: Num)", "a: ?0, a: ?1"),
+            ("T = (a: Num, b: Text); p = given T; p.b, p.a", "?1, ?0"),
+            ("l: (1, lift 1)", "{#l, 1.0, 1.0@1}"),
+            ("{l: 1}", "{l: 1.0}"),
+            ("lift (l: 1)", "l: 1.0@1"),
+            ("(l: 1, l: Num).l@2", "!"),
+            ("(1, 2, 3).0.1", "!"),
+            // An unbound name, the operators unbound in the core, and syntax errors.
+            ("foo", "error: foo is not defined"),
+            ("x => y", "error: y is not defined"),
+            (
+                "(t => given t) 1",
+                "error: type of a given uses parameter t",
+            ),
+            (
+                "given (given (a: Num))",
+                "error: given in the type of a given",
+            ),
+        ],
+        value_of,
+    );
+}
+
+#[test]
+fn operators_are_unbound_in_the_core() {
+    let errors = parse_term("1 + -2", &core_environment()).unwrap_err();
+    let spans: Vec<_> = errors.iter().map(|e| e.span()).collect();
+    assert_eq!(spans, [2..3, 4..5], "{errors:?}");
+}
+
+#[test]
+fn syntax_errors_have_spans() {
+    let environment = core_environment();
+    for (source, span) in [
+        ("", 0..0),
+        ("x =>", 4..4),
+        ("(1, 2", 5..5),
+        ("1,", 2..2),
+        ("\"abc", 0..4),
+        ("x |-> x", 3..5),
+        ("t.1e5", 2..5),
+        ("Univ 1.5", 5..8),
+    ] {
+        let errors = parse_term(source, &environment).unwrap_err();
+        assert_eq!(errors[0].span(), span, "{source}: {errors:?}");
+    }
+}
+
+#[test]
+fn findings_at_their_places() {
+    check(
+        &[
+            (
+                "((x :: Num) => x, x) \"a\"",
+                "error: nothing fits at `((x :: Num) => x, x) \"a\"`",
+            ),
+            (
+                "((x :: Num) => x) (1 | \"a\")",
+                "warning: part dropped at `((x :: Num) => x) (1 | \"a\")`",
+            ),
+            ("(1 | \"a\") :: Num", ""),
+            ("\"a\" :: Num", "error: nothing fits at `\"a\" :: Num`"),
+            ("! :: Num", ""),
+            ("x = 1 :: Text; 5", "error: nothing fits at `1 :: Text`"),
+            ("1 2", "error: not a function at `1 2`"),
+            ("(1, 2).5", "error: past the end at `(1, 2).5`"),
+            (
+                "(1 | (1, 2)).1",
+                "warning: past the end of some at `(1 | (1, 2)).1`",
+            ),
+            ("(l: 1).m", "error: label missing at `(l: 1).m`"),
+            ("(l: 1).l@1", "error: label missing at `(l: 1).l@1`"),
+            (
+                "l: (1, lift 1)",
+                "error: label over more than one level at `l: (1, lift 1)`",
+            ),
+            ("(x => x.m) (l: 1)", "error: label missing at `x.m`"),
+            (
+                "(x => x x) (x => x x)",
+                "error: did not finish within 10000 applications at `x x`",
+            ),
+            (
+                "p = given (a: Num); ((x :: Text) => x) p.a",
+                "error: nothing fits at `((x :: Text) => x) p.a`",
+            ),
+        ],
+        |source| findings_of(source, unknowns),
+    );
+}
+
+#[test]
+fn checked_types() {
+    check(
+        &[
+            ("p = given (a: Num); p.a", "Num"),
+            ("((x :: Num) => x, x) 1.5", "1.5@1, 1.5@1"),
+            ("l: given (a: Num)", "l: (a: Num)"),
+            ("(x :: Num) => x", "(x :: Num@2) => .."),
+        ],
+        |source| {
+            let parsed = parse_term(source, &environment()).unwrap();
+            let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
+            print(&ran.value.unwrap())
+        },
+    );
+    check(
+        &[(
+            "((x :: Num) => x) (given (a: Text)).a",
+            "error: nothing fits at `((x :: Num) => x) (given (a: Text)).a`",
+        )],
+        |source| findings_of(source, types),
+    );
+}
+
+#[test]
+fn givens_take_values() {
+    let parsed = parse_term(
+        "p = given (a: Num); q = given (b: Num); q.b, p.a",
+        &environment(),
+    )
+    .unwrap();
+    let values = [value_of_source("a: 1"), value_of_source("b: 2")];
+    let ran = evaluate_parsed(&parsed, Supply::Values(&values)).unwrap();
+    assert_eq!(print(&ran.value.unwrap()), "2.0, 1.0");
+    assert!(evaluate_parsed(&parsed, Supply::Values(&values[..1])).is_err());
+}
+
+fn value_of_source(source: &str) -> Term {
+    evaluate(&parse_term(source, &environment()).unwrap().program, &[]).unwrap()
+}
+
+#[test]
+fn files() {
+    let environment = environment();
+    let parsed = parse_file("a = 1;\nb = a, a;\nprovide b, a;", &environment).unwrap();
+    assert_eq!(
+        print(&evaluate(&parsed.program, &[]).unwrap()),
+        "1.0, 1.0, 1.0"
+    );
+    let twice = parse_file("a = 1;\na = 2;\nprovide a", &environment).unwrap_err();
+    assert_eq!(twice.len(), 1);
+    assert_eq!(twice[0].to_string(), "a is defined twice");
+    assert_eq!(twice[0].span(), 7..8);
+    let none = parse_file("a = 1;", &environment).unwrap_err();
+    assert_eq!(none[0].to_string(), "no provide");
+}
+
+/// The cases of the old `tests/reduce.rs` and `tests/records.rs` that still mean something,
+/// in the new syntax.
+#[test]
+fn old_cases() {
+    check(
+        &[
+            ("42", "42.0"),
+            ("\"hi\"", "\"hi\""),
+            ("\"\"", "\"\""),
+            ("(x => \"c\") 1", "\"c\""),
+            ("(x => x x) 1", "!"),
+            ("(x => y => x) 1", "x => .."),
+            ("(x => y => y) 1 2", "2.0"),
+            ("x => (y => y) x", "x => .."),
+            ("(f => f 1) (x => x)", "1.0"),
+            ("(x => (a => b => a) x) 1 2", "1.0"),
+            ("(x => (a => b => b) x) 1 2", "2.0"),
+            ("(z => (x => z) 1) 5", "5.0"),
+            ("x => x => x", "x => .."),
+            ("(x => x => x) 1 2", "2.0"),
+            (
+                "(m => n => f => x => m f (n f x)) (f => x => f (f x)) (f => x => f x) (y => {y}) #z",
+                "{{z: ()}}",
+            ),
+            ("()", "()"),
+            ("(1, (2, 3))", "1.0, 2.0, 3.0"),
+            ("((1))", "1.0"),
+            ("((x => x) 1, 2)", "1.0, 2.0"),
+            ("(x => (x, \"s\")) 1", "1.0, \"s\""),
+            ("(1, 2).0", "1.0"),
+            ("((1, 2), 3).0.1", "!"),
+            ("(p => p.1) (1, 2)", "2.0"),
+            ("(1, (x => x) 2).1", "2.0"),
+            ("(1, 2).5", "!"),
+            ("().0", "!"),
+            ("1.0", "1.0"),
+            ("(x => x).0", "x => .."),
+            ("{1.0}", "{1.0}"),
+            ("(1.0, {2.0, 3.0})", "1.0, {2.0, 3.0}"),
+            ("(x: 1.0, y: 2.0).y", "2.0"),
+            ("(x: (1.0, 2.0), y: 3.0).x", "1.0, 2.0"),
+            ("(x: 1.0, y: 2.0).1", "y: 2.0"),
+            ("(1.0, {2.0}).1", "{2.0}"),
+            ("(1.0, x: 2.0).x", "2.0"),
+            ("(#p, x: 2.0).1", "x: 2.0"),
+            ("r = (x: 1.0, y: #p) :: (x: Num, y: lift #p); r.y", "#p"),
+            ("(x: 1.0, y: 2.0) :: (y: Num, x: Num)", "!"),
+            ("(x: 1.0).y", "!"),
+            ("(x: 1.0, x: 2.0).x", "1.0 | 2.0"),
+            (
+                "fs = (double: ((x :: Num) => x, x), one: 1.0); fs.double 3.0",
+                "3.0, 3.0",
+            ),
+            ("{(x :: Num) => x}", "{((x :: Num) => ..)}"),
+        ],
+        value_of,
+    );
+}
+
+#[test]
+fn equal_programs_give_equal_values() {
+    assert!(same(&value_of_source("(x => x) 1"), &value_of_source("1")));
+    assert_eq!(
+        value_of_source("x => y => x"),
+        value_of_source("a => b => a")
+    );
+    assert_ne!(
+        value_of_source("x => y => x"),
+        value_of_source("x => y => y")
+    );
+    assert!(!same(&value_of_source("1"), &value_of_source("\"1\"")));
+}
+
+/// Random values without functions and unknowns print as source that parses back to them.
+#[test]
+fn printing_reads_back() {
+    for seed in 0..SEEDS {
+        let written = value(&mut Seed(seed), DEPTH);
+        let source = print(&written);
+        let read = value_of_source(&source);
+        assert!(same(&read, &written), "{written}\n{source}\n{read}");
+    }
+}
+
+/// Generated programs, written as source with their givens bound in the environment, give the
+/// value the generated program gives.
+#[test]
+fn generated_programs_read_back() {
+    for seed in 0..SEEDS {
+        let mut generator = Generator::new(seed);
+        let program = generator.program(GIVENS, DEPTH);
+        let values: Vec<Term> = (0..GIVENS).map(|_| value(&mut generator.seed, 1)).collect();
+        let mut environment = environment();
+        for (position, v) in values.iter().enumerate() {
+            environment.insert(format!("g{position}"), v.clone());
+        }
+        let source = source_of(&program, GIVENS, 0);
+        let parsed = parse_term(&source, &environment).unwrap();
+        let want = run(&program, &values).value;
+        let got = run(&parsed.program, &[]).value;
+        let agree = match (&want, &got) {
+            (Some(want), Some(got)) => same(want, got),
+            (None, None) => true,
+            _ => false,
+        };
+        assert!(agree, "{program}\n{source}\n{want:?}\n{got:?}");
+    }
+}
+
+/// `program` as source: a variable bound by a lambda at depth `d` is `v{d}`, a free one `g{i}`
+/// with `g0` outermost; a constant as `print` writes it, or `lift` of its level-0 version
+/// when it is on level 1.
+fn source_of(program: &Program, givens: usize, depth: usize) -> String {
+    let of = |p: &Program| source_of(p, givens, depth);
+    let list = |parts: &[Program], separator: &str, empty: &str| match parts {
+        [] => empty.to_owned(),
+        _ => parts
+            .iter()
+            .map(|p| format!("({})", of(p)))
+            .collect::<Vec<_>>()
+            .join(separator),
+    };
+    match program {
+        Program::Variable(index) if *index < depth => format!("v{}", depth - 1 - index),
+        Program::Variable(index) => format!("g{}", givens - 1 - (index - depth)),
+        Program::Constant(term) => constant(term),
+        Program::Tuple(parts) => list(parts, ", ", "()"),
+        Program::Sum(parts) => list(parts, " | ", "!"),
+        Program::Project(inside, position) => format!("({}).{position}", of(inside)),
+        Program::Get(inside, name) => format!("({}).{name}", of(inside)),
+        Program::Apply(function, argument) => format!("({}) ({})", of(function), of(argument)),
+        Program::Lambda { domain, body } => format!(
+            "((v{depth} :: {}) => ({}))",
+            of(domain),
+            source_of(body, givens, depth + 1)
+        ),
+        Program::At(_, inside) => of(inside),
+        other => panic!("not generated: {other}"),
+    }
+}
+
+fn constant(term: &Term) -> String {
+    let printed = print(term);
+    let reads_back = parse_term(&printed, &environment())
+        .ok()
+        .and_then(|parsed| evaluate(&parsed.program, &[]).ok())
+        .is_some_and(|read| same(&read, term));
+    match reads_back {
+        true => printed,
+        false => format!("lift ({})", print(&lowered(term))),
+    }
+}
+
+/// `term` one level down, atom by atom.
+fn lowered(term: &Term) -> Term {
+    let words: Vec<Term> = alternatives(term)
+        .iter()
+        .map(|word| {
+            let atoms: Vec<Term> = word.iter().map(|a| a.lower_atom().unwrap()).collect();
+            tuple(&atoms).unwrap()
+        })
+        .collect();
+    sum(&words).unwrap()
+}

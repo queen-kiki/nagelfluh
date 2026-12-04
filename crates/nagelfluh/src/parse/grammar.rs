@@ -1,0 +1,394 @@
+//! The grammar of the surface syntax, chumsky over the tokens of `lex.rs`, into an `Ast` whose
+//! names are not resolved yet. Loosest first:
+//!
+//! ```text
+//! file      := statement* "provide" term ";"?
+//! statement := name "=" term ";"
+//! term      := statement* ascribed
+//! ascribed  := sum ("::" sum)?
+//! sum       := tuple ("|" tuple)*
+//! tuple     := element ("," element)*
+//! element   := name ":" arrow | arrow
+//! arrow     := add ("->" arrow)?
+//! add       := mul (("+" | "-") mul)*
+//! mul       := unary (("*" | "/") unary)*
+//! unary     := "-" unary | "lift" unary | app
+//! app       := proj proj*
+//! proj      := primary ("." index)*
+//! index     := nat | name ("@" nat)?
+//! primary   := number | text | name | "#" name | "!" | "(" ")" | "(" term ")" | "{" term? "}"
+//!            | "Univ" nat | "given" primary
+//!            | name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
+//! body      := statement* sum
+//! ```
+//!
+//! After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
+//! lines: one grammar and the syntax tree it builds.
+
+use std::ops::Range;
+
+use chumsky::{input::ValueInput, prelude::*};
+
+use super::lex::Token;
+
+pub type Span = Range<usize>;
+
+pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
+
+/// `name = value;`.
+#[derive(Debug, Clone)]
+pub struct Statement<'s> {
+    pub name: &'s str,
+    pub span: Span,
+    pub value: Ast<'s>,
+}
+
+/// A file: its top-level statements and what it provides.
+#[derive(Debug, Clone)]
+pub struct File<'s> {
+    pub statements: Vec<Statement<'s>>,
+    pub provided: Option<Ast<'s>>,
+}
+
+/// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
+#[derive(Debug, Clone)]
+pub enum Ast<'s> {
+    Number(f64),
+    Text(String),
+    Name(&'s str, Span),
+    /// `#name`.
+    Bare(&'s str),
+    Nothing,
+    Unit,
+    Boxed(Option<Box<Ast<'s>>>),
+    Universe(u32),
+    Lift(Box<Ast<'s>>),
+    Given(Box<Ast<'s>>, Span),
+    /// `x => body` without a domain, `(x :: D) => body` with one.
+    Lambda {
+        parameter: &'s str,
+        domain: Option<Box<Ast<'s>>>,
+        body: Box<Ast<'s>>,
+        span: Span,
+    },
+    /// `(x :: A) -> B`; `A -> B` has no parameter.
+    Arrow {
+        parameter: Option<&'s str>,
+        domain: Box<Ast<'s>>,
+        codomain: Box<Ast<'s>>,
+        span: Span,
+    },
+    Apply(Box<Ast<'s>>, Box<Ast<'s>>, Span),
+    /// The environment's `name` applied to the operands, one or a tuple of two; the span is
+    /// the operator's.
+    Operator(&'static str, Span, Vec<Ast<'s>>),
+    Project(Box<Ast<'s>>, usize, Span),
+    /// `t.l`, or `t.l@n` with a level.
+    Get(Box<Ast<'s>>, &'s str, Option<u32>, Span),
+    /// `l: e`.
+    Field(&'s str, Box<Ast<'s>>, Span),
+    Tuple(Vec<Ast<'s>>),
+    Sum(Vec<Ast<'s>>),
+    Ascribe(Box<Ast<'s>>, Box<Ast<'s>>, Span),
+    Define(Box<Statement<'s>>, Box<Ast<'s>>),
+}
+
+/// What follows a dot.
+#[derive(Clone)]
+enum Step<'s> {
+    Positions(Vec<usize>),
+    Label(&'s str, Option<u32>),
+}
+
+/// The term and statement parsers, sharing their recursion.
+pub type Parsers<'t, 's, I> = (
+    Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
+    Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+);
+
+/// A whole term, to the end of the input.
+pub fn term_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, Extra<'t, 's>>
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let (term, _) = parsers();
+    term.then_ignore(end())
+}
+
+/// What a line at a prompt is: a definition that stays, or a term.
+#[derive(Debug, Clone)]
+pub enum Line<'s> {
+    Definition(Statement<'s>),
+    Term(Ast<'s>),
+}
+
+/// A line: one statement, or a term, to the end of the input.
+pub fn line_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Line<'s>, Extra<'t, 's>>
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let (term, statement) = parsers();
+    choice((
+        statement.then_ignore(end()).map(Line::Definition),
+        term.then_ignore(end()).map(Line::Term),
+    ))
+}
+
+/// A whole file, to the end of the input.
+pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, 's>>
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let (term, statement) = parsers();
+    let provided = just(Token::Provide)
+        .ignore_then(term)
+        .then_ignore(just(Token::Semicolon).or_not());
+    statement
+        .repeated()
+        .collect()
+        .then(provided.or_not())
+        .then_ignore(end())
+        .map(|(statements, provided)| File {
+            statements,
+            provided,
+        })
+}
+
+/// Over 60 lines: one grammar, a rule or two per binding, read top to bottom as the table in
+/// the module comment, bottom up.
+fn parsers<'t, 's: 't, I>() -> Parsers<'t, 's, I>
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let mut term = Recursive::declare();
+    let mut sum = Recursive::declare();
+    let mut arrow = Recursive::declare();
+    let mut primary = Recursive::declare();
+
+    let name = select! { Token::Name(n) => n }.labelled("name");
+    let natural = select! { Token::Number(n) => n }
+        .try_map(|n: &str, span| n.parse::<u32>().map_err(|_| natural_expected(span)))
+        .labelled("natural number");
+    let statement = name
+        .map_with(|n, e| (n, span(e)))
+        .then_ignore(just(Token::Assign))
+        .then(term.clone())
+        .then_ignore(just(Token::Semicolon))
+        .map(|((name, span), value)| Statement { name, span, value })
+        .labelled("definition")
+        .boxed();
+    let statements = statement.clone().repeated().collect::<Vec<_>>();
+    let body = statements
+        .clone()
+        .then(sum.clone())
+        .map(|(s, b)| definitions(s, b));
+    let binder = name
+        .then_ignore(just(Token::DoubleColon))
+        .then(sum.clone())
+        .delimited_by(just(Token::Open), just(Token::Close));
+
+    let number = select! { Token::Number(n) => n }
+        .try_map(|n: &str, span| {
+            n.parse()
+                .map(Ast::Number)
+                .map_err(|_| Rich::custom(span, "not a number"))
+        })
+        .labelled("number");
+    let text = select! { Token::Text(t) => Ast::Text(t) }.labelled("text");
+    let given = just(Token::Given)
+        .ignore_then(primary.clone())
+        .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
+    let universe = just(Token::Univ).ignore_then(natural).map(Ast::Universe);
+    let bare = just(Token::Hash).ignore_then(name).map(Ast::Bare);
+    let typed_lambda = binder
+        .clone()
+        .then_ignore(just(Token::FatArrow))
+        .then(body.clone())
+        .map_with(|((parameter, domain), body), e| Ast::Lambda {
+            parameter,
+            domain: Some(Box::new(domain)),
+            body: Box::new(body),
+            span: span(e),
+        });
+    let dependent_arrow = binder
+        .then_ignore(just(Token::Arrow))
+        .then(arrow.clone())
+        .map_with(|((parameter, domain), codomain), e| Ast::Arrow {
+            parameter: Some(parameter),
+            domain: Box::new(domain),
+            codomain: Box::new(codomain),
+            span: span(e),
+        });
+    let lambda =
+        name.then_ignore(just(Token::FatArrow))
+            .then(body)
+            .map_with(|(parameter, body), e| Ast::Lambda {
+                parameter,
+                domain: None,
+                body: Box::new(body),
+                span: span(e),
+            });
+    let named = name.map_with(|n, e| Ast::Name(n, span(e)));
+    let unit = just(Token::Open).then(just(Token::Close)).to(Ast::Unit);
+    let paren = term
+        .clone()
+        .delimited_by(just(Token::Open), just(Token::Close));
+    let boxed = term
+        .clone()
+        .or_not()
+        .delimited_by(just(Token::OpenBrace), just(Token::CloseBrace))
+        .map(|t| Ast::Boxed(t.map(Box::new)));
+    primary.define(
+        choice((
+            number,
+            text,
+            given,
+            universe,
+            bare,
+            just(Token::Bang).to(Ast::Nothing),
+            typed_lambda,
+            dependent_arrow,
+            lambda,
+            named,
+            unit,
+            paren,
+            boxed,
+        ))
+        .boxed(),
+    );
+
+    let positions = select! { Token::Number(n) => n }
+        .try_map(|n: &str, span| positions(n).ok_or_else(|| natural_expected(span)))
+        .labelled("position");
+    let index = choice((
+        positions.map(Step::Positions),
+        name.then(just(Token::At).ignore_then(natural).or_not())
+            .map(|(label, level)| Step::Label(label, level)),
+    ));
+    let proj = primary
+        .foldl_with(
+            just(Token::Dot).ignore_then(index).repeated(),
+            |t, step, e| match step {
+                Step::Positions(all) => all
+                    .into_iter()
+                    .fold(t, |t, i| Ast::Project(Box::new(t), i, span(e))),
+                Step::Label(label, level) => Ast::Get(Box::new(t), label, level, span(e)),
+            },
+        )
+        .boxed();
+    let app = proj
+        .clone()
+        .foldl_with(proj.repeated(), |f, a, e| {
+            Ast::Apply(Box::new(f), Box::new(a), span(e))
+        })
+        .boxed();
+    let operator = |token, name: &'static str| just(token).map_with(move |_, e| (name, span(e)));
+    let unary = recursive(|unary| {
+        choice((
+            operator(Token::Minus, "neg")
+                .then(unary.clone())
+                .map(|((name, at), a)| Ast::Operator(name, at, vec![a])),
+            just(Token::Lift)
+                .ignore_then(unary)
+                .map(|a| Ast::Lift(Box::new(a))),
+            app,
+        ))
+    })
+    .boxed();
+    let binary = |name: (&'static str, Span), a, b| Ast::Operator(name.0, name.1, vec![a, b]);
+    let mul = unary
+        .clone()
+        .foldl(
+            choice((operator(Token::Star, "mul"), operator(Token::Slash, "div")))
+                .then(unary)
+                .repeated(),
+            move |a, (op, b)| binary(op, a, b),
+        )
+        .boxed();
+    let add = mul
+        .clone()
+        .foldl(
+            choice((operator(Token::Plus, "add"), operator(Token::Minus, "sub")))
+                .then(mul)
+                .repeated(),
+            move |a, (op, b)| binary(op, a, b),
+        )
+        .boxed();
+    arrow.define(
+        add.then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
+            .map_with(|(domain, codomain), e| match codomain {
+                None => domain,
+                Some(codomain) => Ast::Arrow {
+                    parameter: None,
+                    domain: Box::new(domain),
+                    codomain: Box::new(codomain),
+                    span: span(e),
+                },
+            })
+            .boxed(),
+    );
+    let element = name
+        .then_ignore(just(Token::Colon))
+        .then(arrow.clone())
+        .map_with(|(label, content), e| Ast::Field(label, Box::new(content), span(e)))
+        .or(arrow);
+    let tuple = element
+        .separated_by(just(Token::Comma))
+        .at_least(1)
+        .collect::<Vec<_>>()
+        .map(|parts| one_or(parts, Ast::Tuple));
+    sum.define(
+        tuple
+            .separated_by(just(Token::Bar))
+            .at_least(1)
+            .collect::<Vec<_>>()
+            .map(|parts| one_or(parts, Ast::Sum))
+            .boxed(),
+    );
+    let ascribed = sum
+        .clone()
+        .then(just(Token::DoubleColon).ignore_then(sum.clone()).or_not())
+        .map_with(|(t, type_of), e| match type_of {
+            None => t,
+            Some(type_of) => Ast::Ascribe(Box::new(t), Box::new(type_of), span(e)),
+        });
+    term.define(
+        statements
+            .then(ascribed)
+            .map(|(s, b)| definitions(s, b))
+            .boxed(),
+    );
+    (term.boxed(), statement)
+}
+
+fn span<'t, 's: 't, 'b, I>(e: &mut chumsky::input::MapExtra<'t, 'b, I, Extra<'t, 's>>) -> Span
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    e.span().into_range()
+}
+
+fn natural_expected<'t, 's>(span: SimpleSpan) -> Rich<'t, Token<'s>, SimpleSpan> {
+    Rich::custom(span, "natural number expected")
+}
+
+/// The positions a number after a dot stands for: `0` one, `0.1` two.
+fn positions(number: &str) -> Option<Vec<usize>> {
+    number.split('.').map(|i| i.parse().ok()).collect()
+}
+
+/// The one part itself, or several joined by `join`.
+fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: fn(Vec<Ast<'s>>) -> Ast<'s>) -> Ast<'s> {
+    match parts.len() {
+        1 => parts.remove(0),
+        _ => join(parts),
+    }
+}
+
+/// `statements` in front of `body`, the first outermost.
+pub fn definitions<'s>(statements: Vec<Statement<'s>>, body: Ast<'s>) -> Ast<'s> {
+    statements
+        .into_iter()
+        .rev()
+        .fold(body, |body, s| Ast::Define(Box::new(s), Box::new(body)))
+}

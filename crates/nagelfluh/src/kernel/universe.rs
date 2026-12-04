@@ -4,7 +4,10 @@
 //! Unlike other atoms it covers a run of atoms (`covers_run`), not one position. Knows no other
 //! kind of atom: it asks each atom of a run whether it is on the level.
 
-use std::fmt::{self, Formatter};
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Formatter},
+};
 
 use super::term::{Symbol, Term};
 
@@ -43,6 +46,10 @@ impl Symbol for Universe {
 
     fn on_level(&self, _: &(), level: u32) -> bool {
         level == self.holds_level()
+    }
+
+    fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
+        into.insert(self.holds_level());
     }
 }
 

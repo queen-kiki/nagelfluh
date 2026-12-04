@@ -13,8 +13,13 @@ use super::{
     boxed::boxed,
     closure::closure,
     eval::deep,
-    findings::{Looked, active, at_place, report_application, report_lookup},
-    label::get_reported,
+    findings::{
+        FindingKind, Looked, active, at_place, record, report_application, report_ascription,
+        report_lookup,
+    },
+    fitting::part,
+    label::{field, get_reported},
+    level::levels,
     lift::lift,
     program::Program,
     project::project_reported,
@@ -118,10 +123,25 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
             Ok(reported_lookup(looked, false))
         }
         Program::Get(inside, name) => {
-            let looked = get_reported(&one(inside)?, name, active())?;
+            let looked = get_reported(&one(inside)?, name, None, active())?;
             Ok(reported_lookup(looked, true))
         }
+        Program::GetAt(inside, name, level) => {
+            let looked = get_reported(&one(inside)?, name, Some(*level), active())?;
+            Ok(reported_lookup(looked, true))
+        }
+        Program::Field {
+            name,
+            content,
+            unlevelled,
+        } => labelled(name, &one(content)?, *unlevelled),
         Program::Apply(function, argument) => application(&one(function)?, &one(argument)?),
+        Program::Ascribe { term, type_of } => ascription(&one(term)?, &one(type_of)?),
+        Program::Define { value: bound, body } => {
+            let mut inner = environment.to_vec();
+            inner.push(one(bound)?);
+            value(body, &inner)
+        }
         Program::At(place, inside) => at_place(Some(*place), || one(inside)),
         Program::Lambda { domain, body } => {
             Ok(closure(one(domain)?, body.clone(), environment.to_vec()))
@@ -137,6 +157,24 @@ fn application(function: &Term, argument: &Term) -> Result<Term, EvalError> {
         report_application(function, argument, &applied);
     }
     Ok(applied.value)
+}
+
+/// `name: content` on the level `content` is on; content over several levels is a finding and
+/// takes the lowest.
+fn labelled(name: &str, content: &Term, unlevelled: u32) -> Result<Term, EvalError> {
+    let found = levels(content);
+    if found.len() > 1 {
+        record(FindingKind::LabelOverLevels);
+    }
+    let level = found.first().copied().unwrap_or(unlevelled);
+    Ok(field(name, level, content)?)
+}
+
+/// The part of `term` that fits `type_of`, reported when recording.
+fn ascription(term: &Term, type_of: &Term) -> Result<Term, EvalError> {
+    let fitting = part(term, type_of)?;
+    report_ascription(term, &fitting);
+    Ok(fitting.term)
 }
 
 fn reported_lookup(looked: Looked, label: bool) -> Term {

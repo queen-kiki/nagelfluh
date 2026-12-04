@@ -30,7 +30,28 @@ pub enum Program {
     Lift(Arc<Program>),
     Project(Arc<Program>, usize),
     Get(Arc<Program>, Arc<str>),
+    /// `t.l@n`: the label on level n only.
+    GetAt(Arc<Program>, Arc<str>, u32),
+    /// `l: content`, the box `{l@n, content}` with n the level the content's value is on, the
+    /// lowest when it is on several (a finding), `unlevelled` when it has no names.
+    Field {
+        name: Arc<str>,
+        content: Arc<Program>,
+        unlevelled: u32,
+    },
     Apply(Arc<Program>, Arc<Program>),
+    /// `term :: type_of`: the part of `term` that fits `type_of`, the identity on `type_of`
+    /// applied, except that dropping a part is what it is for and reports nothing.
+    Ascribe {
+        term: Arc<Program>,
+        type_of: Arc<Program>,
+    },
+    /// `x = value; body`: `body` with `Variable(0)` bound to the value directly, not a function
+    /// applied, so a value `!` does not make the body `!`.
+    Define {
+        value: Arc<Program>,
+        body: Arc<Program>,
+    },
     /// `(x :: domain) => body`; `domain` is outside the binder, `body` inside.
     Lambda {
         domain: Arc<Program>,
@@ -61,7 +82,8 @@ impl Program {
     }
 
     /// `up program` (SPEC section 13, `Term.up`): every constant lifted, every lambda domain
-    /// lifted by lifting the program that computes it, nothing else changed.
+    /// lifted by lifting the program that computes it, the fixed levels of a label and of a
+    /// lookup by level one up, nothing else changed.
     pub fn up(&self) -> Program {
         let up = |p: &Arc<Program>| Arc::new(p.up());
         match self {
@@ -73,7 +95,27 @@ impl Program {
             Program::Lift(inside) => Program::Lift(up(inside)),
             Program::Project(inside, position) => Program::Project(up(inside), *position),
             Program::Get(inside, name) => Program::Get(up(inside), name.clone()),
+            Program::GetAt(inside, name, level) => {
+                Program::GetAt(up(inside), name.clone(), level + 1)
+            }
+            Program::Field {
+                name,
+                content,
+                unlevelled,
+            } => Program::Field {
+                name: name.clone(),
+                content: up(content),
+                unlevelled: unlevelled + 1,
+            },
             Program::Apply(function, argument) => Program::Apply(up(function), up(argument)),
+            Program::Ascribe { term, type_of } => Program::Ascribe {
+                term: up(term),
+                type_of: up(type_of),
+            },
+            Program::Define { value, body } => Program::Define {
+                value: up(value),
+                body: up(body),
+            },
             Program::Lambda { domain, body } => Program::Lambda {
                 domain: up(domain),
                 body: up(body),
@@ -92,10 +134,17 @@ impl Program {
             | Program::Lift(inside)
             | Program::Project(inside, _)
             | Program::Get(inside, _)
-            | Program::At(_, inside) => inside.mentions(index),
-            Program::Apply(function, argument) => {
-                function.mentions(index) || argument.mentions(index)
+            | Program::GetAt(inside, _, _)
+            | Program::Field {
+                content: inside, ..
             }
+            | Program::At(_, inside) => inside.mentions(index),
+            Program::Apply(function, argument)
+            | Program::Ascribe {
+                term: function,
+                type_of: argument,
+            } => function.mentions(index) || argument.mentions(index),
+            Program::Define { value, body } => value.mentions(index) || body.mentions(index + 1),
             Program::Lambda { domain, body } => domain.mentions(index) || body.mentions(index + 1),
         }
     }
@@ -124,7 +173,11 @@ impl Display for Program {
             Program::Lift(inside) => write!(f, "lift ({inside})"),
             Program::Project(inside, position) => write!(f, "({inside}).{position}"),
             Program::Get(inside, name) => write!(f, "({inside}).{name}"),
+            Program::GetAt(inside, name, level) => write!(f, "({inside}).{name}@{level}"),
+            Program::Field { name, content, .. } => write!(f, "{name}: ({content})"),
             Program::Apply(function, argument) => write!(f, "({function}) ({argument})"),
+            Program::Ascribe { term, type_of } => write!(f, "({term}) :: ({type_of})"),
+            Program::Define { value, body } => write!(f, "_ = {value}; {body}"),
             Program::Lambda { domain, body } => write!(f, "(:: {domain}) => {body}"),
             Program::At(place, inside) => write!(f, "@{}({inside})", place.0),
         }

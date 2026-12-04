@@ -1,14 +1,13 @@
 //! Projection `t.i` (SPEC section 8): from each alternative its atom at position `i`, counted
-//! from 0, as a one-atom alternative; summed. An alternative too short gives nothing. Knows one
-//! kind of atom, the universe: a universe at or before the position makes the position unknown,
-//! which is an error, or under checking a larger value.
+//! from 0, as a one-atom alternative; summed. An alternative too short gives nothing. Knows no
+//! kind of atom: one covering runs (a universe) at or before the position makes the position
+//! unknown, which is an error, or under checking a larger value.
 
 use super::{
     alternatives::{AlgebraError, Former, alternatives, from_alternatives, push_new},
     findings::Looked,
     sum::nothing,
     term::Term,
-    universe::Universe,
 };
 
 /// `term.position`.
@@ -38,7 +37,7 @@ pub(super) fn project_reported(
         let first_universe = word
             .iter()
             .take(position + 1)
-            .position(|atom| atom.get::<Universe>().is_some());
+            .position(|atom| atom.covers_run(&[]));
         match (first_universe, word.get(position)) {
             (Some(_), _) if !at_least => return Err(AlgebraError::MeetsUniverse { at: at() }),
             (Some(start), _) => {

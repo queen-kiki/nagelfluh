@@ -5,6 +5,7 @@
 //! environments (`eval.rs`). Knows no parser, no module and no program built on it.
 
 mod alternatives;
+mod anything;
 mod apply;
 mod boxed;
 mod check;
@@ -17,6 +18,7 @@ mod fitting;
 mod function_type;
 mod hint;
 mod label;
+mod level;
 mod lift;
 mod literal;
 mod named;
@@ -37,6 +39,7 @@ mod unknown;
 pub use alternatives::{
     AlgebraError, Alternative, Former, MAX_ALTERNATIVES, alternatives, covers, same, within,
 };
+pub use anything::{Anything, anything};
 pub use apply::{Fit, apply, fits};
 pub use boxed::{Boxed, boxed};
 pub use check::{Checked, Ran, check, run};
@@ -48,7 +51,8 @@ pub use findings::{Finding, FindingKind, Severity};
 pub use fitting::{AtomPart, Part, part};
 pub use function_type::{arrow, cod, dom};
 pub use hint::Hint;
-pub use label::{field, get};
+pub use label::{field, get, get_at};
+pub use level::levels;
 pub use lift::lift;
 pub use literal::{BaseType, Literal, LiteralKind, base_type, literal};
 pub use named::{Named, named};

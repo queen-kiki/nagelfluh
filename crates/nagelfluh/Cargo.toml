@@ -41,6 +41,14 @@ path = "tests/check.rs"
 name = "unknowns"
 path = "tests/unknowns.rs"
 
+[[test]]
+name = "surface"
+path = "tests/surface.rs"
+
+[[example]]
+name = "repl"
+path = "examples/repl.rs"
+
 [dependencies]
 ariadne = "0.6.0"
 chumsky = "0.14.2"

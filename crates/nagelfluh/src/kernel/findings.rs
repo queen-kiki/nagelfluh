@@ -11,6 +11,7 @@ use super::{
     alternatives::{AlgebraError, within},
     apply::Fit,
     evaluation::EvalError,
+    fitting::Part,
     program::Place,
     sum::{nothing, sum},
     term::Term,
@@ -43,6 +44,8 @@ pub enum FindingKind {
     PastTheEnd,
     /// The projection is past the end of some alternatives.
     PastTheEndOfSome,
+    /// A label over content on more than one level; it takes the lowest.
+    LabelOverLevels,
     /// A limit of the kernel, not a fault of the program; evaluation went on with a larger
     /// result.
     CannotCheck,
@@ -58,6 +61,7 @@ impl FindingKind {
             | FindingKind::NoCut
             | FindingKind::LabelMissing
             | FindingKind::PastTheEnd
+            | FindingKind::LabelOverLevels
             | FindingKind::Stopped(_) => Severity::Error,
             FindingKind::PartDropped
             | FindingKind::LabelMissingInSome
@@ -281,6 +285,19 @@ pub(super) fn report_application(function: &Term, argument: &Term, applied: &App
         Fit::Nothing => record(FindingKind::NothingFits),
         Fit::Part => record(FindingKind::PartDropped),
         Fit::Unknown => record(FindingKind::CannotTell),
+    }
+}
+
+/// Reports an ascription of `term` whose fitting part is `fitting` at the current place: nothing
+/// fitting is an error, a part dropped is what an ascription is for; nothing when `term` is `!`.
+pub(super) fn report_ascription(term: &Term, fitting: &Part) {
+    if *term == nothing() {
+        return;
+    }
+    if !fitting.exact {
+        record(FindingKind::CannotTell);
+    } else if fitting.term == nothing() {
+        record(FindingKind::NothingFits);
     }
 }
 

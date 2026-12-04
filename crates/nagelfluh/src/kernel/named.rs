@@ -2,6 +2,7 @@
 //! one letter of a tuple. Knows nothing of tuples or sums.
 
 use std::{
+    collections::BTreeSet,
     fmt::{self, Formatter},
     sync::Arc,
 };
@@ -36,6 +37,10 @@ impl Symbol for Named {
 
     fn on_level(&self, _: &(), level: u32) -> bool {
         self.level == level
+    }
+
+    fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
+        into.insert(self.level);
     }
 
     /// A name one level up has one value, the name below it.

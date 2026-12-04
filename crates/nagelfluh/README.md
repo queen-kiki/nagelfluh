@@ -21,6 +21,11 @@ term is a sum of alternatives, each a flat tuple of atoms.
 | `l: e`, `t.l` | `label.rs` | `field(name, level, e)` is `{name@level, e}`; `get(term, name)`: the rest of every box starting with `name` on any level, summed |
 | `Univ n` | `universe.rs` | `univ(n)`: every tuple whose atoms are all on level n + 1; itself on level n + 1, so `e :: Univ n` when every atom of `e` is on level n |
 | `t.i` | `project.rs` | `project(term, i)`: the atom at position `i` of each alternative, summed |
+| `t.l@n` | `label.rs` | `get_at(term, name, n)`: as `get`, for labels on level n only |
+| anything | `anything.rs` | `anything()`: covers every run of atoms on any level; lifts to itself, on no level; the domain of `x => e` |
+
+`levels(term)` (`level.rs`) gives the levels of the names in a term at any depth, each atom
+stating its own through the hook `Symbol::levels`; a label `l: e` takes its level from it.
 
 A literal is an atom with a value and a level; the base type of its kind holds every literal of
 that kind on the base type's own level, so a literal on level n has the base type on level n+1.
@@ -61,9 +66,15 @@ hits a limit (a universe to cut or to project through) the run records `CannotCh
 with a larger value; an error that stops it is `Stopped`. `check(program, types)` is `run` of
 `up program` on the types of the givens [13.8].
 
+Beyond the formers of SPEC section 13 a program has `Field` (`l: e` on the level its content is
+on, the lowest and `LabelOverLevels` when several), `GetAt` (`t.l@n`), `Ascribe` (`e :: T`, the
+part of `e` that fits `T`; nothing fitting is `NothingFits`, a part dropped is not reported) and
+`Define` (`x = v; e`, the value bound directly, so `!` does not make the body `!`). `up` raises
+the fixed levels of `Field` and `GetAt` by one.
+
 | finding | severity |
 |---|---|
-| `NothingFits`, `NotAFunction`, `NoCut`, `LabelMissing`, `PastTheEnd`, `Stopped` | error |
+| `NothingFits`, `NotAFunction`, `NoCut`, `LabelMissing`, `PastTheEnd`, `LabelOverLevels`, `Stopped` | error |
 | `PartDropped`, `LabelMissingInSome`, `PastTheEndOfSome` | warning |
 | `CannotTell`, `CannotCheck` | note |
 
@@ -115,28 +126,45 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-The files of the parser, the scene compiler, the residual program, WGSL emission, the editor and the
-modules are kept in `src/` but are not compiled.
+The files of the scene compiler, the residual program, WGSL emission, the editor and the modules
+are kept in `src/` but are not compiled.
+
+## Surface syntax
+
+`parse.rs` and `parse/`: `parse_term`, `parse_file` (`name = term;` lines, each name once, then
+`provide term`) and `parse_line` (a definition or a term) give a `Parsed`: the program, its
+givens (`given T`, each a free variable, the first written outermost, with the closed program of
+its type) and the span of every place. The grammar is in `parse/grammar.rs`. Names resolve to
+lambda parameters and definitions, else to the `Environment`, a table of names to normal forms;
+`core_environment()` holds `Num` and `Text`. `a + b` is `add (a, b)`, `-a` is `neg a`, with those
+names looked up in the environment. `#name` is the named atom on level 0. `evaluate_parsed` runs a
+parsed program with its givens supplied as values, types (a check) or unknowns. `print` writes a
+value so it parses back where it can; `render_errors` and `render_findings` render with ariadne.
+
 
 ## Architecture
 
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
           the alternatives view and within; programs, closures, application, arrows; unknowns
+parse/    surface syntax to programs, values to text, errors and findings rendered
 ```
 
-The kernel depends on nothing else in the workspace. Extension point: a new `Symbol`.
+`parse` depends on the kernel; the kernel depends on nothing else in the workspace. Extension
+point: a new `Symbol`.
 
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
 for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels
 and projection ([4.6], [6.1] to [6.5], [8.1] to [8.13]), `tests/universes.rs` for universes
 ([7.1] to [7.9], and section 3 with universes in the terms), `tests/fitting.rs` for the fitting part, `tests/functions.rs` for
 programs and functions (sections 9 to 13) against the reference interpreter
-`tests/support/program.rs`. The model is `tests/support/`.
+`tests/support/program.rs`. The model is `tests/support/`. `tests/surface.rs` checks the surface
+syntax: values and findings of source texts, printing and parsing back.
 
 ## Commands
 
 ```sh
 cargo test -p nagelfluh
+cargo run -p nagelfluh --example repl
 ./check
 ```
