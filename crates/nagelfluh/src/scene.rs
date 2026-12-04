@@ -17,8 +17,8 @@ use crate::{
         num_type,
     },
     parse::{
-        Given, Parsed, Span, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed,
-        parse_file, render_errors, render_findings, unknowns_of_givens,
+        Environment, Given, Parsed, Span, Supply, SupplyError, SyntaxError, core_environment,
+        evaluate_parsed, parse_file, render_errors, render_findings, unknowns_of_givens,
     },
     residual::{Bound, Input, LowerError, Parameter, Residual, Stage, lower},
     value::{Value, View},
@@ -138,7 +138,17 @@ pub struct Compiled {
 /// `CompileError::Open`), runs it on unknowns of its givens bound to `sources` by label, and
 /// lowers its value, which must be one number.
 pub fn compile(source: &str, sources: &[Source], host: &Host) -> Result<Compiled, CompileError> {
-    let parsed = parse_file(source, &core_environment(), host).map_err(CompileError::Syntax)?;
+    compile_in(source, &core_environment(), sources, host)
+}
+
+/// `compile` with `environment` in place of the core's.
+pub fn compile_in(
+    source: &str,
+    environment: &Environment,
+    sources: &[Source],
+    host: &Host,
+) -> Result<Compiled, CompileError> {
+    let parsed = parse_file(source, environment, host).map_err(CompileError::Syntax)?;
     let checked = evaluate_parsed(&parsed, Supply::Types)?;
     if !parsed.holes.is_empty() {
         return Err(open(parsed, checked.findings));

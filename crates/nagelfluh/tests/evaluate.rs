@@ -3,22 +3,21 @@
 //! CPU gives what the scene gives when run on the inputs' values directly, also through a loop
 //! whose count is known only per frame.
 
+use std::sync::{Arc, LazyLock};
+
 use nagelfluh::{
     eval::Inputs,
     host::Host,
-    kernel::{Literal, Number, number, tuple},
+    kernel::{Builtin, Literal, Number, Primitive, PrimitiveError, Term, builtin, number, tuple},
     modules::{scene, track},
-    parse::{Supply, core_environment, evaluate_parsed, parse_file},
+    parse::{Environment, Supply, core_environment, evaluate_parsed, parse_file},
     residual::{LowerError, Node, Op, Residual, Stage},
-    scene::{CompileError, compile, sources_of},
+    scene::{CompileError, compile, compile_in, sources_of},
 };
 use proptest::prelude::*;
 
 /// Distances computed in f32 agree with the formula to this much.
 const TOLERANCE: f32 = 1e-5;
-/// The scene run in f64 against the residual program in f32, through generated arithmetic whose
-/// intermediate values reach a few thousand.
-const PRECISION_TOLERANCE: f32 = 1e-3;
 /// Generated scenes per property.
 const CASES: u32 = 256;
 
@@ -202,9 +201,68 @@ fn describe(node: &Node) -> String {
     }
 }
 
-/// The scene run directly on values of its inputs, not lowered.
+/// A primitive of the core whose results are rounded to f32: the residual program's semantics,
+/// which computes each primitive in f64 on its f32 arguments and keeps the result in f32.
+#[derive(Debug)]
+struct InF32(Arc<dyn Primitive>);
+
+impl Primitive for InF32 {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn arity(&self) -> usize {
+        self.0.arity()
+    }
+    fn componentwise(&self) -> bool {
+        self.0.componentwise()
+    }
+    fn result_width(&self, widths: &[usize]) -> Option<usize> {
+        self.0.result_width(widths)
+    }
+    fn compute(&self, arguments: &[Vec<f64>]) -> Result<Vec<f64>, PrimitiveError> {
+        let exact = self.0.compute(arguments)?;
+        Ok(exact.into_iter().map(|x| f64::from(x as f32)).collect())
+    }
+}
+
+/// The core with each builtin computing in f32 (`InF32`), built once so its primitives are one
+/// instance each.
+static CORE_IN_F32: LazyLock<Environment> = LazyLock::new(|| {
+    let in_f32 = |term: Term| match term.get::<Builtin>() {
+        Some((b, held)) if held.is_empty() => builtin(Arc::new(InF32(b.primitive.clone()))),
+        _ => term,
+    };
+    core_environment()
+        .into_iter()
+        .map(|(name, term)| (name, in_f32(term)))
+        .collect()
+});
+
+/// A scene compiled with the core in f32. The kernel folds literals with those primitives, so
+/// every constant of the residual program is already an f32.
+fn in_f32(body: &str) -> Residual {
+    let source = format!("{INPUTS}{body}");
+    let compiled = compile_in(
+        &source,
+        &CORE_IN_F32,
+        &sources_of(&scene::module()),
+        &host(),
+    );
+    compiled
+        .unwrap_or_else(|e| panic!("{}", e.render(&source)))
+        .residual
+}
+
+/// Equal, or both NaN. The residual program and the direct run in f32 compute the same
+/// primitives on the same f32 numbers in the same order, so they agree exactly: no tolerance.
+/// This needs every literal to be an f32 number, as the generated ones (quarters) are.
+fn same_number(a: f32, b: f32) -> bool {
+    a == b || (a.is_nan() && b.is_nan())
+}
+
+/// The scene run directly on values of its inputs, not lowered, with the core in f32.
 fn direct(body: &str, position: [f32; 3], time: f32) -> f32 {
-    let parsed = parse_file(&format!("{INPUTS}{body}"), &core_environment(), &host()).unwrap();
+    let parsed = parse_file(&format!("{INPUTS}{body}"), &CORE_IN_F32, &host()).unwrap();
     let numbers: Vec<_> = position.iter().map(|&x| number(f64::from(x), 0)).collect();
     let p = tuple(&numbers).unwrap();
     let t = number(f64::from(time), 0);
@@ -257,10 +315,9 @@ proptest! {
         time in 0.0f32..10.0,
     ) {
         let body = format!("provide {body}");
-        let lowered = distance(&scene(&body), position, time);
+        let lowered = distance(&in_f32(&body), position, time);
         let want = direct(&body, position, time);
-        let scale = want.abs().max(1.0);
-        prop_assert!((lowered - want).abs() <= PRECISION_TOLERANCE * scale, "{body}: {lowered} want {want}");
+        prop_assert!(same_number(lowered, want), "{body}: {lowered} want {want}");
     }
 }
 
@@ -268,8 +325,9 @@ proptest! {
 const MOST_STEPS: u32 = 12;
 
 /// A loop over a record state whose count is the time, and a loop nested in its body.
+/// Their literals are f32 numbers: the residual program keeps a literal in f32, the kernel in f64.
 const LOOPS: [&str; 2] = [
-    "f = (s :: (z: (Num, Num), d: Num)) => (z: abs s.z * 0.9 - (in.p.0, 0.25), d: s.d * 0.5 + 1.0);
+    "f = (s :: (z: (Num, Num), d: Num)) => (z: abs s.z * 0.875 - (in.p.0, 0.25), d: s.d * 0.5 + 1.0);
      r = iterate (floor in.t) f (z: (in.p.1, in.p.2), d: 1.0);
      provide r.z.0 + r.z.1 * r.d",
     "g = (y :: Num) => iterate (floor (in.t * 0.5)) ((x :: Num) => sin x + y) y;
@@ -286,14 +344,13 @@ proptest! {
         position in prop::array::uniform3(-3.0f32..3.0),
     ) {
         let body = LOOPS[which];
-        let residual = scene(body);
+        let residual = in_f32(body);
         let looped = residual.program.nodes.iter().any(|n| matches!(n.op, Op::Iterate(_)));
         prop_assert!(looped);
         let time = steps as f32;
         let lowered = distance(&residual, position, time);
         let want = direct(body, position, time);
-        let scale = want.abs().max(1.0);
-        prop_assert!((lowered - want).abs() <= PRECISION_TOLERANCE * scale, "{body}: {lowered} want {want}");
+        prop_assert!(same_number(lowered, want), "{body}: {lowered} want {want}");
     }
 }
 

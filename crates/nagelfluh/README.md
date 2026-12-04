@@ -252,7 +252,8 @@ provide length in.p - (0.5 + 0.1 * sin in.t)
 notes come back in `Compiled::findings`), runs the program on unknowns, and lowers the value. Each
 input is a label over numbers; the caller's `Source` per label says the name its numbers
 are read by, their count and their `Stage`. `sources_of(module)` reads them from a module's
-givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t` per frame.
+givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t` per frame. `compile_in`
+takes an environment in place of the core's.
 
 - `value.rs`, the seam: what lowering sees of a value (a number, a tuple, an input, a computed
   node, a number of a loop; a function, a sum or anything else is an error that says what it is).
