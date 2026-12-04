@@ -75,6 +75,10 @@ pub struct EditorNode {
     /// The name or member the value applies, as written, if it is one application.
     pub callee: Option<String>,
     pub inputs: Vec<InputRow>,
+    /// The nodes and inputs its value reads anywhere inside, by key, in order, once each.
+    pub reads: Vec<String>,
+    /// The parameters of the enclosing function its value reads, outermost 0, once each.
+    pub reads_parameters: Vec<usize>,
     /// The checked type, in surface syntax, each literal shown as its base type (`shown`).
     pub ty: String,
     pub kind: NodeKind,
@@ -549,6 +553,8 @@ impl Builder<'_> {
                     title: label.clone(),
                     callee: None,
                     inputs: Vec::new(),
+                    reads: Vec::new(),
+                    reads_parameters: Vec::new(),
                     ty: self.shown(&type_of),
                     kind,
                     role,
@@ -700,6 +706,12 @@ impl Builder<'_> {
             (Some(call), Some(index)) => self.alternatives(call, scope, index),
             _ => Vec::new(),
         };
+        let mut reads = read_keys(&value.reads, scope);
+        let givens = self.parsed.givens.iter().enumerate();
+        for (position, given) in givens.filter(|(_, g)| value.span.contains(&g.span.start)) {
+            let label = given.label.clone().unwrap_or_else(|| position.to_string());
+            reads.push(format!("{GIVEN}{label}"));
+        }
         let labels = record_labels(&written.type_of, &self.type_names);
         let outlets = match (labels.is_empty(), written.index) {
             (false, Some(_)) => self.outlets(&written.key, &labels),
@@ -710,6 +722,8 @@ impl Builder<'_> {
             title,
             callee,
             inputs,
+            reads,
+            reads_parameters: read_parameters(&value.reads, scope),
             ty: self.shown(&written.type_of),
             kind,
             role,
@@ -748,10 +762,13 @@ impl Builder<'_> {
             .map(|(i, p)| self.staged(*i, p.clone()))
             .unwrap_or_default();
         let (kind, role, live) = self.classify(&type_of);
+        let inputs = self.call_rows(call, scope, &key, index);
         EditorNode {
-            title: call.head.clone(),
+            title: call.symbol.clone().unwrap_or_else(|| call.head.clone()),
             callee: Some(call.head.clone()),
-            inputs: self.call_rows(call, scope, &key, index),
+            reads: reads_of_rows(&inputs),
+            reads_parameters: parameters_of_rows(&inputs),
+            inputs,
             ty: self.shown(&type_of),
             kind,
             role,
@@ -1199,8 +1216,7 @@ impl Builder<'_> {
 fn inner_depends(inside: &mut EditorGraph, outer: &[EditorNode]) {
     for at in 0..inside.nodes.len() {
         let mut depends: Vec<String> = Vec::new();
-        for row in &inside.nodes[at].inputs {
-            let Feed::Node(key) = &row.feed else { continue };
+        for key in &inside.nodes[at].reads {
             let read = inside.nodes[..at]
                 .iter()
                 .chain(outer)
@@ -1447,6 +1463,41 @@ fn read_keys(names: &[String], scope: &[Bound]) -> Vec<String> {
     keys
 }
 
+/// The parameters among `names` as `scope` binds them, in order, once each.
+fn read_parameters(names: &[String], scope: &[Bound]) -> Vec<usize> {
+    let mut parameters: Vec<usize> = Vec::new();
+    for name in names {
+        let bound = scope.iter().rev().find(|b| b.name() == name);
+        if let Some(Feed::Parameter(position)) = bound.map(Bound::feed)
+            && !parameters.contains(&position)
+        {
+            parameters.push(position);
+        }
+    }
+    parameters
+}
+
+/// The parameters `rows` read, through the applications nested in them, once each.
+fn parameters_of_rows(rows: &[InputRow]) -> Vec<usize> {
+    let mut parameters: Vec<usize> = Vec::new();
+    for row in rows {
+        let fed = match &row.feed {
+            Feed::Parameter(position) => Some(*position),
+            _ => None,
+        };
+        let nested = row
+            .nested
+            .iter()
+            .flat_map(|node| node.reads_parameters.clone());
+        for position in fed.into_iter().chain(nested) {
+            if !parameters.contains(&position) {
+                parameters.push(position);
+            }
+        }
+    }
+    parameters
+}
+
 /// The labels of a record type with their shown types, those of its first alternative.
 fn record_labels(type_of: &Term, names: &TypeNames) -> Vec<(String, String)> {
     crate::host::labels(type_of)
@@ -1487,13 +1538,9 @@ fn found_at<'p>(program: &'p Program, span: &Span, parsed: &Parsed) -> Option<&'
     }
 }
 
-/// Where a call is written, from its head to its last argument.
+/// Where the program places a call.
 fn call_span(call: &Call) -> Span {
-    let end = call
-        .arguments
-        .last()
-        .map_or(call.head_span.end, |a| a.span.end);
-    call.head_span.start..end
+    call.span.clone()
 }
 
 /// The first argument of an application `f a b`, `a`.
@@ -1528,16 +1575,48 @@ fn wire_up(graph: &mut EditorGraph) {
     let mut wires = Vec::new();
     for node in &graph.nodes {
         for (input, row) in node.inputs.iter().enumerate() {
-            if let Feed::Node(from) = &row.feed {
-                wires.push(EditorWire {
+            let fed = match &row.feed {
+                Feed::Node(from) => Some(from),
+                _ => None,
+            };
+            for from in fed.into_iter().chain(&row.reads) {
+                let wire = EditorWire {
                     from: from.clone(),
                     to: node.key.clone(),
                     input,
-                });
+                };
+                if !wires.contains(&wire) {
+                    wires.push(wire);
+                }
             }
         }
     }
     graph.wires = wires;
+}
+
+/// The keys `rows` read, through the applications nested in them, in order, once each.
+fn reads_of_rows(rows: &[InputRow]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for row in rows {
+        let fed = match &row.feed {
+            Feed::Node(key) => Some(key.clone()),
+            _ => None,
+        };
+        let nested = row
+            .nested
+            .iter()
+            .flat_map(|node| node.reads.iter().cloned());
+        for key in fed
+            .into_iter()
+            .chain(row.reads.iter().cloned())
+            .chain(nested)
+        {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
 }
 
 /// The type of a function as an arrow from its inside: `(Num, Num) -> Num -> Num`, when every

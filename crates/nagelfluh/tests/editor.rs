@@ -80,12 +80,16 @@ fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
         (level.kind, level.live),
         (NodeKind::Numbers { width: 1 }, Live::Frame)
     );
-    // Plain arithmetic is one node showing its text, with a row per definition it reads.
+    // Arithmetic is an operation like any other: `0.3 + 0.5 * level` applies `+`, its second
+    // operand the application of `*`; the node reads `level` through it.
     let size = node(&graph, "size");
-    assert!(size.callee.is_none());
-    assert_eq!(size.text.as_deref(), Some("0.3 + 0.5 * level"));
-    assert_eq!(size.inputs.len(), 1);
-    assert_eq!(size.inputs[0].feed, Feed::Node("level".into()));
+    assert_eq!(size.callee.as_deref(), Some("add"));
+    assert_eq!(size.inputs.len(), 2);
+    assert_eq!(size.inputs[0].feed, Feed::Literal("0.3".into()));
+    let product = size.inputs[1].nested.as_ref().unwrap();
+    assert_eq!(product.title, "*");
+    assert_eq!(product.inputs[1].feed, Feed::Node("level".into()));
+    assert_eq!(size.reads, ["level"]);
     assert!(
         graph
             .wires
@@ -113,13 +117,8 @@ fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
     );
     let inside = &inner.nodes[0];
     assert_eq!(inside.ty, "Num, Num, Num");
-    assert!(inside.inputs.iter().any(|r| r.feed == Feed::Parameter(0)));
-    assert!(
-        inside
-            .inputs
-            .iter()
-            .any(|r| r.feed == Feed::Node("size".into()))
-    );
+    assert_eq!(inside.reads_parameters, [0]);
+    assert!(inside.reads.contains(&"size".to_owned()));
     assert_eq!(graph.outputs, [RESULT]);
 }
 
@@ -494,12 +493,7 @@ fn the_inputs_are_the_boundary_and_a_label_read_is_no_node() {
     assert_eq!(graph.outputs, [RESULT]);
     assert!(graph.nodes.iter().all(|n| n.key != "p" && n.key != "t"));
     let box_node = node(&graph, "box");
-    assert!(
-        box_node
-            .inputs
-            .iter()
-            .any(|r| r.feed == Feed::Node("given p".into()))
-    );
+    assert!(box_node.reads.contains(&"given p".to_owned()));
 }
 
 #[test]

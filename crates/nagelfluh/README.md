@@ -262,6 +262,11 @@ smooth minimum. `modules/math.nf` names the types `Vec2`, `Vec3` and `Vec4` and 
 used modules provide under labels, at any depth; the editor's graph shows a checked type that is
 exactly one of them by that label alone. `tests/modules.rs` checks all of this.
 
+The outline (`parse/outline.rs`) reads an operator as a call of the environment's name on its
+operands (`Call::symbol` is the operator as written), so the editor's graph has a node for every
+application down to the last operator; a node says what it reads anywhere inside (`reads`,
+`reads_parameters`). Tuples written out and projections are not calls.
+
 ## Scenes
 
 A scene is a file whose value, run on unknowns of its givens, is one number, a distance, or

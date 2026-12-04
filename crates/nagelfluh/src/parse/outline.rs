@@ -70,9 +70,15 @@ pub struct OutlineValue {
 /// A name, or a module's member `m.f`, applied to arguments written one after another.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
-    /// As written: `clamp`, `sdf.box`.
+    /// The name of what is applied: as written (`clamp`, `sdf.box`), or the environment's name
+    /// of an operator (`add` for `+`).
     pub head: String,
     pub head_span: Span,
+    /// An operator as written (`+`); none for a name applied.
+    pub symbol: Option<String>,
+    /// Where the program places the application: from the head to the last argument, or the
+    /// operator alone.
+    pub span: Span,
     pub arguments: Vec<Argument>,
 }
 
@@ -178,7 +184,7 @@ impl Writer<'_> {
         let mut reads = Vec::new();
         free_names(ast, &mut Vec::new(), &mut reads);
         OutlineValue {
-            call: self.call(ast),
+            call: self.call(ast, &span),
             function: self.function(ast, &span),
             reads,
             knobs,
@@ -186,9 +192,13 @@ impl Writer<'_> {
         }
     }
 
-    /// The call `ast` is: a name or `m.f` applied to arguments one after another. An argument's
-    /// span runs from the end of what is before it to the end of its application, trimmed.
-    fn call(&self, ast: &Ast) -> Option<Call> {
+    /// The call `ast`, written at `span`, is: a name or `m.f` applied to arguments one after
+    /// another, or an operator on its operands. An argument's span runs from the end of what is
+    /// before it to the end of its application, trimmed.
+    fn call(&self, ast: &Ast, span: &Span) -> Option<Call> {
+        if let Ast::Operator(name, at, operands) = ast {
+            return self.operation(name, at, operands, span);
+        }
         let mut applications = Vec::new();
         let mut head = ast;
         while let Ast::Apply(function, argument, span) = head {
@@ -210,11 +220,65 @@ impl Writer<'_> {
             before = end;
             arguments.push(self.argument(argument, span));
         }
+        let end = arguments.last().map_or(head_span.end, |a| a.span.end);
         Some(Call {
             head: self.source[head_span.clone()].to_owned(),
+            span: head_span.start..end,
             head_span,
+            symbol: None,
             arguments,
         })
+    }
+
+    /// The call an operator `name`, written at `at` inside `span`, is: its operands are what is
+    /// written before and after it, or after it alone, inside the brackets around all of it.
+    fn operation(&self, name: &str, at: &Span, operands: &[Ast], span: &Span) -> Option<Call> {
+        let inside = self.unbracketed(span.clone());
+        let spans = match operands.len() {
+            1 => vec![self.trimmed(at.end..inside.end)],
+            2 => vec![
+                self.trimmed(inside.start..at.start),
+                self.trimmed(at.end..inside.end),
+            ],
+            _ => return None,
+        };
+        let arguments = operands.iter().zip(spans);
+        Some(Call {
+            head: name.to_owned(),
+            head_span: at.clone(),
+            symbol: Some(self.source[at.clone()].to_owned()),
+            span: at.clone(),
+            arguments: arguments
+                .map(|(operand, span)| self.argument(operand, span))
+                .collect(),
+        })
+    }
+
+    /// `span` without the brackets that enclose all of it, however many.
+    fn unbracketed(&self, span: Span) -> Span {
+        let mut span = self.trimmed(span);
+        while self.source[span.clone()].starts_with('(') && self.closes_at_end(&span) {
+            span = self.trimmed(span.start + 1..span.end - 1);
+        }
+        span
+    }
+
+    /// Whether the bracket opening `span` closes at its last character.
+    fn closes_at_end(&self, span: &Span) -> bool {
+        let mut depth = 0usize;
+        for (token, at) in self.tokens(span) {
+            match token {
+                Token::Open => depth += 1,
+                Token::Close => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return at.end == span.end;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The function `ast` is: its lambdas' parameters, then the definitions of the innermost
@@ -302,7 +366,7 @@ impl Writer<'_> {
         free_names(ast, &mut Vec::new(), &mut reads);
         Argument {
             form: argument_form(ast),
-            call: self.call(ast).map(Box::new),
+            call: self.call(ast, &span).map(Box::new),
             fields: self.fields(ast),
             reads,
             span,
