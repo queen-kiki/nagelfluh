@@ -30,17 +30,17 @@ pub static TABLE: &[Entry] = &[
     },
     Entry {
         name: "min",
-        kind: Kind::Map2(f64::min),
+        kind: Kind::Map2(f32::min),
         wgsl: "min({0}, {1})",
     },
     Entry {
         name: "max",
-        kind: Kind::Map2(f64::max),
+        kind: Kind::Map2(f32::max),
         wgsl: "max({0}, {1})",
     },
     Entry {
         name: "abs",
-        kind: Kind::Map1(f64::abs),
+        kind: Kind::Map1(f32::abs),
         wgsl: "abs({0})",
     },
     Entry {
@@ -50,63 +50,63 @@ pub static TABLE: &[Entry] = &[
     },
     Entry {
         name: "sin",
-        kind: Kind::Map1(f64::sin),
+        kind: Kind::Map1(f32::sin),
         wgsl: "sin({0})",
     },
     Entry {
         name: "cos",
-        kind: Kind::Map1(f64::cos),
+        kind: Kind::Map1(f32::cos),
         wgsl: "cos({0})",
     },
     Entry {
         name: "tan",
-        kind: Kind::Map1(f64::tan),
+        kind: Kind::Map1(f32::tan),
         wgsl: "tan({0})",
     },
     Entry {
         name: "asin",
-        kind: Kind::Map1(f64::asin),
+        kind: Kind::Map1(f32::asin),
         wgsl: "asin({0})",
     },
     Entry {
         name: "acos",
-        kind: Kind::Map1(f64::acos),
+        kind: Kind::Map1(f32::acos),
         wgsl: "acos({0})",
     },
     Entry {
         name: "atan",
-        kind: Kind::Map1(f64::atan),
+        kind: Kind::Map1(f32::atan),
         wgsl: "atan({0})",
     },
     // `atan2 y x`, as in WGSL.
     Entry {
         name: "atan2",
-        kind: Kind::Map2(f64::atan2),
+        kind: Kind::Map2(f32::atan2),
         wgsl: "atan2({0}, {1})",
     },
     Entry {
         name: "sqrt",
-        kind: Kind::Map1(f64::sqrt),
+        kind: Kind::Map1(f32::sqrt),
         wgsl: "sqrt({0})",
     },
     Entry {
         name: "pow",
-        kind: Kind::Map2(f64::powf),
+        kind: Kind::Map2(f32::powf),
         wgsl: "pow({0}, {1})",
     },
     Entry {
         name: "exp",
-        kind: Kind::Map1(f64::exp),
+        kind: Kind::Map1(f32::exp),
         wgsl: "exp({0})",
     },
     Entry {
         name: "log",
-        kind: Kind::Map1(f64::ln),
+        kind: Kind::Map1(f32::ln),
         wgsl: "log({0})",
     },
     Entry {
         name: "floor",
-        kind: Kind::Map1(f64::floor),
+        kind: Kind::Map1(f32::floor),
         wgsl: "floor({0})",
     },
     Entry {
@@ -165,20 +165,20 @@ pub static TABLE: &[Entry] = &[
     },
 ];
 
-fn sign(a: f64) -> f64 {
+fn sign(a: f32) -> f32 {
     if a == 0.0 { 0.0 } else { a.signum() }
 }
 
-fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let s = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     s * s * (3.0 - 2.0 * s)
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
+fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn normalize(v: &[f64]) -> Vec<f64> {
+fn normalize(v: &[f32]) -> Vec<f32> {
     let length = dot(v, v).sqrt();
     v.iter().map(|x| x / length).collect()
 }

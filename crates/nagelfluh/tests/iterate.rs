@@ -46,9 +46,9 @@ fn as_number(printed: &str) -> f64 {
         .unwrap_or_else(|_| panic!("{printed} is not a number"))
 }
 
-/// `x * a + b`, as the builtins compute it.
+/// `x * a + b`, as the builtins compute it: in f32.
 fn affine(x: f64, a: f64, b: f64) -> f64 {
-    x * a + b
+    f64::from(x as f32 * a as f32 + b as f32)
 }
 
 proptest! {

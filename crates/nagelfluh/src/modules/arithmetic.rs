@@ -19,19 +19,21 @@ pub const NAME: &str = "arithmetic";
 pub const VECTOR_WIDTHS: std::ops::RangeInclusive<usize> = 2..=4;
 
 /// How an entry computes and what it takes. Closed: the widths and computation of each shape are
-/// spelled out here.
+/// spelled out here. Each computes in f32, as the shader does, so a value folded or computed per
+/// frame on the CPU is the number the GPU would compute; the module interface carries f64, and
+/// [`apply`] rounds the arguments to f32 and widens the exact f32 result.
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     /// Component by component; a scalar argument is used for every component.
-    Map1(fn(f64) -> f64),
-    Map2(fn(f64, f64) -> f64),
-    Map3(fn(f64, f64, f64) -> f64),
+    Map1(fn(f32) -> f32),
+    Map2(fn(f32, f32) -> f32),
+    Map3(fn(f32, f32, f32) -> f32),
     /// A vector to a scalar.
-    Reduce1(fn(&[f64]) -> f64),
+    Reduce1(fn(&[f32]) -> f32),
     /// Two vectors of the same size to a scalar.
-    Reduce2(fn(&[f64], &[f64]) -> f64),
+    Reduce2(fn(&[f32], &[f32]) -> f32),
     /// A vector to a vector of the same size.
-    Vector1(fn(&[f64]) -> Vec<f64>),
+    Vector1(fn(&[f32]) -> Vec<f32>),
 }
 
 /// One entry of the table: its name, how it computes, and its WGSL with `{0}`, `{1}`, `{2}` for
@@ -116,17 +118,19 @@ fn result_width(kind: Kind, widths: &[usize]) -> Option<usize> {
     }
 }
 
-/// Computes an entry on numbers; a scalar argument repeats for every component.
+/// Computes an entry on numbers in f32; a scalar argument repeats for every component.
 fn apply(entry: &Entry, arguments: &[Value]) -> Result<Value, RealisationError> {
-    let numbers: Vec<&[f64]> = arguments
+    let numbers: Vec<Vec<f32>> = arguments
         .iter()
         .enumerate()
         .map(|(index, a)| {
-            a.numbers().ok_or_else(|| RealisationError::Argument {
-                declaration: entry.name.into(),
-                index,
-                expected: "number".into(),
-            })
+            a.numbers()
+                .map(|n| n.iter().map(|&x| x as f32).collect())
+                .ok_or_else(|| RealisationError::Argument {
+                    declaration: entry.name.into(),
+                    index,
+                    expected: "number".into(),
+                })
         })
         .collect::<Result<_, _>>()?;
     let widths: Vec<usize> = numbers.iter().map(|a| a.len()).collect();
@@ -135,15 +139,15 @@ fn apply(entry: &Entry, arguments: &[Value]) -> Result<Value, RealisationError> 
         message: format!("sizes {widths:?}"),
     })?;
     let at = |a: usize, i: usize| numbers[a][if numbers[a].len() == 1 { 0 } else { i }];
-    let result = match entry.kind {
+    let result: Vec<f32> = match entry.kind {
         Kind::Map1(f) => (0..width).map(|i| f(at(0, i))).collect(),
         Kind::Map2(f) => (0..width).map(|i| f(at(0, i), at(1, i))).collect(),
         Kind::Map3(f) => (0..width)
             .map(|i| f(at(0, i), at(1, i), at(2, i)))
             .collect(),
-        Kind::Reduce1(f) => vec![f(numbers[0])],
-        Kind::Reduce2(f) => vec![f(numbers[0], numbers[1])],
-        Kind::Vector1(f) => f(numbers[0]),
+        Kind::Reduce1(f) => vec![f(&numbers[0])],
+        Kind::Reduce2(f) => vec![f(&numbers[0], &numbers[1])],
+        Kind::Vector1(f) => f(&numbers[0]),
     };
-    Ok(Value::Number(result))
+    Ok(Value::Number(result.into_iter().map(f64::from).collect()))
 }

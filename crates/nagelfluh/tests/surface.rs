@@ -595,10 +595,11 @@ fn checked_types_of_arithmetic() {
     );
 }
 
-/// Negative numbers print as source that reads back to them.
+/// Negative numbers print as source that reads back to them. The negation is computed in f32, so
+/// the numbers are f32 values.
 #[test]
 fn negative_numbers_read_back() {
-    for x in [-1.0, -0.5, -0.0, -1e-3, -123.25] {
+    for x in [-1.0, -0.5, -0.0, -0.0009765625, -123.25] {
         let written = sum(&[evaluate_number(x), evaluate_number(-x)]).unwrap();
         let source = print(&written);
         let read = evaluate(
