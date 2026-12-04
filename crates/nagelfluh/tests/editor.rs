@@ -628,3 +628,26 @@ provide length half";
     let graph = editor_graph(plain, &Host::new()).unwrap();
     assert_eq!(node(&graph, "half").ty, "Num, Num, Num");
 }
+
+#[test]
+fn an_operation_inside_a_function_has_its_checked_type() {
+    let source = "open given (p: (Num, Num, Num), t: Num);
+shape = (q :: (Num, Num, Num)) => (d = length (abs q * 2.0) - sin t; d);
+provide shape p";
+    let graph = editor_graph(source, &Host::new()).unwrap();
+    let inner = node(&graph, "shape").inner.as_ref().unwrap();
+    let d = &inner.nodes[0];
+    assert_eq!(d.ty, "Num");
+    // `d` applies `-`; its first operand is `length (..)`, whose argument is the product.
+    let length = d.inputs[0].nested.as_ref().unwrap();
+    assert_eq!(
+        (length.title.as_str(), length.ty.as_str()),
+        ("length", "Num")
+    );
+    let product = length.inputs[0].nested.as_ref().unwrap();
+    assert_eq!(
+        (product.title.as_str(), product.ty.as_str()),
+        ("*", "Num, Num, Num")
+    );
+    assert_eq!(product.kind, NodeKind::Numbers { width: 3 });
+}

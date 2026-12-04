@@ -399,6 +399,19 @@ struct Written<'o> {
     type_of: Term,
     /// Its index among the top-level values; none inside a function.
     index: Option<usize>,
+    /// Where it is written inside a function, when it is.
+    inner: Option<Inner<'o>>,
+}
+
+/// Where a definition inside a function is written, for typing the parts of its value: the
+/// function, defined as top-level value `index`, how many of its definitions come before, and
+/// the program of the value.
+#[derive(Clone, Copy)]
+struct Inner<'l> {
+    lambdas: &'l Lambdas,
+    before: usize,
+    value: &'l Program,
+    index: usize,
 }
 
 struct Builder<'a> {
@@ -457,6 +470,7 @@ impl Builder<'_> {
                 value: &provided.value,
                 type_of: self.top_type(self.chain.len()),
                 index: Some(self.chain.len()),
+                inner: None,
             };
             let mut node = self.node(&written, &scope);
             (node.staged, node.depends) =
@@ -488,6 +502,7 @@ impl Builder<'_> {
             value: &definition.value,
             type_of,
             index: Some(index),
+            inner: None,
         };
         let mut node = self.node(&written, scope);
         (node.staged, node.depends) = self.staged(index + 1, Program::Variable(0));
@@ -683,7 +698,7 @@ impl Builder<'_> {
         let (callee, inputs, text) = match &value.call {
             Some(call) => (
                 Some(call.head.clone()),
-                self.call_rows(call, scope, &written.key, written.index),
+                self.call_rows(call, scope, &written.key, written.index, written.inner),
                 None,
             ),
             None => (
@@ -751,18 +766,23 @@ impl Builder<'_> {
         key: String,
         scope: &[Bound],
         index: Option<usize>,
+        inner: Option<Inner>,
     ) -> EditorNode {
         let span = call_span(call);
         let written = index.and_then(|i| Some((i, self.written_at(i, &span)?)));
-        let type_of = written
-            .as_ref()
-            .map_or_else(nothing, |(i, p)| self.type_after(*i, p.clone()));
-        let (staged, depends) = written
-            .as_ref()
-            .map(|(i, p)| self.staged(*i, p.clone()))
-            .unwrap_or_default();
+        let inside = inner.and_then(|inner| {
+            let part = found_at(inner.value, &span, &self.parsed)?.clone();
+            let body = after_definitions(inner.lambdas, inner.before, part);
+            let (type_of, _, staged) = self.function_types(inner.lambdas, body, inner.index);
+            Some((type_of, staged))
+        });
+        let (type_of, (staged, depends)) = match (&written, inside) {
+            (Some((i, p)), _) => (self.type_after(*i, p.clone()), self.staged(*i, p.clone())),
+            (None, Some((type_of, staged))) => (type_of, (staged, Vec::new())),
+            (None, None) => (nothing(), Default::default()),
+        };
         let (kind, role, live) = self.classify(&type_of);
-        let inputs = self.call_rows(call, scope, &key, index);
+        let inputs = self.call_rows(call, scope, &key, index, inner);
         EditorNode {
             title: call.symbol.clone().unwrap_or_else(|| call.head.clone()),
             callee: Some(call.head.clone()),
@@ -860,6 +880,7 @@ impl Builder<'_> {
         scope: &[Bound],
         key: &str,
         index: Option<usize>,
+        inner: Option<Inner>,
     ) -> Vec<InputRow> {
         if let [argument] = call.arguments.as_slice()
             && !argument.fields.is_empty()
@@ -890,7 +911,7 @@ impl Builder<'_> {
                 });
                 let nested = argument.call.as_ref().map(|nested| {
                     let key = format!("{key}{NESTED}{position}");
-                    Box::new(self.nested_node(nested, key, scope, index))
+                    Box::new(self.nested_node(nested, key, scope, index, inner))
                 });
                 InputRow {
                     name,
@@ -1114,6 +1135,14 @@ impl Builder<'_> {
                 value: &definition.value,
                 type_of,
                 index: None,
+                inner: lambdas.as_ref().and_then(|lambdas| {
+                    Some(Inner {
+                        lambdas,
+                        before: position,
+                        value: lambdas.definitions.get(position)?,
+                        index,
+                    })
+                }),
             };
             let mut node = self.node(&written, &scope);
             node.staged = staged;
@@ -1135,6 +1164,12 @@ impl Builder<'_> {
             value: &function.result,
             type_of,
             index: None,
+            inner: lambdas.as_ref().map(|lambdas| Inner {
+                lambdas,
+                before: lambdas.definitions.len(),
+                value: result_of(&lambdas.body),
+                index,
+            }),
         };
         let mut node = self.node(&written, &scope);
         node.staged = staged;
@@ -1165,15 +1200,21 @@ impl Builder<'_> {
         index: usize,
     ) -> (Term, Vec<Term>, String) {
         let body = match position {
-            Some(position) => lambdas.definitions[..=position].iter().rev().fold(
-                Program::Variable(0),
-                |body, value| Program::Define {
-                    value: value.clone(),
-                    body: Arc::new(body),
-                },
-            ),
+            Some(position) => after_definitions(lambdas, position + 1, Program::Variable(0)),
             None => lambdas.body.clone(),
         };
+        self.function_types(lambdas, body, index)
+    }
+
+    /// The checked type of `body` as the innermost body of the function `lambdas`, defined as
+    /// top-level value `index`; its parameters' types; and its value on an unknown of every
+    /// domain, printed.
+    fn function_types(
+        &self,
+        lambdas: &Lambdas,
+        body: Program,
+        index: usize,
+    ) -> (Term, Vec<Term>, String) {
         let cut = lambdas
             .domains
             .iter()
@@ -1362,6 +1403,25 @@ struct Lambdas {
     domains: Vec<Arc<Program>>,
     definitions: Vec<Arc<Program>>,
     body: Program,
+}
+
+/// `part` after the first `before` definitions of the innermost body of `lambdas`: what a part
+/// of the next definition's value is, in the scope it is written in.
+fn after_definitions(lambdas: &Lambdas, before: usize, part: Program) -> Program {
+    let definitions = lambdas.definitions.iter().take(before);
+    definitions.rev().fold(part, |body, value| Program::Define {
+        value: value.clone(),
+        body: Arc::new(body),
+    })
+}
+
+/// What a body gives, after its definitions.
+fn result_of(body: &Program) -> &Program {
+    let mut at = body;
+    while let Program::Define { body, .. } = at {
+        at = body;
+    }
+    at
 }
 
 /// `program` as `count` lambdas, places taken off.
