@@ -1,61 +1,39 @@
-//! Compiles a `.nf` scene and prints its WGSL to stdout, and the size of the residual program
-//! and the time each step took to stderr. Features named on the command line after the file.
+//! Compiles a `.nf` scene with the standard inputs (the module `scene`: a position per pixel, a
+//! time per frame) and prints its WGSL to stdout, and the size of the residual program and the
+//! time each step took to stderr.
 //!
-//! cargo run --release --example emit -- scenes/mandelbulb.nf bass
+//! cargo run -p nagelfluh --example emit -- scenes/sphere.nf
 
 use std::{error::Error, time::Instant};
 
 use nagelfluh::{
-    environment::Environment,
-    parse::parse_in,
-    scene::lower,
-    scene::{CompileError, Track},
+    modules::scene,
+    scene::{compile, sources_of},
     wgsl::emit,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = std::env::args().skip(1);
-    let path = arguments
-        .next()
-        .ok_or("usage: emit <scene.nf> [feature ...]")?;
-    let track = Track {
-        features: arguments.collect(),
-        duration_seconds: 0.0,
-    };
+    let path = std::env::args().nth(1).ok_or("usage: emit <scene.nf>")?;
     let source = std::fs::read_to_string(&path)?;
 
     let start = Instant::now();
-    let environment = Environment::new(&track.features);
-    let term = parse_in(&source, &environment).map_err(CompileError::Syntax);
-    let term = term
-        .and_then(|t| t.ok_or(CompileError::Empty))
-        .map_err(|e| e.render(&source))?;
-    let parsed = Instant::now();
-    let residual = lower(&term).map_err(|e| e.render(&source))?;
-    let lowered = Instant::now();
-    let shader = emit(&residual, "distance_to_scene", "Scene")?;
+    let compiled =
+        compile(&source, &sources_of(&scene::module())).map_err(|e| e.render(&source))?;
+    let compiled_at = Instant::now();
+    let shader = emit(&compiled.residual, "distance_to_scene", "Scene")?;
     let emitted = Instant::now();
 
     print!("{}", shader.text);
-    let [constant, track_stage, frame, pixel] = residual.program.census();
-    let signal_nodes: usize = residual.signals.iter().map(|s| s.program.nodes.len()).sum();
+    let program = &compiled.residual.program;
+    let [constant, track, frame, pixel] = program.census();
     let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
     eprintln!(
-        "nodes {} (constant {constant}, track {track_stage}, frame {frame}, pixel {pixel})",
-        residual.program.nodes.len()
-    );
-    eprintln!(
-        "signal nodes {signal_nodes} in {} signals",
-        residual.signals.len()
+        "nodes {} (constant {constant}, track {track}, frame {frame}, pixel {pixel})",
+        program.nodes.len()
     );
     eprintln!("uniforms {}", shader.uniforms.len());
-    eprintln!(
-        "wgsl {} bytes, {} lines",
-        shader.text.len(),
-        shader.text.lines().count()
-    );
-    eprintln!("parse {:.2} ms", ms(start, parsed));
-    eprintln!("reduce and lower {:.2} ms", ms(parsed, lowered));
-    eprintln!("emit {:.2} ms", ms(lowered, emitted));
+    eprintln!("findings {}", compiled.findings.len());
+    eprintln!("compile {:.2} ms", ms(start, compiled_at));
+    eprintln!("emit {:.2} ms", ms(compiled_at, emitted));
     Ok(())
 }

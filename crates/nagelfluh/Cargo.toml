@@ -49,9 +49,25 @@ path = "tests/arithmetic.rs"
 name = "surface"
 path = "tests/surface.rs"
 
+[[test]]
+name = "wgsl"
+path = "tests/wgsl.rs"
+
+[[test]]
+name = "evaluate"
+path = "tests/evaluate.rs"
+
+[[test]]
+name = "scale"
+path = "tests/scale.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"
+
+[[example]]
+name = "emit"
+path = "examples/emit.rs"
 
 [dependencies]
 ariadne = "0.6.0"

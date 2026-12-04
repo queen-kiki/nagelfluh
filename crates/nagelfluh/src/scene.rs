@@ -1,214 +1,236 @@
-//! A scene from source text: parse in an environment of the track's features, check that it is a
-//! distance (`Num 1`), evaluate, lower to a residual program, and run its frame stage. The one entry point for a caller.
+//! A scene from source text: parse, check, run on unknowns of its givens, and lower its value,
+//! one number, to a residual program. Where the numbers of each input come from, and at which
+//! stage they are known, is the caller's description (`Source`), not the language's. The one
+//! entry point for a caller.
 
-use std::ops::Range;
+use std::collections::HashMap;
+
+use nagelfluh_module::{GivenStage, Kind, Module, Type, Width};
 
 use crate::{
-    environment::Environment,
-    eval::{self, Features, Givens, Inputs, Tables, TabulateError, TrackGivens, TrackMemo, Values},
-    kernel::{Checker, Term, TypeError, num_type},
-    modules::scene,
-    parse::{SyntaxError, parse_in, render},
-    residual::{LowerError, Residual, Stage, lower_scene},
-    value::{Value, session},
+    eval::{self, Givens, Values},
+    kernel::{
+        Boxed, Finding, Identities, Named, Ran, Severity, Term, Unknown, alternatives, num_type,
+    },
+    parse::{
+        Parsed, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed, parse_file,
+        render_errors, render_findings, unknowns_of_givens,
+    },
+    residual::{Bound, Input, LowerError, Parameter, Residual, Stage, lower},
+    value::{Value, View},
 };
 
-/// What a scene may read of the track: the names of its features, each a scalar function of
-/// time in seconds, and its length.
-#[derive(Clone, Debug)]
-pub struct Track {
-    pub features: Vec<String>,
-    pub duration_seconds: f32,
+/// Where the numbers of an input label come from: the caller's name of them, how many there
+/// are, and the stage they are known at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub label: String,
+    /// A parameter of the WGSL function for a pixel source; the key of the host's values else.
+    pub name: String,
+    pub width: usize,
+    pub stage: Stage,
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+/// The sources of a module's givens of numbers: per pixel, per frame or per track as declared.
+pub fn sources_of(module: &Module) -> Vec<Source> {
+    let mut sources = Vec::new();
+    for declaration in &module.declarations {
+        let Kind::Given(given) = &declaration.kind else {
+            continue;
+        };
+        let Type::Num(Width::Literal(width)) = given.ty else {
+            continue;
+        };
+        let (name, stage) = match &given.stage {
+            GivenStage::Pixel { wgsl } => (wgsl.clone(), Stage::Pixel),
+            GivenStage::Frame => (declaration.name.clone(), Stage::Frame),
+            GivenStage::Track => (declaration.name.clone(), Stage::Track),
+        };
+        sources.push(Source {
+            label: declaration.name.clone(),
+            name,
+            width: width as usize,
+            stage,
+        });
+    }
+    sources
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum CompileError {
-    #[error("{}", .0.first().map_or("syntax error", |e| e.message.as_str()))]
+    #[error("{}", .0.first().map_or("syntax error".to_owned(), ToString::to_string))]
     Syntax(Vec<SyntaxError>),
-    #[error("empty scene")]
-    Empty,
     #[error(transparent)]
-    Type(#[from] TypeError),
+    Supply(#[from] SupplyError),
+    /// The check, or the run on unknowns, found errors; all its findings.
+    #[error("{} errors", .findings.iter().filter(|f| f.severity() == Severity::Error).count())]
+    Check {
+        parsed: Box<Parsed>,
+        findings: Vec<Finding>,
+    },
+    #[error("input {found} is not a label over numbers")]
+    InputShape { found: String },
+    #[error("no source for input {label}")]
+    NoSource { label: String },
+    #[error("input {label} has {found} numbers, its source {source_width}")]
+    InputWidth {
+        label: String,
+        found: usize,
+        source_width: usize,
+    },
+    #[error("input {label} has a constant source")]
+    ConstantSource { label: String },
+    #[error("value is not one number: {found}")]
+    NotOneNumber { found: String },
     #[error(transparent)]
     Lower(#[from] LowerError),
-    /// The program checks but has holes: inputs not connected yet, where each is.
-    #[error("{} not connected", if .0.len() == 1 { "1 input".to_owned() } else { format!("{} inputs", .0.len()) })]
-    Open(Vec<Option<Range<usize>>>),
 }
 
 impl CompileError {
-    /// Where in the source each error belongs, with its message.
-    pub fn located(&self) -> Vec<(Option<Range<usize>>, String)> {
+    /// The error as text for a terminal, drawn under the source where it has places.
+    pub fn render(&self, source: &str) -> String {
         match self {
-            CompileError::Syntax(errors) => errors
-                .iter()
-                .map(|e| (Some(e.span.clone()), e.message.clone()))
-                .collect(),
-            CompileError::Open(holes) => holes
-                .iter()
-                .map(|span| (span.clone(), "not connected".to_owned()))
-                .collect(),
-            other => vec![(other.span(), other.to_string())],
+            CompileError::Syntax(errors) => render_errors(source, errors),
+            CompileError::Check { parsed, findings } => render_findings(source, parsed, findings),
+            other => other.to_string(),
         }
     }
-
-    fn span(&self) -> Option<Range<usize>> {
-        match self {
-            CompileError::Lower(error) => error.span(),
-            CompileError::Type(error) => error.span.clone(),
-            _ => None,
-        }
-    }
-
-    /// The errors drawn under the source, for a terminal.
-    pub fn render(&self, src: &str) -> String {
-        render(
-            src,
-            self.located()
-                .into_iter()
-                .map(|(span, message)| (span.unwrap_or(0..0), message)),
-        )
-    }
 }
 
-/// Parses and lowers a scene: a term whose value is a distance.
-pub fn compile(source: &str, track: &Track) -> Result<Residual, CompileError> {
-    let environment = Environment::new(&track.features);
-    let term = parse_in(source, &environment)
-        .map_err(CompileError::Syntax)?
-        .ok_or(CompileError::Empty)?;
-    lower_in(&term, &environment)
+/// A compiled scene, and the warnings and notes of its check.
+#[derive(Debug, Clone)]
+pub struct Compiled {
+    pub residual: Residual,
+    pub parsed: Parsed,
+    pub findings: Vec<Finding>,
 }
 
-/// Checks a parsed scene against `Num 1`, evaluates it and lowers its value, in one evaluation
-/// session, with the standard modules.
-pub fn lower(term: &Term) -> Result<Residual, CompileError> {
-    lower_in(term, &Environment::new(&[]))
-}
-
-/// The editor's graph of a source in `environment`.
-pub fn editor_graph(
-    source: &str,
-    environment: &Environment,
-) -> Result<crate::editor::EditorGraph, CompileError> {
-    let term = parse_in(source, environment)
-        .map_err(CompileError::Syntax)?
-        .ok_or(CompileError::Empty)?;
-    session(|| {
-        let mut checker = checker_in(environment);
-        let roles = |name: &str| environment.type_role(name);
-        Ok(crate::editor::graph(&term, &mut checker, &roles)?)
+/// Parses `source`, checks it, runs it on unknowns of its givens bound to `sources`, and lowers
+/// its value, which must be one number.
+pub fn compile(source: &str, sources: &[Source]) -> Result<Compiled, CompileError> {
+    let parsed = parse_file(source, &core_environment()).map_err(CompileError::Syntax)?;
+    let checked = evaluate_parsed(&parsed, Supply::Types)?;
+    let findings = without_errors(&parsed, checked.findings)?;
+    let givens = unknowns_of_givens(&parsed, &mut Identities::new())?;
+    let inputs = bind(&givens, sources)?;
+    let ran = evaluate_parsed(&parsed, Supply::Values(&givens))?;
+    let value = one_number(&parsed, ran)?;
+    let program = lower(&value, &inputs)?;
+    let parameters = sources
+        .iter()
+        .filter(|s| s.stage == Stage::Pixel)
+        .map(|s| Parameter {
+            name: s.name.clone(),
+            width: s.width,
+        })
+        .collect();
+    let residual = Residual {
+        program,
+        parameters,
+    };
+    Ok(Compiled {
+        residual,
+        parsed,
+        findings,
     })
 }
 
-/// A closed term of any type checked, evaluated and lowered: an editor node's probe.
-pub fn lower_probe(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
-    session(|| {
-        checker_in(environment).infer(term)?;
-        Ok(crate::residual::lower_value(&Value::evaluate(term))?)
-    })
-}
-
-/// A checker whose `add` (if the environment has one) adds variable widths.
-fn checker_in(environment: &Environment) -> Checker {
-    match environment.lookup("add", 0..0) {
-        Some(add) => Checker::with_nat_add(add),
-        None => Checker::new(),
+/// The findings, when none is an error.
+fn without_errors(parsed: &Parsed, findings: Vec<Finding>) -> Result<Vec<Finding>, CompileError> {
+    if findings.iter().any(|f| f.severity() == Severity::Error) {
+        return Err(CompileError::Check {
+            parsed: Box::new(parsed.clone()),
+            findings,
+        });
     }
+    Ok(findings)
 }
 
-/// As `lower`, with the names of `environment`; its `add` adds variable widths.
-pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
-    session(|| {
-        let mut checker = match environment.lookup("add", 0..0) {
-            Some(add) => Checker::with_nat_add(add),
-            None => Checker::new(),
+/// Each unknown of the givens, bound to its label's source. A given is a tuple of labels, each
+/// over unknown numbers.
+fn bind(givens: &[Term], sources: &[Source]) -> Result<HashMap<u64, Bound>, CompileError> {
+    let mut inputs = HashMap::new();
+    for given in givens {
+        for word in alternatives(given) {
+            for atom in word {
+                bind_label(&atom, sources, &mut inputs)?;
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+fn bind_label(
+    atom: &Term,
+    sources: &[Source],
+    inputs: &mut HashMap<u64, Bound>,
+) -> Result<(), CompileError> {
+    let shape = || CompileError::InputShape {
+        found: atom.to_string(),
+    };
+    let (Boxed, content) = atom.get::<Boxed>().ok_or_else(shape)?;
+    let (label, numbers) = content.split_first().ok_or_else(shape)?;
+    let (Named { name: label, .. }, ()) = label.get::<Named>().ok_or_else(shape)?;
+    let source = sources
+        .iter()
+        .find(|s| *s.label == **label)
+        .ok_or_else(|| CompileError::NoSource {
+            label: label.to_string(),
+        })?;
+    if source.width != numbers.len() {
+        return Err(CompileError::InputWidth {
+            label: label.to_string(),
+            found: numbers.len(),
+            source_width: source.width,
+        });
+    }
+    if source.stage == Stage::Constant {
+        return Err(CompileError::ConstantSource {
+            label: label.to_string(),
+        });
+    }
+    for (component, number) in numbers.iter().enumerate() {
+        let (unknown, ()) = number.get::<Unknown>().ok_or_else(shape)?;
+        if unknown.type_atom != num_type(1) {
+            return Err(shape());
+        }
+        let input = Input {
+            label: label.clone(),
+            name: source.name.as_str().into(),
+            component,
+            width: source.width,
         };
-        // Holes first: the editor's walk checks a program with holes, the result one included,
-        // which inferring the whole program cannot.
-        let mut walk = checker_in(environment);
-        let roles = |name: &str| environment.type_role(name);
-        if crate::editor::graph(term, &mut walk, &roles).is_ok() && !walk.holes().is_empty() {
-            let holes = walk.holes().iter().map(|(span, _)| span.clone()).collect();
-            return Err(CompileError::Open(holes));
-        }
-        result_type(term, &mut checker)?;
-        Ok(lower_scene(&Value::evaluate(term))?)
-    })
+        let stage = source.stage;
+        inputs.insert(unknown.identity, Bound { input, stage });
+    }
+    Ok(())
 }
 
-/// Checks a scene's result is a distance, `Num 1`.
-fn result_type(term: &Term, checker: &mut Checker) -> Result<(), TypeError> {
-    let ty = checker.infer(term)?;
-    checker.convert(&ty, &num_type(1)).map_err(|_| TypeError {
-        message: format!("a distance is a Num 1, found {}", checker.show(&ty)),
-        span: term.span(),
-    })
+/// The value of a run, when it is one number: a literal, an input or a computed node.
+fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
+    without_errors(parsed, ran.findings)?;
+    let Some(term) = ran.value else {
+        return Err(CompileError::NotOneNumber {
+            found: "nothing".into(),
+        });
+    };
+    let value = Value::new(term);
+    match value.view() {
+        View::Number(_) | View::Input(_) | View::Computed { .. } => Ok(value),
+        _ => Err(CompileError::NotOneNumber {
+            found: value.describe(),
+        }),
+    }
 }
 
 impl Residual {
-    /// Tabulates the signals over the track, once per edit.
-    pub fn tabulate(&self, track: &Track, features: Features) -> Result<Tables, TabulateError> {
-        self.tabulate_with(track, features, &|_| None, &mut TrackMemo::default())
+    /// The frame stage with the inputs' values: every node up to `Stage::Frame`.
+    pub fn frame(&self, givens: Givens) -> Values {
+        eval::evaluate(&self.program, givens, Stage::Frame)
     }
 
-    /// Tabulates the signals and computes the whole-track values, the track givens supplied by
-    /// the host, through `memo`, which the host keeps across edits.
-    pub fn tabulate_with(
-        &self,
-        track: &Track,
-        features: Features,
-        givens: TrackGivens,
-        memo: &mut TrackMemo,
-    ) -> Result<Tables, TabulateError> {
-        eval::tabulate(self, track.duration_seconds, features, givens, memo)
-    }
-
-    /// The frame stage with the givens' values: every node up to `Stage::Frame`.
-    pub fn frame_with(&self, givens: Givens, features: Features, tables: &Tables) -> Values {
-        self.frame_with_knobs(givens, features, tables, &[])
-    }
-
-    /// As `frame_with`, the knobs at `knobs` (by index into `Residual::knobs`) instead of their
-    /// boxed values.
-    pub fn frame_with_knobs(
-        &self,
-        givens: Givens,
-        features: Features,
-        tables: &Tables,
-        knobs: &[f32],
-    ) -> Values {
-        let inputs = Inputs {
-            givens,
-            time: 0.0,
-            features,
-            tables,
-            knobs,
-        };
-        eval::evaluate(&self.program, &inputs, Stage::Frame)
-    }
-
-    /// The frame stage at time `time`, the givens being the module `scene`'s.
-    pub fn frame(&self, time: f32, features: Features, tables: &Tables) -> Values {
-        self.frame_with(&scene::givens([0.0; 3], time), features, tables)
-    }
-
-    /// The distance at `position` and `time`, every stage on the CPU.
-    pub fn distance(
-        &self,
-        position: [f32; 3],
-        time: f32,
-        features: Features,
-        tables: &Tables,
-    ) -> f32 {
-        let givens = scene::givens(position, time);
-        let inputs = Inputs {
-            givens: &givens,
-            time,
-            features,
-            tables,
-            knobs: &[],
-        };
-        eval::result(&self.program, &inputs)[0]
+    /// The distance with the inputs' values, every stage on the CPU.
+    pub fn distance(&self, givens: Givens) -> f32 {
+        eval::result(&self.program, givens)[0]
     }
 }

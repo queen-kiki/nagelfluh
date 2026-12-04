@@ -100,6 +100,12 @@ impl Primitive for ModuleConstant {
     }
 }
 
+/// The WGSL expression of a primitive that is a module's constant, when it has one.
+pub fn wgsl_of(primitive: &dyn Primitive) -> Option<&str> {
+    let any: &dyn std::any::Any = primitive;
+    any.downcast_ref::<ModuleConstant>()?.wgsl()
+}
+
 /// The `f64` of an `f32`'s shortest decimal.
 pub fn widen(x: f32) -> f64 {
     x.to_string().parse().unwrap_or(f64::from(x))

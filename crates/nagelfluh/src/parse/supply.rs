@@ -43,19 +43,27 @@ pub fn evaluate_parsed(parsed: &Parsed, supply: Supply) -> Result<Ran, SupplyErr
                 findings: checked.findings,
             })
         }
-        Supply::Unknowns(identities) => {
-            let mut values = Vec::new();
-            for (given, type_of) in parsed.givens.iter().zip(types(parsed)?) {
-                let value =
-                    unknowns(&type_of, identities).map_err(|error| SupplyError::Unknown {
-                        span: given.span.clone(),
-                        error,
-                    })?;
-                values.push(value);
-            }
-            Ok(run(&parsed.program, &values))
-        }
+        Supply::Unknowns(identities) => Ok(run(
+            &parsed.program,
+            &unknowns_of_givens(parsed, identities)?,
+        )),
     }
+}
+
+/// A fresh unknown of each given's type, in order: what `Supply::Unknowns` runs the program on.
+pub fn unknowns_of_givens(
+    parsed: &Parsed,
+    identities: &mut Identities,
+) -> Result<Vec<Term>, SupplyError> {
+    let mut values = Vec::new();
+    for (given, type_of) in parsed.givens.iter().zip(types(parsed)?) {
+        let value = unknowns(&type_of, identities).map_err(|error| SupplyError::Unknown {
+            span: given.span.clone(),
+            error,
+        })?;
+        values.push(value);
+    }
+    Ok(values)
 }
 
 fn types(parsed: &Parsed) -> Result<Vec<Term>, SupplyError> {

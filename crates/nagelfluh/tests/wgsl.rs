@@ -1,26 +1,22 @@
 //! Emitted WGSL: valid in a minimal module, shared nodes once, uniforms fed by the frame stage.
 
 use nagelfluh::{
+    modules::scene,
     residual::Residual,
-    scene::{Track, compile},
+    scene::{compile, sources_of},
     wgsl::{Shader, emit},
 };
 
 const TOLERANCE: f32 = 1e-5;
 
-fn track() -> Track {
-    Track {
-        features: vec!["bass".into()],
-        duration_seconds: 2.0,
+const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+
+fn scene(body: &str) -> Residual {
+    let src = format!("{INPUTS}{body}");
+    match compile(&src, &sources_of(&scene::module())) {
+        Ok(compiled) => compiled.residual,
+        Err(e) => panic!("{}", e.render(&src)),
     }
-}
-
-fn features(_: &str, time: f32) -> f32 {
-    0.5 + time
-}
-
-fn scene(src: &str) -> Residual {
-    compile(src, &track()).unwrap_or_else(|e| panic!("{}", e.render(src)))
 }
 
 /// Parses and validates the shader inside a fragment entry point that calls it.
@@ -46,29 +42,30 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {{
     .unwrap_or_else(|e| panic!("{}\n{module}", e.emit_to_string(&module)));
 }
 
-fn shader(src: &str) -> Shader {
-    emit(&scene(src), "distance_to_scene", "Scene").unwrap()
+fn shader(body: &str) -> Shader {
+    emit(&scene(body), "distance_to_scene", "Scene").unwrap()
 }
 
-const SCENES: [&str; 5] = [
-    "length p - 1.0",
-    "b = (1.0, 0.5, 0.25); q = abs p - b; length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0",
-    "length p - (1.0 + 0.2 * sin t + 0.1 * smooth 0.1 bass t)",
-    "n = normalize p; dot n (0.0, 1.0, 0.0) + (max (n * 2.0) 0.5).1",
-    "(iterate (count (3.0 + bass t)) (z => abs z * 1.5 - (0.5, 0.5, 0.5)) p).0",
+const SCENES: [&str; 4] = [
+    "provide length in.p - 1.0",
+    "b = (1.0, 0.5, 0.25); q = abs in.p - b;
+     provide length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0",
+    "provide length in.p - (1.0 + 0.2 * sin in.t)",
+    "n = normalize in.p; provide dot n (0.0, 1.0, 0.0) + (max (n * 2.0) 0.5).1",
 ];
 
 #[test]
 fn scenes_validate() {
-    for src in SCENES {
-        validate(&shader(src));
+    for body in SCENES {
+        validate(&shader(body));
     }
 }
 
 #[test]
-fn a_constant_scene_validates() {
-    let shader = shader("1.0 + 2.0");
+fn a_constant_scene_folds_to_a_literal() {
+    let shader = shader("provide 1.0 + 2.0");
     assert!(shader.uniforms.is_empty());
+    assert!(shader.text.contains("return 3.0;"), "{}", shader.text);
     validate(&shader);
 }
 
@@ -76,7 +73,7 @@ fn a_constant_scene_validates() {
 fn shared_nodes_are_emitted_once() {
     let text = shader(SCENES[1]).text;
     assert_eq!(text.matches("abs(p.x)").count(), 1, "{text}");
-    let text = shader("a = length p; a * a + a").text;
+    let text = shader("a = length in.p; provide a * a + a").text;
     assert_eq!(text.matches("length(").count(), 1, "{text}");
 }
 
@@ -84,43 +81,23 @@ fn shared_nodes_are_emitted_once() {
 fn frame_nodes_become_uniforms() {
     let residual = scene(SCENES[2]);
     let shader = emit(&residual, "distance_to_scene", "Scene").unwrap();
-    // `1.0 + 0.2 sin t + 0.1 smooth(..)` is one frame-stage value.
+    // `1.0 + 0.2 sin t` is one frame-stage value.
     assert_eq!(shader.uniforms.len(), 1, "{}", shader.text);
     assert!(shader.text.contains("u.u0"));
     assert!(!shader.text.contains("sin("));
 
-    let tables = residual.tabulate(&track(), &features).unwrap();
     let time = 1.0;
-    let frame = residual.frame(time, &features, &tables);
+    let frame = residual.frame(&scene::givens([0.0; 3], time));
     let words = shader.pack(&frame);
-    let smoothed = tables.read(0, time);
-    let want_radius = 1.0 + 0.2 * time.sin() + 0.1 * smoothed;
+    let want_radius = 1.0 + 0.2 * time.sin();
     assert!((words[0] - want_radius).abs() < TOLERANCE);
-    let distance = residual.distance([0.0, 3.0, 4.0], time, &features, &tables);
+    let distance = residual.distance(&scene::givens([0.0, 3.0, 4.0], time));
     assert!((distance - (5.0 - want_radius)).abs() < TOLERANCE);
 }
 
 #[test]
-fn a_loop_with_a_frame_count_has_a_named_bound() {
-    let residual = scene(SCENES[4]);
-    let text = emit(&residual, "distance_to_scene", "Scene").unwrap().text;
-    assert!(
-        text.contains("for (var l0_i = 0; l0_i < l0_count; l0_i++)"),
-        "{text}"
-    );
-    // bass t = 0.5 + t, so at t = 0.6 the count is floor(4.1) = 4.
-    let tables = residual.tabulate(&track(), &features).unwrap();
-    let mut want = [0.9_f32, -0.3, 0.2];
-    for _ in 0..4 {
-        want = want.map(|z| z.abs() * 1.5 - 0.5);
-    }
-    let got = residual.distance([0.9, -0.3, 0.2], 0.6, &features, &tables);
-    assert!((got - want[0]).abs() < TOLERANCE, "{got} want {}", want[0]);
-}
-
-#[test]
 fn uniforms_follow_wgsl_layout() {
-    let shader = shader("length (p - (t, sin t, cos t)) - bass t");
+    let shader = shader("provide length (in.p - (in.t, sin in.t, cos in.t)) - in.t * 2.0");
     let fields: Vec<(usize, usize)> = shader
         .uniforms
         .iter()

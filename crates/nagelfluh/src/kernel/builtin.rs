@@ -12,6 +12,7 @@
 //! set the host fills; this file knows none of them.
 
 use std::{
+    any::Any,
     collections::BTreeSet,
     fmt::{self, Debug, Formatter},
     sync::Arc,
@@ -33,8 +34,9 @@ use super::{
     tuple::tuple,
 };
 
-/// What a builtin computes on numbers. Implemented by the host (a module's constant).
-pub trait Primitive: Debug + Send + Sync + 'static {
+/// What a builtin computes on numbers. Implemented by the host (a module's constant); `Any`, so
+/// a host reads back what it put in (its WGSL, say).
+pub trait Primitive: Any + Debug + Send + Sync {
     /// Its name in the environment and in messages; two primitives with one name are the same.
     fn name(&self) -> &str;
     /// How many arguments it takes, one at a time.

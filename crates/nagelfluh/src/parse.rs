@@ -30,7 +30,7 @@ use crate::{
 pub use grammar::Span;
 pub use print::print;
 pub use render::{message, render_errors, render_findings};
-pub use supply::{Supply, SupplyError, evaluate_parsed};
+pub use supply::{Supply, SupplyError, evaluate_parsed, unknowns_of_givens};
 
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Term>;

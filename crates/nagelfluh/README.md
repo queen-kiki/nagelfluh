@@ -147,8 +147,40 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-The files of the scene compiler, the residual program, WGSL emission, the editor and the scene and
-filter modules are kept in `src/` but are not compiled.
+The editor, givens, iteration, knobs, holes, signals and the filter module are kept in `src/` but
+are not compiled.
+
+## Scenes
+
+A scene is a file whose value, run on unknowns of its givens, is one number, a distance:
+
+```text
+in = given (p: (Num, Num, Num), t: Num);
+provide length in.p - (0.5 + 0.1 * sin in.t)
+```
+
+`scene::compile(source, sources)` parses, checks (`Supply::Types`; errors stop it, warnings and
+notes come back in `Compiled::findings`), runs the program on unknowns, and lowers the value. Each
+given is a tuple of labels over numbers; the caller's `Source` per label says the name its numbers
+are read by, their count and their `Stage`. `sources_of(module)` reads them from a module's
+givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t` per frame.
+
+- `value.rs`, the seam: what lowering sees of a value (a number, a tuple, an input, a computed
+  node; a function, a sum or anything else is an error that says what it is).
+- `residual/`: the residual program as plain data, a DAG of constants, inputs, primitives, tuples
+  and components, each node with a width and a stage, the latest of its children's. A value
+  shared by address is lowered once and nodes are hash-consed, so equal computed nodes are one.
+- `eval.rs`: the program on the CPU, up to a stage (`Residual::frame`, `Residual::distance`).
+- `wgsl.rs`: the pixel stage as one WGSL function of the pixel sources and a uniform struct fed
+  by the frame-stage nodes it reads.
+
+```sh
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/sphere.nf
+```
+
+`tests/evaluate.rs` states that lowering preserves meaning: for generated arithmetic scenes the
+residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
+with naga; `tests/scale.rs` compiles a chain of 2000 definitions.
 
 ## Surface syntax
 
@@ -173,6 +205,8 @@ kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tu
 builtin/  a module's constants as Primitives
 modules/  the arithmetic module and its table
 parse/    surface syntax to programs, values to text, errors and findings rendered
+value, residual/, eval, wgsl, scene
+          the seam, the residual program, CPU evaluation, WGSL, compile
 ```
 
 `parse` depends on the kernel, `builtin` and `modules`; `builtin` on the kernel and

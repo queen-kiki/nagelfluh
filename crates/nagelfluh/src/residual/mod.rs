@@ -1,16 +1,17 @@
-//! The residual program: what is left of a term after reduction, as plain data. A first-order
-//! DAG of stuck builtin nodes over givens, each node with its type (a number of components)
-//! and its stage. Knows the symbols it is lowered from, not how it is evaluated or emitted.
+//! The residual program: what is left of a value after evaluation on unknowns, as plain data. A
+//! first-order DAG of primitive nodes over inputs and constants, each node with its width (a
+//! number of components) and its stage. Knows the seam it is lowered from, not how it is
+//! evaluated or emitted.
 
 mod error;
 mod lower;
 
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
-use crate::{builtin::Builtin, given::Role};
+use crate::kernel::Primitive;
 
 pub use error::LowerError;
-pub use lower::{lower_scene, lower_value};
+pub use lower::{Bound, lower};
 
 /// Index of a node in `Program::nodes`.
 pub type NodeId = usize;
@@ -19,42 +20,38 @@ pub type NodeId = usize;
 /// of its children's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
-    /// Depends on nothing: a number, folded by reduction.
+    /// Depends on nothing: a number, folded by evaluation.
     Constant,
-    /// Depends on the time at which a signal is tabulated: once per edit, over the whole track.
+    /// Depends on inputs known once per edit; enters the shader as a uniform.
     Track,
-    /// Depends on `t` and the features: once per frame, on the CPU; enters the shader as a
-    /// uniform.
+    /// Depends on inputs known once per frame, on the CPU; enters the shader as a uniform.
     Frame,
-    /// Depends on `p`: per pixel and step, in WGSL.
+    /// Depends on inputs known per pixel: in WGSL.
     Pixel,
+}
+
+/// One component of an input, as the caller described where its numbers come from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Input {
+    /// The label of the input in the program.
+    pub label: Arc<str>,
+    /// The caller's name of the source: a parameter of the WGSL function for a pixel input, the
+    /// key the host's values are read by otherwise.
+    pub name: Arc<str>,
+    pub component: usize,
+    pub width: usize,
 }
 
 /// What a node computes.
 #[derive(Clone, Debug)]
 pub enum Op {
     Constant(f32),
-    Given(Role),
-    Builtin(Arc<Builtin>),
+    Input(Input),
+    Primitive(Arc<dyn Primitive>),
     /// The components of the children, in order.
     Tuple,
     /// One component of the child.
     Component(usize),
-    /// The final state of `Program::loops[i]`. Children: the count, then the initial state,
-    /// one scalar per component.
-    Iterate(usize),
-    /// A feature read at the time given by the child.
-    Sample(Arc<str>),
-    /// `signals[i]` read at the time given by the child.
-    Filtered(usize),
-    /// `knobs[index]`, its boxed value used when nothing overrides it.
-    Knob {
-        index: usize,
-        value: f32,
-    },
-    /// The whole-track value `tracks[i]`, a handle. No components; a builtin with a frame
-    /// realisation reads it.
-    Handle(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -64,16 +61,6 @@ pub struct Node {
     /// Number of components: 1 is `f32`, 2 to 4 are `vecN<f32>`.
     pub width: usize,
     pub stage: Stage,
-    /// The place in the source this node was written at, as far as it is known.
-    pub span: Option<Range<usize>>,
-}
-
-/// A loop whose count is not known at reduction. Its state is one scalar given per component;
-/// `next` holds the state after one step, one scalar node per component.
-#[derive(Clone, Debug, Default)]
-pub struct Loop {
-    pub state: Vec<NodeId>,
-    pub next: Vec<NodeId>,
 }
 
 /// Nodes in topological order: every child comes before its parent.
@@ -81,72 +68,20 @@ pub struct Loop {
 pub struct Program {
     pub nodes: Vec<Node>,
     pub result: NodeId,
-    pub loops: Vec<Loop>,
 }
 
-/// A filter over a signal, the signal being a program of the signal time and the features.
-#[derive(Clone, Debug)]
-pub struct Signal {
-    /// A module's constant with a `track` realisation.
-    pub filter: Arc<Builtin>,
-    /// Where among the filter's parameters the signal goes; `parameters` are the others.
-    pub signal_at: usize,
-    pub parameters: Vec<f32>,
-    pub program: Program,
-}
-
-/// A whole-track value: a host's track given (`audio`), or a module constant's `track`
-/// realisation applied to numbers and earlier whole-track values. Computed once per edit.
-#[derive(Clone, Debug)]
-pub enum TrackSource {
-    Given {
-        name: Arc<str>,
-        ty: Arc<str>,
-    },
-    Apply {
-        constant: Arc<Builtin>,
-        arguments: Vec<TrackArgument>,
-        ty: Arc<str>,
-    },
-}
-
+/// A parameter of the pixel stage's function: a pixel input's source, by name and width.
 #[derive(Clone, Debug, PartialEq)]
-pub enum TrackArgument {
-    Number(Vec<f32>),
-    /// `tracks[i]`, which comes before.
-    Track(usize),
+pub struct Parameter {
+    pub name: String,
+    pub width: usize,
 }
 
-impl TrackSource {
-    /// The name of the base type of the value.
-    pub fn ty(&self) -> &str {
-        match self {
-            TrackSource::Given { ty, .. } | TrackSource::Apply { ty, .. } => ty,
-        }
-    }
-}
-
-/// A knob of a scene: its place, its boxed value, and the control of the parameter it is
-/// plugged into with the marker's overrides over it.
-#[derive(Clone, Debug)]
-pub struct KnobEntry {
-    pub span: Option<Range<usize>>,
-    pub value: f32,
-    pub whole: bool,
-    pub control: nagelfluh_module::Control,
-    /// The marker's overrides, kept to merge with the parameter's control once it is known.
-    pub overrides: nagelfluh_module::Control,
-}
-
-/// A scene: the program of the distance, the signals it reads and the whole-track values. A
-/// signal's program reads only signals before it; a track value only track values before it.
+/// A scene: the program of the distance and the parameters of its pixel stage.
 #[derive(Clone, Debug)]
 pub struct Residual {
     pub program: Program,
-    pub signals: Vec<Signal>,
-    pub tracks: Vec<TrackSource>,
-    /// The knobs, in the order lowering met them.
-    pub knobs: Vec<KnobEntry>,
+    pub parameters: Vec<Parameter>,
 }
 
 impl Node {
@@ -163,21 +98,6 @@ pub fn wgsl_type(width: usize) -> Option<&'static str> {
 }
 
 impl Program {
-    /// For each node, the loop whose body it belongs to: the innermost loop whose state it
-    /// depends on. A loop lowered inside another's body has the larger index.
-    pub fn scopes(&self) -> Vec<Option<usize>> {
-        let mut scopes: Vec<Option<usize>> = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            let own = match node.op {
-                Op::Given(Role::LoopState { loop_index, .. }) => Some(loop_index),
-                _ => None,
-            };
-            let inherited = node.children.iter().filter_map(|&c| scopes[c]).max();
-            scopes.push(own.max(inherited));
-        }
-        scopes
-    }
-
     /// Number of nodes per stage, in the order of `Stage`.
     pub fn census(&self) -> [usize; 4] {
         let mut counts = [0; 4];

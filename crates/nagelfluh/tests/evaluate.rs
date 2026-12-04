@@ -1,42 +1,41 @@
-//! CPU evaluation of residual programs and the stages of their nodes.
+//! CPU evaluation of residual programs, the stages of their nodes, and the end-to-end statement
+//! that lowering preserves meaning: for random arithmetic scenes, the residual program on the
+//! CPU gives what the scene gives when run on the inputs' values directly.
 
 use nagelfluh::{
-    eval::Tables,
-    given::Role,
-    residual::{Op, Residual, Stage},
-    scene::{Track, compile},
+    kernel::{Literal, Number, field, number, tuple},
+    modules::scene,
+    parse::{Supply, core_environment, evaluate_parsed, parse_file},
+    residual::{Node, Op, Residual, Stage},
+    scene::{CompileError, compile, sources_of},
 };
+use proptest::prelude::*;
 
 /// Distances computed in f32 agree with the formula to this much.
 const TOLERANCE: f32 = 1e-5;
+/// Generated scenes per property.
+const CASES: u32 = 256;
 
-fn track() -> Track {
-    Track {
-        features: vec!["bass".into(), "treble".into()],
-        duration_seconds: 2.0,
-    }
+const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+
+fn try_scene(body: &str) -> Result<Residual, CompileError> {
+    compile(&format!("{INPUTS}{body}"), &sources_of(&scene::module())).map(|c| c.residual)
 }
 
-/// A feature that is `bass` = 2 t and `treble` = 10.
-fn features(name: &str, time: f32) -> f32 {
-    if name == "bass" { 2.0 * time } else { 10.0 }
-}
-
-fn scene(src: &str) -> Residual {
-    compile(src, &track()).unwrap_or_else(|e| panic!("{}", e.render(src)))
+fn scene(body: &str) -> Residual {
+    try_scene(body).unwrap_or_else(|e| panic!("{}", e.render(&format!("{INPUTS}{body}"))))
 }
 
 fn distance(residual: &Residual, position: [f32; 3], time: f32) -> f32 {
-    let tables = residual.tabulate(&track(), &features).unwrap();
-    residual.distance(position, time, &features, &tables)
+    residual.distance(&scene::givens(position, time))
 }
 
-const SPHERE: &str = "radius = 1.5; length p - radius";
+const SPHERE: &str = "radius = 1.5; provide length in.p - radius";
 
 const BOX: &str = "
     b = (1.0, 0.5, 0.25);
-    q = abs p - b;
-    length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0
+    q = abs in.p - b;
+    provide length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0
 ";
 
 #[test]
@@ -77,17 +76,16 @@ fn box_distances() {
 
 #[test]
 fn stages_follow_dependencies() {
-    let residual = scene("wobble = sin t * bass t; length p - (1.0 + 2.0) - wobble");
+    let residual = scene("wobble = sin in.t * in.t; provide length in.p - (1.0 + 2.0) - wobble");
     let program = &residual.program;
     let stage_of = |printed: &str| {
         let found = program.nodes.iter().find(|n| describe(n) == printed);
         found.unwrap_or_else(|| panic!("no node {printed}")).stage
     };
-    assert_eq!(stage_of("t"), Stage::Frame);
+    assert_eq!(stage_of("t.0"), Stage::Frame);
     assert_eq!(stage_of("sin"), Stage::Frame);
-    assert_eq!(stage_of("bass"), Stage::Frame);
     assert_eq!(stage_of("mul"), Stage::Frame);
-    assert_eq!(stage_of("p.x"), Stage::Pixel);
+    assert_eq!(stage_of("p.0"), Stage::Pixel);
     assert_eq!(stage_of("length"), Stage::Pixel);
     // `1.0 + 2.0` is folded: no `add` is left, and the only constant is its sum.
     assert!(program.nodes.iter().all(|n| describe(n) != "add"));
@@ -100,33 +98,13 @@ fn stages_follow_dependencies() {
     assert_eq!(constants, ["3"]);
     assert_eq!(program.nodes[program.result].stage, Stage::Pixel);
     let got = distance(&residual, [3.0, 4.0, 0.0], 0.5);
-    let want = 5.0 - 3.0 - 0.5_f32.sin() * 1.0;
+    let want = 5.0 - 3.0 - 0.5_f32.sin() * 0.5;
     assert!((got - want).abs() < TOLERANCE);
 }
 
 #[test]
-fn a_filtered_feature_is_a_frame_node_over_a_track_program() {
-    let residual = scene("length p - smooth 0.1 bass t");
-    let program = &residual.program;
-    let filtered = program
-        .nodes
-        .iter()
-        .find(|n| matches!(n.op, Op::Filtered(_)))
-        .unwrap();
-    assert_eq!(filtered.stage, Stage::Frame);
-    let signal = &residual.signals[0].program;
-    assert_eq!(signal.nodes[signal.result].stage, Stage::Track);
-    assert!(
-        signal
-            .nodes
-            .iter()
-            .any(|n| matches!(n.op, Op::Given(Role::SignalTime)))
-    );
-}
-
-#[test]
 fn shared_nodes_are_one_node() {
-    // `q` is substituted three times; each component of it is one node.
+    // `q` is used three times; each component of it is one node.
     let cube = scene(BOX);
     let subs = cube
         .program
@@ -135,67 +113,143 @@ fn shared_nodes_are_one_node() {
         .filter(|n| describe(n) == "sub")
         .count();
     assert_eq!(subs, 3);
+    // `a` is used twice and is one `length`.
+    let shared = scene("a = length in.p; provide a * a + a");
+    let lengths = shared
+        .program
+        .nodes
+        .iter()
+        .filter(|n| describe(n) == "length")
+        .count();
+    assert_eq!(lengths, 1);
 }
 
 #[test]
-fn errors_point_at_the_source() {
-    let failing = |src: &str| match compile(src, &track()) {
-        Err(error) => {
-            let (span, message) = error.located().remove(0);
-            (message, span.map(|s| src[s].to_string()))
-        }
-        Ok(_) => panic!("{src} compiled"),
+fn the_stage_of_an_input_is_its_sources() {
+    let mut sources = sources_of(&scene::module());
+    for source in &mut sources {
+        source.stage = Stage::Frame;
+    }
+    let compiled = compile(&format!("{INPUTS}provide length in.p"), &sources).unwrap();
+    let program = &compiled.residual.program;
+    assert_eq!(program.nodes[program.result].stage, Stage::Frame);
+}
+
+#[test]
+fn errors_say_what_they_found() {
+    let failing = |body: &str| match try_scene(body) {
+        Err(error) => error,
+        Ok(_) => panic!("{body} compiled"),
     };
-    let (message, at) = failing("f = x => x; length p - f");
-    assert_eq!(message, "type of x unknown; write (x : type) =>");
-    assert_eq!(at.as_deref(), Some("x"));
-    let (message, at) = failing("dot p (1.0, 2.0)");
-    assert_eq!(message, "dot takes no numbers of sizes 3, 2");
-    assert_eq!(at.as_deref(), Some("dot"));
-    let (message, _) = failing("1.0 2.0");
-    assert_eq!(message, "expected a function, found Num 1");
-    let (message, at) = failing("bass p.0");
-    assert_eq!(message, "bass read at a time that depends on p");
-    assert_eq!(at.as_deref(), Some("bass"));
-    let (message, _) = failing("p");
-    assert_eq!(message, "a distance is a Num 1, found Num 3");
+    assert!(matches!(
+        failing("provide dot in.p (1.0, 2.0)"),
+        CompileError::Check { .. }
+    ));
+    assert!(matches!(failing("provide 1.0 +"), CompileError::Syntax(_)));
+    let error = failing("provide in.p");
+    assert!(
+        matches!(error, CompileError::NotOneNumber { .. }),
+        "{error}"
+    );
+    let error = failing("provide (x :: Num) => x");
+    assert!(
+        matches!(error, CompileError::NotOneNumber { .. }),
+        "{error}"
+    );
+    let error = failing("provide 1.0 | 2.0");
+    assert!(
+        matches!(error, CompileError::NotOneNumber { .. }),
+        "{error}"
+    );
+    let error = failing("q = given (s: Num); provide q.s");
+    assert_eq!(error.to_string(), "no source for input s");
 }
 
 #[test]
 fn frame_stage_runs_without_a_position() {
-    let residual = scene("length p - (t + treble t)");
-    let tables = Tables {
-        step_seconds: 1.0,
-        values: vec![],
-        handles: vec![],
+    let residual = scene("provide length in.p - (in.t + 10.0)");
+    let values = residual.frame(&scene::givens([0.0; 3], 1.0));
+    let position = |name: &str| {
+        let found = residual
+            .program
+            .nodes
+            .iter()
+            .position(|n| describe(n) == name);
+        found.unwrap_or_else(|| panic!("no node {name}"))
     };
-    let values = residual.frame(1.0, &features, &tables);
-    let add = residual
-        .program
-        .nodes
-        .iter()
-        .position(|n| describe(n) == "add")
-        .unwrap();
-    assert_eq!(values[add], [11.0]);
-    let length = residual
-        .program
-        .nodes
-        .iter()
-        .position(|n| describe(n) == "length")
-        .unwrap();
-    assert!(values[length].is_empty());
+    assert_eq!(values[position("add")], [11.0]);
+    assert!(values[position("length")].is_empty());
 }
 
-/// A node's op in a word: a builtin's name, a given as printed, a constant's value.
-fn describe(node: &nagelfluh::residual::Node) -> String {
+/// A node's op in a word: a primitive's name, an input as `label.component`, a constant's value.
+fn describe(node: &Node) -> String {
     match &node.op {
-        Op::Builtin(b) => b.name.to_string(),
-        Op::Given(Role::Pixel {
-            name, component, ..
-        }) => format!("{name}.{}", ["x", "y", "z"][*component]),
-        Op::Given(Role::Frame { name, .. }) => name.to_string(),
-        Op::Sample(name) => name.to_string(),
+        Op::Primitive(primitive) => primitive.name().to_owned(),
+        Op::Input(input) => format!("{}.{}", input.label, input.component),
         Op::Constant(x) => x.to_string(),
         other => format!("{other:?}"),
+    }
+}
+
+/// The scene run directly on values of its inputs, not lowered.
+fn direct(body: &str, position: [f32; 3], time: f32) -> f32 {
+    let parsed = parse_file(&format!("{INPUTS}{body}"), &core_environment()).unwrap();
+    let numbers: Vec<_> = position.iter().map(|&x| number(f64::from(x), 0)).collect();
+    let p = field("p", 0, &tuple(&numbers).unwrap()).unwrap();
+    let t = field("t", 0, &number(f64::from(time), 0)).unwrap();
+    let input = tuple(&[p, t]).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[input])).unwrap();
+    let value = ran.value.expect("the run finishes");
+    let (literal, ()) = value.get::<Literal<Number>>().expect("a number");
+    literal.value.0 as f32
+}
+
+/// A scalar expression over the inputs: arithmetic, vectors built and reduced, components of
+/// componentwise results, and a function applied, which shares its argument.
+fn expression() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        (0..3usize).prop_map(|i| format!("in.p.{i}")),
+        Just("in.t".to_owned()),
+        (-20..20i32).prop_map(|k| format!("{:?}", f64::from(k) / 4.0)),
+    ];
+    leaf.prop_recursive(4, 32, 3, |inner| {
+        let pair = (inner.clone(), inner.clone());
+        let triple = (inner.clone(), inner.clone(), inner.clone());
+        prop_oneof![
+            (pair.clone(), prop_oneof![Just("+"), Just("-"), Just("*")])
+                .prop_map(|((a, b), op)| format!("({a} {op} {b})")),
+            (pair.clone(), prop_oneof![Just("min"), Just("max")])
+                .prop_map(|((a, b), f)| format!("({f} ({a}) ({b}))")),
+            (
+                inner.clone(),
+                prop_oneof![Just("sin"), Just("cos"), Just("abs"), Just("-")]
+            )
+                .prop_map(|(a, f)| format!("({f} ({a}))")),
+            triple
+                .clone()
+                .prop_map(|(a, b, c)| format!("(length ({a}, {b}, {c}))")),
+            (pair.clone(), pair.clone())
+                .prop_map(|((a, b), (c, d))| format!("(dot ({a}, {b}) ({c}, {d}))")),
+            (triple, 0..3usize, inner.clone())
+                .prop_map(|((a, b, c), i, d)| format!("((max ({a}, {b}, {c}) ({d})).{i})")),
+            inner.prop_map(|a| format!("(((x :: Num) => x * x + x) ({a}))")),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    #[test]
+    fn the_residual_program_computes_what_the_scene_computes(
+        body in expression(),
+        position in prop::array::uniform3(-3.0f32..3.0),
+        time in 0.0f32..10.0,
+    ) {
+        let body = format!("provide {body}");
+        let lowered = distance(&scene(&body), position, time);
+        let want = direct(&body, position, time);
+        let scale = want.abs().max(1.0);
+        prop_assert!((lowered - want).abs() <= TOLERANCE * scale, "{body}: {lowered} want {want}");
     }
 }
