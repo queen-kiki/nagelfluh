@@ -21,9 +21,9 @@ use crate::{
     builtin::declared_parameters,
     host::Host,
     kernel::{
-        BaseType, Boxed, Builtin, Closure, FilterFunction, FindingKind, Identities, Iterate,
-        Literal, Named, Number, OpaqueType, Program, Severity, Term, Text, alternatives, apply,
-        base_type, cod, dom, evaluate, get, nothing, sum, tuple, unknowns, unknowns_in,
+        BaseType, Boxed, Builtin, Closure, FindingKind, Identities, Iterate, Literal, Named,
+        Number, OpaqueType, Program, Severity, Term, Text, alternatives, apply, base_type, cod,
+        dom, evaluate, get, nothing, sum, tuple, unknowns, unknowns_in,
     },
     parse::{
         ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob, OutlineValue,
@@ -1560,10 +1560,7 @@ pub fn kind_of(type_of: &Term) -> NodeKind {
     let number =
         |a: &Term| a.get::<BaseType<Number>>().is_some() || a.get::<Literal<Number>>().is_some();
     let function = |a: &Term| {
-        a.get::<Closure>().is_some()
-            || a.get::<Builtin>().is_some()
-            || a.get::<FilterFunction>().is_some()
-            || a.get::<Iterate>().is_some()
+        a.get::<Closure>().is_some() || a.get::<Builtin>().is_some() || a.get::<Iterate>().is_some()
     };
     let labelled = |a: &Term| {
         a.get::<Boxed>()

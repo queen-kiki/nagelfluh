@@ -251,22 +251,6 @@ impl<'i, 's> Lowering<'i, 's> {
                 let index = self.knob(span, value, &settings)?;
                 Ok(self.push(Op::Knob { index, value }, vec![], 1, Stage::Frame))
             }
-            View::Filtered {
-                signal_id,
-                filter,
-                parameters,
-                signal,
-                signal_time,
-                time,
-            } => {
-                let time = self.time(&time, filter.name())?;
-                let index = match self.shared.signal_of.get(&signal_id) {
-                    Some(&index) => index,
-                    None => self.lower_signal(filter, &parameters, &signal, signal_time)?,
-                };
-                let stage = self.nodes[time].stage.max(Stage::Frame);
-                Ok(self.push(Op::Filtered(index), vec![time], 1, stage))
-            }
             View::Opened { value, inputs } => self.lower_function(&value, &inputs),
             View::Function(found) => Err(LowerError::Function { found }),
             View::Sum(found) => Err(LowerError::Sum { found }),
@@ -440,6 +424,36 @@ impl<'i, 's> Lowering<'i, 's> {
         Ok(index)
     }
 
+    /// A filter's signal read at a time: the arguments are the filter's numbers, the signal as
+    /// a function of its time, and the time.
+    fn lower_filtered(
+        &mut self,
+        filter: Arc<dyn Filter>,
+        arguments: &[Value],
+    ) -> Result<NodeId, LowerError> {
+        let no_signal = |found: &Value| LowerError::NotANumber {
+            found: found.describe(),
+        };
+        let [parameters @ .., signal, time] = arguments else {
+            let primitive = filter.name().to_owned();
+            let widths = vec![1; arguments.len()];
+            return Err(LowerError::Mismatch { primitive, widths });
+        };
+        let View::Opened { value, inputs } = signal.view() else {
+            return Err(no_signal(signal));
+        };
+        let [signal_time] = inputs[..] else {
+            return Err(no_signal(signal));
+        };
+        let time = self.time(time, filter.name())?;
+        let index = match self.shared.signal_of.get(&value.id()) {
+            Some(&index) => index,
+            None => self.lower_signal(filter, parameters, &value, signal_time)?,
+        };
+        let stage = self.nodes[time].stage.max(Stage::Frame);
+        Ok(self.push(Op::Filtered(index), vec![time], 1, stage))
+    }
+
     /// The signal of a filter: its parameters, and its program lowered on its own over the
     /// signal time.
     fn lower_signal(
@@ -570,6 +584,9 @@ impl<'i, 's> Lowering<'i, 's> {
     ) -> Result<NodeId, LowerError> {
         if primitive.result_type().is_some() {
             return self.lower_apply(primitive, arguments);
+        }
+        if let Some(filter) = primitive.filter() {
+            return self.lower_filtered(filter, arguments);
         }
         if primitive.supplied()
             && let [time] = arguments

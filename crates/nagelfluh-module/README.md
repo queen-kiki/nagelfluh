@@ -25,8 +25,9 @@ whole-track values, remembered by the declaration, its arguments and its inputs'
 numbers before the parameter of function type, the signal, then the time it is read at), and
 `supplied` (the host supplies the value per frame; the language never computes it).
 
-Types are data (`Type`: `Num w` for w numbers, a module's base type by name, functions). Numbers
-are `f64`.
+Types are data (`Type`: `Num w` for w numbers, a module's base type by name, functions). A
+parameter that is a function from numbers to numbers takes a function of the program; the
+language hands it on as data, not as something to call. Numbers are `f64`.
 
 Editor metadata is plain data the language ignores: per parameter a `Control` (label, bounds,
 step, unit, default, options, tooltip), and per declaration a tooltip and a `ColourRole`.

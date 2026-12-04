@@ -10,6 +10,9 @@
 //! atoms are on several levels is `MixedLevels` and gives `!`, widths it does not take are
 //! `WrongWidths` and give `!`.
 //!
+//! A filter is a builtin whose host says so (`Primitive::filter`): the kernel knows only that
+//! its numbers must be known before any input.
+//!
 //! One definition, three behaviours, per component (or per whole vector when the primitive is not
 //! componentwise): number literals compute to a literal on their level (when the result is
 //! numbers and the host does not supply it); a base type among them gives the result's base type
@@ -34,6 +37,7 @@ use super::{
     findings::{Applied, FindingKind, record},
     fitting::part,
     hole::Hole,
+    knob::Knob,
     level::levels,
     lift::lift_normal_form,
     literal::{BaseType, Literal},
@@ -45,6 +49,21 @@ use super::{
     term::{Symbol, Term, instance_of},
     tuple::tuple,
 };
+
+/// A function a builtin takes as a parameter: how many numbers it is applied to and how many
+/// it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FunctionShape {
+    pub takes: usize,
+    pub gives: usize,
+}
+
+/// What a filter computes over a whole signal. Implemented by the host.
+pub trait Filter: Debug + Send + Sync {
+    fn name(&self) -> &str;
+    /// The filtered signal of `input`, sampled every `step_seconds`, one value per sample.
+    fn run(&self, parameters: &[f32], step_seconds: f32, input: &[f32]) -> Vec<f32>;
+}
 
 /// What a builtin computes on numbers. Implemented by the host (a module's constant); `Any`, so
 /// a host reads back what it put in (its WGSL, say).
@@ -72,9 +91,20 @@ pub trait Primitive: Any + Debug + Send + Sync {
     fn parameter_type(&self, _index: usize) -> Option<Term> {
         None
     }
-    /// How many numbers the function that parameter `index` takes is applied to, when the
-    /// parameter is a function of numbers; `None` otherwise. The default: no parameter is.
-    fn parameter_function(&self, _index: usize) -> Option<usize> {
+    /// The shape of the function parameter `index` takes, when the parameter is a function of
+    /// numbers; `None` otherwise. The default: no parameter is.
+    fn parameter_function(&self, _index: usize) -> Option<FunctionShape> {
+        None
+    }
+    /// Whether parameter `index` must be known when the program runs, before any input: number
+    /// literals and knobs. One that depends on an input is `ParameterNotKnown`. The default: no.
+    fn parameter_known(&self, _index: usize) -> bool {
+        false
+    }
+    /// The filter this is, when its result is a signal filtered over the whole track: its
+    /// parameters are numbers known before any input, then the signal, a function of time,
+    /// then the time it is read at. The default: none.
+    fn filter(&self) -> Option<Arc<dyn Filter>> {
         None
     }
     /// The type atom, on level 1, of the result when it is one value of a base type that is not
@@ -275,9 +305,13 @@ fn with_functions_opened(
         .any(|a| type_like(&a));
     let mut opened = Vec::with_capacity(arguments.len());
     for (index, argument) in arguments.iter().enumerate() {
+        if !on_types && primitive.parameter_known(index) && !known_before_inputs(argument) {
+            record(FindingKind::ParameterNotKnown);
+            return Ok(None);
+        }
         let value = match primitive.parameter_function(index) {
-            Some(takes) if on_types => open_type(argument, takes, level)?,
-            Some(takes) => open(argument, takes, level)?,
+            Some(shape) if on_types => open_type(argument, shape, level)?,
+            Some(shape) => open(argument, shape, level)?,
             None => argument.clone(),
         };
         if value == nothing() {
@@ -286,6 +320,13 @@ fn with_functions_opened(
         opened.push(value);
     }
     Ok(Some(opened))
+}
+
+/// Whether every atom of `argument` is known when the program runs, before any input: a
+/// literal or a knob.
+fn known_before_inputs(argument: &Term) -> bool {
+    let known = |a: &Term| a.get::<Literal<Number>>().is_some() || a.get::<Knob>().is_some();
+    alternatives(argument).iter().flatten().all(known)
 }
 
 /// The atoms of an argument, which is one alternative.

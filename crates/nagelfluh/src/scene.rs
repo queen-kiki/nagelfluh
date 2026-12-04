@@ -376,11 +376,7 @@ fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     };
     let value = Value::new(term);
     match value.view() {
-        View::Number(_)
-        | View::Input(_)
-        | View::Loop { .. }
-        | View::Knob { .. }
-        | View::Filtered { .. } => Ok(value),
+        View::Number(_) | View::Input(_) | View::Loop { .. } | View::Knob { .. } => Ok(value),
         View::Computed { primitive, .. } if primitive.result_type().is_none() => Ok(value),
         _ => Err(CompileError::NotOneNumber {
             found: value.describe(),

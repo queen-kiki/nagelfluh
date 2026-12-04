@@ -3,17 +3,15 @@
 //! a handle (an unknown value of a base type the language cannot look into, by identity), a
 //! computed node (a primitive on values, maybe one component of a vector result, maybe one value
 //! of such a base type), a number of
-//! the final state of a loop, a knob, a filtered signal read at a time, a function a primitive
-//! was given, or something lowering
+//! the final state of a loop, a knob, a function a primitive was given, or something lowering
 //! does not take, said as printed. The residual program sees values only
 //! through this module; a different kernel provides the same `Value` and `View`.
 
 use std::{ops::Range, sync::Arc};
 
 use crate::kernel::{
-    Boxed, Builtin, Closure, Computed, Filter, FilterFunction, Filtered, Iterate, Knob, Literal,
-    LoopOutput, Named, Number, OpaqueType, Opened, Primitive, Term, Text, Unknown, alternatives,
-    num_type,
+    Boxed, Builtin, Closure, Computed, Iterate, Knob, Literal, LoopOutput, Named, Number,
+    OpaqueType, Opened, Primitive, Term, Text, Unknown, alternatives, num_type,
 };
 
 /// A value: a normal form of the kernel. Cheap to clone; shared by reference.
@@ -55,16 +53,6 @@ pub enum View {
         span: Range<usize>,
         value: f32,
         settings: Vec<(String, Setting)>,
-    },
-    /// A filtered signal read at `time`. `signal_id` is the same for every read of one filtered
-    /// signal while it is alive; `signal` is the signal's value at the input `signal_time`.
-    Filtered {
-        signal_id: usize,
-        filter: Arc<dyn Filter>,
-        parameters: Vec<Value>,
-        signal: Value,
-        signal_time: u64,
-        time: Value,
     },
     /// A function a primitive was given, as its value on the inputs `inputs`, one number each.
     Opened {
@@ -153,19 +141,6 @@ fn atom_view(atom: Term) -> View {
             settings: settings_of(&knob.settings),
         };
     }
-    if let Some((filtered, children)) = atom.get::<Filtered>() {
-        let [parameters, signal, fresh, time] = children;
-        let parameters = alternatives(parameters).into_iter().flatten().map(Value);
-        let signal_time = fresh.get::<Unknown>().map_or(0, |(u, ())| u.identity);
-        return View::Filtered {
-            signal_id: signal.address(),
-            filter: filtered.filter.clone(),
-            parameters: parameters.collect(),
-            signal: Value(signal.clone()),
-            signal_time,
-            time: Value(time.clone()),
-        };
-    }
     if let Some((Opened, children)) = atom.get::<Opened>() {
         let (value, inputs) = Opened::parts(children);
         return View::Opened {
@@ -205,8 +180,7 @@ fn atom_view(atom: Term) -> View {
     }
     let function = atom.get::<Closure>().is_some()
         || atom.get::<Builtin>().is_some()
-        || atom.get::<Iterate>().is_some()
-        || atom.get::<FilterFunction>().is_some();
+        || atom.get::<Iterate>().is_some();
     if function {
         return View::Function(atom.to_string());
     }

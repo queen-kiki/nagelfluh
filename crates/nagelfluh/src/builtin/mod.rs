@@ -9,9 +9,9 @@
 //!   give the result width, a value of a base type one atom;
 //! - a parameter that is a function from numbers to numbers takes a function, which the kernel
 //!   opens on fresh numbers (`kernel/opened.rs`); its width is one atom;
-//! - a constant with a `filter` realisation is a filter function over a host's `Filter`: the
-//!   numbers before its function parameter are the filter's, the signal is the function, the
-//!   time the last.
+//! - a constant with a `filter` realisation is such a builtin that says it is a filter
+//!   (`Primitive::filter`): the numbers before its function parameter are the filter's and must
+//!   be known before any input, the signal is the function, the time the last.
 //!
 //! Givens and definitions are not values of the bridge: givens are written `given T` in a
 //! program, definitions are loaded by the host as source text. What the kernel cannot take is
@@ -26,8 +26,8 @@ use nagelfluh_module::{
 
 use crate::{
     kernel::{
-        Builtin, Filter, FilterFunction, Finding, OpaqueType, Primitive, PrimitiveError, Term,
-        builtin, filter_function, opaque_type,
+        Builtin, Filter, Finding, FunctionShape, OpaqueType, Primitive, PrimitiveError, Term,
+        builtin, opaque_type,
     },
     parse::SyntaxError,
 };
@@ -40,9 +40,11 @@ pub struct ModuleConstant {
     pub name: String,
     pub constant: Constant,
     pub parameter_types: Vec<Option<Term>>,
-    /// For each parameter that is a function of numbers, how many it takes.
-    pub parameter_functions: Vec<Option<usize>>,
+    /// For each parameter that is a function of numbers, its shape.
+    pub parameter_functions: Vec<Option<FunctionShape>>,
     pub result_type: Option<Term>,
+    /// Its `filter` realisation, when it has one.
+    pub filter: Option<Arc<dyn Filter>>,
 }
 
 impl std::fmt::Debug for ModuleConstant {
@@ -135,8 +137,18 @@ impl Primitive for ModuleConstant {
         self.parameter_types.get(index).cloned().flatten()
     }
 
-    fn parameter_function(&self, index: usize) -> Option<usize> {
+    fn parameter_function(&self, index: usize) -> Option<FunctionShape> {
         self.parameter_functions.get(index).copied().flatten()
+    }
+
+    /// A filter's numbers, the parameters before its signal.
+    fn parameter_known(&self, index: usize) -> bool {
+        let signal = self.parameter_functions.iter().position(Option::is_some);
+        self.filter.is_some() && signal.is_some_and(|signal| index < signal)
+    }
+
+    fn filter(&self) -> Option<Arc<dyn Filter>> {
+        self.filter.clone()
     }
 
     fn result_type(&self) -> Option<Term> {
@@ -152,11 +164,14 @@ fn width_of(ty: &Type) -> Option<usize> {
     }
 }
 
-/// How many numbers a function of numbers to numbers takes; `None` for any other type.
-fn function_of_numbers(ty: &Type) -> Option<usize> {
+/// The shape of a function from numbers to numbers; `None` for any other type.
+fn function_of_numbers(ty: &Type) -> Option<FunctionShape> {
     match ty {
         Type::Function { parameter, result } => match (&**parameter, &**result) {
-            (Type::Num(takes), Type::Num(_)) => Some(*takes),
+            (Type::Num(takes), Type::Num(gives)) => Some(FunctionShape {
+                takes: *takes,
+                gives: *gives,
+            }),
             _ => None,
         },
         _ => None,
@@ -168,30 +183,10 @@ pub fn wgsl_of(primitive: &dyn Primitive) -> Option<&str> {
     module_constant(primitive)?.wgsl()
 }
 
-/// A constant with a filter realisation, as a kernel `Filter`, and its declaration.
-pub struct ModuleFilter {
-    pub name: String,
-    pub numbers: usize,
-    pub run: FilterRun,
-    pub constant: Constant,
-}
-
-/// The module filter a filter is, when it is one.
-pub fn module_filter(filter: &dyn Filter) -> Option<&ModuleFilter> {
-    let any: &dyn std::any::Any = filter;
-    any.downcast_ref::<ModuleFilter>()
-}
-
-/// The declared parameters of a builtin or filter that holds no argument yet and is a module's
-/// constant: what an editor shows as its rows.
-pub fn declared_parameters(value: &Term) -> Option<&[nagelfluh_module::Parameter]> {
-    if let Some((builtin, held)) = value.get::<Builtin>() {
-        let constant = module_constant(builtin.primitive.as_ref()).filter(|_| held.is_empty())?;
-        return Some(&constant.constant.parameters);
-    }
-    let (function, held) = value.get::<FilterFunction>()?;
-    let filter = module_filter(function.filter.as_ref()).filter(|_| held.is_empty())?;
-    Some(&filter.constant.parameters)
+/// A constant's `filter` realisation as a kernel `Filter`.
+struct ModuleFilter {
+    name: String,
+    run: FilterRun,
 }
 
 impl std::fmt::Debug for ModuleFilter {
@@ -205,13 +200,17 @@ impl Filter for ModuleFilter {
         &self.name
     }
 
-    fn parameters(&self) -> usize {
-        self.numbers
-    }
-
     fn run(&self, parameters: &[f32], step_seconds: f32, input: &[f32]) -> Vec<f32> {
         (self.run)(parameters, step_seconds, input)
     }
+}
+
+/// The declared parameters of a builtin that holds no argument yet and is a module's constant:
+/// what an editor shows as its rows.
+pub fn declared_parameters(value: &Term) -> Option<&[nagelfluh_module::Parameter]> {
+    let (builtin, held) = value.get::<Builtin>()?;
+    let constant = module_constant(builtin.primitive.as_ref()).filter(|_| held.is_empty())?;
+    Some(&constant.constant.parameters)
 }
 
 /// Why a declaration of a module is not a value of the kernel.
@@ -275,9 +274,6 @@ pub type BaseTypes<'a> = &'a dyn Fn(&str) -> Option<Term>;
 pub fn member(module: &str, declaration: &Declaration, types: BaseTypes) -> Result<Term, Unmapped> {
     match &declaration.kind {
         Kind::Type => Ok(opaque_type(module, &declaration.name, 1)),
-        Kind::Constant(constant) if constant.realisations.filter.is_some() => {
-            as_filter(&declaration.name, constant)
-        }
         Kind::Constant(constant) => as_builtin(module, &declaration.name, constant, types),
         Kind::Given(_) => Err(Unmapped::Given),
         Kind::Definition { .. } => Err(Unmapped::Definition),
@@ -290,7 +286,7 @@ fn as_builtin(
     constant: &Constant,
     types: BaseTypes,
 ) -> Result<Term, Unmapped> {
-    let parameter_functions: Vec<Option<usize>> = constant
+    let parameter_functions: Vec<Option<FunctionShape>> = constant
         .parameters
         .iter()
         .map(|p| function_of_numbers(&p.ty))
@@ -306,15 +302,25 @@ fn as_builtin(
         .collect::<Result<Vec<_>, _>>()?;
     let result_type = type_atom(&constant.result, "result", types)?;
     let realisations = &constant.realisations;
+    if realisations.filter.is_some() && !filter_shaped(constant) {
+        return Err(Unmapped::FilterShape);
+    }
     let realised = match result_type {
         Some(_) => realisations.track.is_some(),
         None => {
-            realisations.frame.is_some() || realisations.fold.is_some() || realisations.supplied
+            realisations.frame.is_some()
+                || realisations.fold.is_some()
+                || realisations.supplied
+                || realisations.filter.is_some()
         }
     };
     if !realised {
         return Err(Unmapped::NoRealisation);
     }
+    let filter = realisations.filter.clone().map(|run| {
+        let name = name.to_owned();
+        Arc::new(ModuleFilter { name, run }) as Arc<dyn Filter>
+    });
     Ok(builtin(Arc::new(ModuleConstant {
         module: module.to_owned(),
         name: name.to_owned(),
@@ -322,6 +328,7 @@ fn as_builtin(
         parameter_types,
         parameter_functions,
         result_type,
+        filter,
     })))
 }
 
@@ -338,27 +345,17 @@ fn type_atom(ty: &Type, parameter: &str, types: BaseTypes) -> Result<Option<Term
     }
 }
 
-/// Numbers, then one function from a number to a number, then the time.
-fn as_filter(name: &str, constant: &Constant) -> Result<Term, Unmapped> {
+/// Whether the parameters are numbers, then one function from a number to a number, then the
+/// time.
+fn filter_shaped(constant: &Constant) -> bool {
     let types: Vec<&Type> = constant.parameters.iter().map(|p| &p.ty).collect();
-    let Some((time, before)) = types.split_last() else {
-        return Err(Unmapped::FilterShape);
-    };
-    let Some((signal, numbers)) = before.split_last() else {
-        return Err(Unmapped::FilterShape);
-    };
     let one = Type::num(1);
-    let shaped = **time == one
-        && **signal == Type::function(one.clone(), one.clone())
-        && numbers.iter().all(|t| **t == one);
-    let run = constant.realisations.filter.clone();
-    match run {
-        Some(run) if shaped => Ok(filter_function(Arc::new(ModuleFilter {
-            name: name.to_owned(),
-            numbers: numbers.len(),
-            run,
-            constant: constant.clone(),
-        }))),
-        _ => Err(Unmapped::FilterShape),
+    match types.as_slice() {
+        [numbers @ .., signal, time] => {
+            **time == one
+                && **signal == Type::function(one.clone(), one.clone())
+                && numbers.iter().all(|t| **t == one)
+        }
+        _ => false,
     }
 }

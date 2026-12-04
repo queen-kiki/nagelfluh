@@ -12,7 +12,6 @@ use super::{
     builtin::{Builtin, apply_builtin},
     closure::Closure,
     evaluation::{EvalError, spend_application, with_budget},
-    filter::{FilterFunction, apply_filter},
     findings::{Applied, in_body},
     fitting::part,
     iterate::{Iterate, apply_iterate},
@@ -43,8 +42,6 @@ pub(super) enum Shape<'a> {
     Builtin(&'a Builtin, &'a [Term]),
     /// `iterate` and the arguments it holds.
     Iterate(&'a [Term]),
-    /// A filter and the arguments it holds.
-    Filter(&'a FilterFunction, &'a [Term]),
     /// A single atom that is not a function.
     Other,
     /// Two or more atoms.
@@ -60,9 +57,6 @@ pub(super) fn shape(alternative: &[Term]) -> Shape<'_> {
             }
             if let Some((Iterate, held)) = atom.get::<Iterate>() {
                 return Shape::Iterate(held);
-            }
-            if let Some((filter, held)) = atom.get::<FilterFunction>() {
-                return Shape::Filter(filter, held);
             }
             match atom.get::<Builtin>() {
                 Some((builtin, held)) => Shape::Builtin(builtin, held),
@@ -99,7 +93,6 @@ pub(super) fn apply_detailed(
             Shape::Function(closure) => apply_closure(closure, argument)?,
             Shape::Builtin(builtin, held) => apply_builtin(builtin, held, argument)?,
             Shape::Iterate(held) => apply_iterate(held, argument)?,
-            Shape::Filter(filter, held) => apply_filter(filter, held, argument)?,
             Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument, at_least)?,
         };
         merged = merged.merge(one)?;

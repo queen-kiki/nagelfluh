@@ -128,7 +128,7 @@ does not take `WrongWidths`; both errors, both give `!`. `substitute` computes a
 again once its parts are known. A computed unknown is interned (`intern.rs`, `Symbol::INTERNED`):
 one node per value, in a process-wide table that holds its nodes weakly, so two built from the
 same parts are the same node and equality of computed unknowns is a comparison of addresses. A
-primitive or filter is one instance (`Arc`), not a name: two modules with a constant of one name
+primitive is one instance (`Arc`), not a name: two modules with a constant of one name
 give different nodes, and the core's arithmetic is built once per process. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
 builtins is not applied side by side.
 
@@ -138,8 +138,15 @@ values are unknowns of it); a constant over numbers and values of base types (`T
 base type of that name among the module's members and those of the modules it requires) is a
 builtin: with a number result when it has a CPU realisation or the host supplies it, with a result
 of a base type when it has a `track` realisation. Its `widths` (else its declared widths, a value
-of a base type one atom) give the result width; a constant with a `filter` realisation is a filter
-function. Numbers cross the interface as `f64`. The arithmetic table's functions are `f32`
+of a base type or a function one atom) give the result width. A parameter that is a function
+from numbers to numbers (`Primitive::parameter_function`, its `FunctionShape` how many it takes
+and gives) takes its argument whole. Once the builtin holds every argument, each function among
+them is opened (`kernel/opened.rs`): applied once to fresh unknown numbers, the value and the
+fresh numbers kept in an `Opened` atom, so the result is a computed unknown holding the function
+as data; a function that does not give as many numbers is `NotOneNumber`. On types the function
+is applied to `Num` and counts as `Num`. A builtin whose other arguments have no level cannot
+tell types from values and opens on values. A constant with a `filter` realisation is such a
+builtin that says it is a filter (`Primitive::filter`). Numbers cross the interface as `f64`. The arithmetic table's functions are `f32`
 functions, as the shader computes: `modules/arithmetic.rs` rounds the arguments to `f32` and
 widens the exact result, so a constant folded by the kernel, a node computed per frame on the
 CPU and the same node in WGSL are one number (`tests/single.rs`, bit for bit against Rust's
@@ -181,13 +188,11 @@ known count unrolls on a budget of its own, `MAX_UNROLLED_APPLICATIONS` (2^20), 
   whose `Primitive` says `supplied`, which never computes, also not on literals, and gives a
   computed unknown of the feature and the time. `modules/track.rs` declares the features named by
   its caller and the filters.
-- A filter (`kernel/filter.rs`, `track.smooth seconds signal time`, `track.envelope attack
-  release signal time`) is an atom in function position over a host's `Filter`, like `iterate`;
-  the bridge makes one of a constant with a `filter` realisation. Its signal is
-  applied once to a fresh unknown time and kept; the value is a `Filtered` number holding the
-  filter, its parameters, that value, the fresh time and the time read. Parameters must be
-  literals or knobs (`ParameterNotKnown` otherwise); a signal value, time or parameter that is
-  not one number is `NotOneNumber`. On types it is `Num`.
+- A filter (`track.smooth seconds signal time`, `track.envelope attack release signal time`) is
+  a builtin with a function parameter, the signal, which is opened on a fresh unknown time; the
+  value is a computed unknown of the filter's numbers, the opened signal and the time read. Its
+  numbers must be literals or knobs (`Primitive::parameter_known`, `ParameterNotKnown`
+  otherwise); a signal that does not give one number is `NotOneNumber`. On types it is `Num`.
 - A knob (`kernel/knob.rs`, `knob 0.3 (min: 0.1, max: 0.6, step: 0.01, unit: "s", label: "size")`)
   is its own atom, identified by where it is written, holding its written value and the settings
   as a record. It lifts to `Num` and never folds.
@@ -288,6 +293,12 @@ takes an environment in place of the core's.
   definition's value is, the first such definition's name: the scene is run once providing a
   record of its result and its definitions, so a definition's value is the very term lowering
   meets.
+- A function a constant is given (`View::Opened`) is lowered once, over pixel inputs of its own
+  (one parameter named `x`, as wide as the function takes numbers), into `Program::functions`;
+  the constant reads it as an `Op::Function` node. `wgsl::emit_function` gives its WGSL, a
+  function of that parameter and the uniforms it reads; an emitted function holds only the pixel
+  nodes its result depends on. A filter's signal is not such a function: it is lowered as the
+  signal's program.
 - Lowering also gives the signals (`Residual::signals`: a filter, its parameters as numbers or
   knobs, a program of `Op::SignalTime` and the features, the knobs it reads) and the knobs
   (`Residual::knobs`: span, written value, `Control`). A feature is `Op::Feature`, a signal read
@@ -371,7 +382,7 @@ record, a whole-track value (a base type), a sum, `!`; a whole-track value takes
 its module declares for its type (`Host::colour_role`). A number or tuple of numbers can show a
 value per frame, a whole-track value whose role is `Signal` a curve. A value that is one
 application has a row per argument, each with its parameter's name, type and control (a
-builtin's or a module filter's from the module's declaration, another function's from its
+builtin's from the module's declaration, another function's from its
 domain, applied to an unknown of it for the next), and its feed: another node, a knob, a
 literal, the enclosing function's parameter, an expression as text, or a hole (`Missing`). Any
 other value is one node showing its text, with a row per definition, parameter, input and knob
@@ -427,9 +438,9 @@ editor shows them on the node.
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
           the alternatives view and within; programs, closures, application, arrows; unknowns;
-          builtins over a Primitive, computed unknowns, run types; iterate and loops; filters
-          over a Filter; knobs; holes; opaque base types; interning
-builtin/  a module's declarations as values: Primitives, Filters, opaque types
+          builtins over a Primitive, functions opened as data, computed unknowns, run types;
+          iterate and loops; knobs; holes; opaque base types; interning
+builtin/  a module's declarations as values: Primitives, opaque types
 host      where modules come from, their cache by content
 modules/  the arithmetic module and its table, the scene's inputs, a track (features, filters)
 parse/    surface syntax to programs, values to text, errors and findings rendered, the outline

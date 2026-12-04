@@ -12,6 +12,7 @@ use std::{
 
 use super::{
     alternatives::alternatives,
+    builtin::FunctionShape,
     evaluation::EvalError,
     findings::{FindingKind, record},
     iterate::step,
@@ -54,41 +55,46 @@ impl Opened {
     }
 }
 
-/// `function` opened on `takes` numbers on `level`: an `Opened` atom, or `!` with a finding when
-/// it does not give numbers there.
-pub(super) fn open(function: &Term, takes: usize, level: u32) -> Result<Term, EvalError> {
-    let fresh: Vec<Term> = (0..takes).map(|_| fresh_number(level)).collect();
+/// `function` opened on fresh numbers on `level`, as many as `shape` takes: an `Opened` atom, or
+/// `!` with a finding when it does not give as many numbers as `shape` gives.
+pub(super) fn open(function: &Term, shape: FunctionShape, level: u32) -> Result<Term, EvalError> {
+    let fresh: Vec<Term> = (0..shape.takes).map(|_| fresh_number(level)).collect();
     let fresh = tuple(&fresh)?;
     let value = step(function, &fresh)?;
     if value == nothing() {
         return Ok(nothing());
     }
-    if !gives_numbers(&value, is_number) {
+    if !gives_numbers(&value, shape.gives, is_number) {
         record(FindingKind::NotOneNumber);
         return Ok(nothing());
     }
     Ok(Term::new(Opened, [value, fresh]))
 }
 
-/// The type of `function` opened on `takes` numbers whose type is on `level`: that type, when
-/// the function takes them and gives numbers, else `!` with a finding.
-pub(super) fn open_type(function: &Term, takes: usize, level: u32) -> Result<Term, EvalError> {
+/// The type of `function` opened on numbers whose type is on `level`: that type, when the
+/// function takes as many as `shape` takes and gives as many as it gives, else `!` with a
+/// finding.
+pub(super) fn open_type(
+    function: &Term,
+    shape: FunctionShape,
+    level: u32,
+) -> Result<Term, EvalError> {
     let number = num_type(level);
-    let value = step(function, &tuple(&vec![number.clone(); takes])?)?;
+    let value = step(function, &tuple(&vec![number.clone(); shape.takes])?)?;
     if value == nothing() {
         return Ok(nothing());
     }
-    if !gives_numbers(&value, |atom| *atom == number) {
+    if !gives_numbers(&value, shape.gives, |atom| *atom == number) {
         record(FindingKind::NotOneNumber);
         return Ok(nothing());
     }
     Ok(number)
 }
 
-/// Whether `value` is one alternative of at least one atom, each a number by `is`.
-fn gives_numbers(value: &Term, is: impl Fn(&Term) -> bool) -> bool {
+/// Whether `value` is one alternative of `count` atoms, each a number by `is`.
+fn gives_numbers(value: &Term, count: usize, is: impl Fn(&Term) -> bool) -> bool {
     match alternatives(value).as_slice() {
-        [word] => !word.is_empty() && word.iter().all(is),
+        [word] => word.len() == count && word.iter().all(is),
         _ => false,
     }
 }
