@@ -157,7 +157,7 @@ fn the_kind_comes_from_the_type_and_a_modules_colour_role() {
     assert_eq!(kind_of(&three), NodeKind::Numbers { width: 3 });
     assert_eq!(kind_of(&sum(&[]).unwrap()), NodeKind::Nothing);
     let either = sum(&[number.clone(), opaque_type("data", "Sound", 1)]).unwrap();
-    assert_eq!(kind_of(&either), NodeKind::Sum);
+    assert_eq!(kind_of(&either), NodeKind::Sum { alternatives: 2 });
     assert_eq!(kind_of(&opaque_type("data", "Sound", 1)), NodeKind::Track);
     // A whole-track value takes the colour its module declares for its type.
     let graph = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
@@ -194,7 +194,9 @@ fn kind_from_type(ty: &str) -> NodeKind {
             width: t.split(", ").count(),
         },
         t if t.contains(": ") => NodeKind::Record,
-        t if t.contains(" | ") => NodeKind::Sum,
+        t if t.contains(" | ") => NodeKind::Sum {
+            alternatives: t.split(" | ").count(),
+        },
         _ => NodeKind::Track,
     }
 }

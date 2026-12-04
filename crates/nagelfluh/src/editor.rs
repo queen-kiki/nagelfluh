@@ -128,6 +128,8 @@ pub struct InputRow {
     pub span: Option<Span>,
     /// The check's findings within the argument.
     pub findings: Vec<NodeFinding>,
+    /// What the argument reads: the keys of the nodes and inputs, in order, once each.
+    pub reads: Vec<String>,
 }
 
 /// What feeds a row.
@@ -158,8 +160,10 @@ pub enum NodeKind {
     Record,
     /// A value of a base type the language cannot look into: a whole-track value.
     Track,
-    /// More than one alternative.
-    Sum,
+    /// More than one alternative: how many.
+    Sum {
+        alternatives: usize,
+    },
     /// `!`: no value, or a check that stopped.
     Nothing,
     Other,
@@ -462,12 +466,14 @@ impl Builder<'_> {
         scope: &[Bound],
         before: &[EditorNode],
     ) -> EditorNode {
+        let type_of = self.top_type(index);
+        let functions = only_functions(&type_of);
         let written = Written {
             key: definition.name.clone(),
             name_span: Some(definition.name_span.clone()),
             statement: definition.statement_span.clone(),
             value: &definition.value,
-            type_of: self.top_type(index),
+            type_of,
             index: Some(index),
         };
         let mut node = self.node(&written, scope);
@@ -476,6 +482,9 @@ impl Builder<'_> {
             prefix: self.source[..definition.statement_span.end].to_owned(),
             name: definition.name.clone(),
         });
+        if functions {
+            node.depends = read_depends(&node, before);
+        }
         node.inner = self.top_function(definition, index, scope, before);
         if let Some(arrow) = node.inner.as_ref().and_then(arrow_of) {
             node.ty = arrow;
@@ -836,6 +845,7 @@ impl Builder<'_> {
                     findings: self.findings_in(&field.span),
                     nested: None,
                     span: Some(field.span.clone()),
+                    reads: read_keys(&field.reads, scope),
                     ..read_row(label.clone(), self.feed(&field.form, &field.span, scope))
                 })
                 .collect();
@@ -865,6 +875,7 @@ impl Builder<'_> {
                     nested,
                     span: Some(argument.span.clone()),
                     findings: self.findings_in(&argument.span),
+                    reads: read_keys(&argument.reads, scope),
                 }
             })
             .collect()
@@ -1023,6 +1034,7 @@ impl Builder<'_> {
                 nested: None,
                 span: Some(knob.span.clone()),
                 findings: Vec::new(),
+                reads: Vec::new(),
             });
         }
         rows
@@ -1359,7 +1371,62 @@ fn read_row(name: String, feed: Feed) -> InputRow {
         nested: None,
         span: None,
         findings: Vec::new(),
+        reads: Vec::new(),
     }
+}
+
+/// Whether every alternative of a type is a function: a value whose stage is that of what it
+/// reads, not of the inputs its closures hold.
+fn only_functions(type_of: &Term) -> bool {
+    let words = alternatives(type_of);
+    !words.is_empty()
+        && words.iter().all(|word| {
+            let one = tuple(word).unwrap_or_else(|_| nothing());
+            kind_of(&one) == NodeKind::Function
+        })
+}
+
+/// The inputs a node depends on through what its rows read: the inputs themselves and the
+/// nodes in `before`.
+fn read_depends(node: &EditorNode, before: &[EditorNode]) -> Vec<String> {
+    let mut depends: Vec<String> = Vec::new();
+    let keys = node.inputs.iter().flat_map(|row| {
+        let fed = match &row.feed {
+            Feed::Node(key) => Some(key.clone()),
+            _ => None,
+        };
+        fed.into_iter().chain(row.reads.iter().cloned())
+    });
+    for key in keys {
+        let labels = match (
+            before.iter().find(|n| n.key == key),
+            key.strip_prefix(GIVEN),
+        ) {
+            (Some(read), _) => read.depends.clone(),
+            (None, Some(label)) => vec![label.to_owned()],
+            (None, None) => Vec::new(),
+        };
+        for label in labels {
+            if !depends.contains(&label) {
+                depends.push(label);
+            }
+        }
+    }
+    depends
+}
+
+/// The keys of what `names` read in `scope`: nodes and inputs, once each; parameters are none.
+fn read_keys(names: &[String], scope: &[Bound]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for name in names {
+        let bound = scope.iter().rev().find(|b| b.name() == name);
+        if let Some(Feed::Node(key)) = bound.map(Bound::feed)
+            && !keys.contains(&key)
+        {
+            keys.push(key);
+        }
+    }
+    keys
 }
 
 /// The labels of a record type with their shown types, those of its first alternative.
@@ -1484,7 +1551,11 @@ pub fn kind_of(type_of: &Term) -> NodeKind {
     let word = match words.as_slice() {
         [] => return NodeKind::Nothing,
         [word] => word,
-        _ => return NodeKind::Sum,
+        _ => {
+            return NodeKind::Sum {
+                alternatives: words.len(),
+            };
+        }
     };
     let number =
         |a: &Term| a.get::<BaseType<Number>>().is_some() || a.get::<Literal<Number>>().is_some();

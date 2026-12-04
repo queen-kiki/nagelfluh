@@ -84,6 +84,8 @@ pub struct Argument {
     pub form: ArgumentForm,
     pub call: Option<Box<Call>>,
     pub fields: Vec<(String, Argument)>,
+    /// The names it reads that it does not bind, in order, once each.
+    pub reads: Vec<String>,
 }
 
 /// What an argument is written as.
@@ -296,10 +298,13 @@ impl Writer<'_> {
     /// `span` without the white space at its ends.
     /// The argument `ast` written at `span`.
     fn argument(&self, ast: &Ast, span: Span) -> Argument {
+        let mut reads = Vec::new();
+        free_names(ast, &mut Vec::new(), &mut reads);
         Argument {
             form: argument_form(ast),
             call: self.call(ast).map(Box::new),
             fields: self.fields(ast),
+            reads,
             span,
         }
     }
