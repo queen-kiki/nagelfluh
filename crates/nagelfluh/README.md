@@ -130,18 +130,20 @@ one node per value, in a process-wide table that holds its nodes weakly, so two 
 same parts are the same node and equality of computed unknowns is a comparison of addresses. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
 builtins is not applied side by side.
 
-`builtin/` bridges a `nagelfluh_module::Module` to builtins: each `Constant` with number
-parameters and a CPU realisation; its typing rule gives the widths. The glue crate's numbers are
-`f32`; a result comes back as the `f64` of the `f32`'s shortest decimal. `modules/arithmetic.rs`
-builds the arithmetic module from the table `modules/arithmetic_table.rs` (name, kind, CPU
-function, WGSL); `core_environment()` holds its builtins.
+`builtin/` bridges a `nagelfluh_module::Module`'s declarations to values by their shape: a base
+type is an `OpaqueType` atom on level 1 (`kernel/opaque.rs`, holding no literal; its values are
+unknowns of it); a constant over numbers with a CPU realisation, or one the host supplies, is a
+builtin, its `widths` (else its declared widths) giving the result width; a constant with a
+`filter` realisation is a filter function. Numbers cross the interface as `f64`.
+`modules/arithmetic.rs` builds the arithmetic module from the table `modules/arithmetic_table.rs`
+(name, kind, CPU function, WGSL); `core_environment()` holds its builtins.
 
 ## Iterate
 
 `iterate n f z` (`kernel/iterate.rs`) applies `f` to `z`, `n` times; an atom in function
-position curried over three arguments, in `core_environment()`. It takes a function, which the
-bridge for a module's number constants does not map, so it is a kernel atom of its own. By what
-the count is:
+position curried over three arguments, in `core_environment()`. It stays a kernel atom: it is
+recursion, a former of the calculus that lowering turns into a loop, not something a host
+computes. By what the count is:
 
 - a number literal, whole and not negative: unrolled through the ordinary application, at most
   `MAX_UNROLL` (1024) steps; above, `TooManySteps`; not whole or negative, `CountNotWhole`;
@@ -161,15 +163,17 @@ known count unrolls on a budget of its own, `MAX_UNROLLED_APPLICATIONS` (2^20), 
 
 ## Features, filters and knobs
 
-- A feature of a track (`rms`, `mel_2`) is a builtin whose `Primitive` says `supplied`: it never
-  computes, also not on literals, and gives a computed unknown of the feature and the time
-  (`modules/features.rs`). Which features exist is the caller's list, given to `compile`.
-- A filter (`kernel/filter.rs`, `smooth seconds signal time`, `envelope attack release signal
-  time`) is an atom in function position over a host's `Filter`, like `iterate`. Its signal is
+- A feature of a track (`track.rms`, `track.mel_2`) is a constant the host supplies: a builtin
+  whose `Primitive` says `supplied`, which never computes, also not on literals, and gives a
+  computed unknown of the feature and the time. `modules/track.rs` declares the features named by
+  its caller and the filters.
+- A filter (`kernel/filter.rs`, `track.smooth seconds signal time`, `track.envelope attack
+  release signal time`) is an atom in function position over a host's `Filter`, like `iterate`;
+  the bridge makes one of a constant with a `filter` realisation. Its signal is
   applied once to a fresh unknown time and kept; the value is a `Filtered` number holding the
   filter, its parameters, that value, the fresh time and the time read. Parameters must be
   literals or knobs (`ParameterNotKnown` otherwise); a signal value, time or parameter that is
-  not one number is `NotOneNumber`. On types it is `Num`. `modules/filters.rs` has the two filters.
+  not one number is `NotOneNumber`. On types it is `Num`.
 - A knob (`kernel/knob.rs`, `knob 0.3 (min: 0.1, max: 0.6, step: 0.01, unit: "s", label: "size")`)
   is its own atom, identified by where it is written, holding its written value and the settings
   as a record. It lifts to `Num` and never folds.
@@ -194,6 +198,37 @@ The general machinery of terms (`src/kernel/`):
 The editor (`edit.rs`, `editor.rs`, `environment.rs`, `module_types.rs`) is kept in `src/` but
 is not compiled.
 
+## Modules
+
+```text
+use sdf;
+use track;
+in = given (p: (Num, Num, Num), t: Num);
+provide sdf.sphere in.p (0.5 + 0.1 * track.smooth 0.1 track.rms in.t)
+```
+
+`use m;` at the top of a file is a definition of `m` whose value is the module's; members are
+read as `m.label`, nothing comes into scope unqualified, and top-level names are unique among
+uses and definitions. A file without givens provides its value, usually a record; definitions
+above `provide` are private. A file with givens is a function from the record of them:
+`bulb (power: 8.0)` applies the file whose given is `given (power: Num)`; a wrong or missing
+label does not fit its domain. Givens are by label: two `given`s sharing a label are one input
+and must state the same type (`GivenConflict` at the second); the inputs of a file are its
+labels in order of first appearance (`Parsed::givens`, each with its label).
+
+`host.rs`: a `Host` is constructed with native modules, explicit sources and directories, and
+serves those only. It answers a name with a native module, a file's text, or nothing:
+`SyntaxError::UnknownModule` at the name, with the names it knows. A module is evaluated once
+per host and its value shared; a file's value is cached by the BLAKE3 hash of its source and of
+the keys of the modules it used, so an edited module, or one using an edited module, is loaded
+again (`Host::loads` counts). A cycle is `ModuleError::Cycle` naming it. A module's program is
+taken without its places, so a finding inside one of its functions is reported where it is
+applied. A native module is a record of its declarations as bridged; its definitions are parsed
+as terms with the members before them and those of the modules it requires in scope; what does
+not map is `Host::unmapped`. An unbound name a known module provides says so
+(`Unbound::provided_by`). `modules/sdf.nf` holds signed distance functions, rotations and a
+smooth minimum. `tests/modules.rs` checks all of this.
+
 ## Scenes
 
 A scene is a file whose value, run on unknowns of its givens, is one number, a distance:
@@ -203,9 +238,9 @@ in = given (p: (Num, Num, Num), t: Num);
 provide length in.p - (0.5 + 0.1 * sin in.t)
 ```
 
-`scene::compile(source, sources, features)` parses with the features in the environment, checks (`Supply::Types`; errors stop it, warnings and
+`scene::compile(source, sources, host)` parses with the modules of `host`, checks (`Supply::Types`; errors stop it, warnings and
 notes come back in `Compiled::findings`), runs the program on unknowns, and lowers the value. Each
-given is a tuple of labels over numbers; the caller's `Source` per label says the name its numbers
+input is a label over numbers; the caller's `Source` per label says the name its numbers
 are read by, their count and their `Stage`. `sources_of(module)` reads them from a module's
 givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t` per frame.
 
@@ -241,6 +276,10 @@ cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/kick_box.nf rms
 cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/mandelbulb.nf mel_2
 ```
 
+`emit` serves the module `track` with the features named after the file, and `modules/`.
+`scenes/low_kick.nf` uses `audio` and `data`, which `emit` does not serve, and whose operators
+(track realisations) the bridge does not map: it does not compile.
+
 `tests/evaluate.rs` states that lowering preserves meaning: for generated arithmetic scenes the
 residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
 with naga; `tests/scale.rs` compiles a chain of 2000 definitions, a loop unrolled 1024 times and
@@ -252,13 +291,13 @@ uniforms, controls, loop counts and filter parameters; `tests/holes.rs` holes.
 
 ## Surface syntax
 
-`parse.rs` and `parse/`: `parse_term`, `parse_file` (`name = term;` lines, each name once, then
-`provide term`) and `parse_line` (a definition or a term) give a `Parsed`: the program, its
-givens (`given T`, each a free variable, the first written outermost, with the closed program of
-its type) and the span of every place. The grammar is in `parse/grammar.rs`. Names resolve to
+`parse.rs` and `parse/`: `parse_term`, `parse_file` (`use m;` lines, `name = term;` lines, each
+name once, then `provide term`; with a `Host`) and `parse_line` (a definition or a term) give a
+`Parsed`: the program, its inputs (each a free variable, the first written outermost, with its
+label and the closed program of its type) and the span of every place. The grammar is in `parse/grammar.rs`. Names resolve to
 lambda parameters and definitions, else to the `Environment`, a table of names to normal forms;
-`core_environment()` holds `Num`, `Text`, the arithmetic builtins, `iterate`, `smooth` and
-`envelope`; `environment_with_features(names)` adds features. `knob` and `_` are syntax. `a + b` is `add a b`, `-a`
+`core_environment()` holds `Num`, `Text`, the arithmetic builtins and `iterate`. `knob`, `use`
+and `_` are syntax. `a + b` is `add a b`, `-a`
 is `neg a`, with those names looked up in the environment. `#name` is the named atom on level 0. `evaluate_parsed` runs a
 parsed program with its givens supplied as values, types (a check) or unknowns. `print` writes a
 value so it parses back where it can, a computed unknown with the operators where it has one and,
@@ -271,17 +310,19 @@ when it occurs more than once, as `$1` after the root; `render_errors` and `rend
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
           the alternatives view and within; programs, closures, application, arrows; unknowns;
           builtins over a Primitive, computed unknowns, run types; iterate and loops; filters
-          over a Filter; knobs; holes; interning
-builtin/  a module's constants as Primitives
-modules/  the arithmetic module and its table, the scene's inputs, features, filters
+          over a Filter; knobs; holes; opaque base types; interning
+builtin/  a module's declarations as values: Primitives, Filters, opaque types
+host      where modules come from, their cache by content
+modules/  the arithmetic module and its table, the scene's inputs, a track (features, filters)
 parse/    surface syntax to programs, values to text, errors and findings rendered
 value, residual/, eval, wgsl, scene
           the seam, the residual program, CPU evaluation, WGSL, compile
 ```
 
-`parse` depends on the kernel, `builtin` and `modules`; `builtin` on the kernel and
+`parse` depends on the kernel, `builtin`, `modules` and `host`; `host` on `parse` (a file's
+`use`s load through it, so the two call each other) and `builtin`; `builtin` on the kernel and
 `nagelfluh-module`; the kernel depends on nothing else in the workspace. Extension points: a new
-`Symbol`; a new `Primitive`, or a module whose constants `builtin` bridges; a new `Filter`.
+`Symbol`; a module, native (`nagelfluh_module::Module`) or a file, given to the `Host`.
 
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
 for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels

@@ -1,0 +1,463 @@
+//! The host: where the modules a file `use`s come from, and their values. It serves the native
+//! modules it is given (a library's `Module`), the files of the explicit sources and of the
+//! directories it is constructed with, and nothing else: which files are modules is its
+//! decision. Reading a directory is its edge; everything after takes text.
+//!
+//! A module is evaluated once and its value shared. A file's value is cached by the hash of its
+//! content and of the modules it uses (BLAKE3), so an edited module is loaded again and an
+//! unchanged one is not. A file without givens provides its value; a file with givens is a
+//! function from the record of them. A cycle of `use` is `ModuleError::Cycle`. Knows the
+//! parser, the kernel's programs and the bridge; no particular module. Over 300 lines: one
+//! loader, its cache and its errors.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use nagelfluh_module::{Kind, Module};
+
+use crate::{
+    builtin::{Unmapped, member},
+    kernel::{
+        AlgebraError, Boxed, Finding, Named, Program, Severity, Term, alternatives, field, levels,
+        run, tuple,
+    },
+    parse::{
+        Environment, Span, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed,
+        parse_file, parse_term,
+    },
+};
+
+/// Why a module could not be loaded.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ModuleError {
+    #[error("no module {name}, known: {}", .known.join(", "))]
+    Unknown { name: String, known: Vec<String> },
+    #[error("modules use each other in a cycle: {}", .cycle.join(" -> "))]
+    Cycle { cycle: Vec<String> },
+    #[error("{name}: cannot read {path}: {message}")]
+    Unreadable {
+        name: String,
+        path: PathBuf,
+        message: String,
+    },
+    #[error("{name}: {}", .errors.first().map_or(String::new(), ToString::to_string))]
+    Syntax {
+        name: String,
+        errors: Vec<SyntaxError>,
+    },
+    #[error("{name}: {} errors", .findings.iter().filter(|f| f.severity() == Severity::Error).count())]
+    Check {
+        name: String,
+        findings: Vec<Finding>,
+    },
+    #[error("{name}: {error}")]
+    Supply { name: String, error: SupplyError },
+    #[error("{name}: a given without a label")]
+    Unlabelled { name: String, span: Span },
+    #[error("{name}: holes")]
+    Open { name: String },
+    #[error("{name}: {error}")]
+    Record { name: String, error: AlgebraError },
+}
+
+/// What the host has under a name.
+enum Found<'a> {
+    Native(&'a Module),
+    File(String),
+}
+
+/// What identifies a loaded module's value: its content and those of the modules it uses.
+type Key = blake3::Hash;
+
+/// A file's value, the key of each module it used, and its own key.
+#[derive(Clone)]
+struct Loaded {
+    uses: Vec<(String, Key)>,
+    value: Term,
+    key: Key,
+}
+
+/// A native module's value and the declarations it does not map.
+#[derive(Clone)]
+struct Native {
+    members: Vec<(String, Term)>,
+    value: Term,
+    unmapped: Vec<(String, Unmapped)>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Files by the hash of their source.
+    files: HashMap<Key, Loaded>,
+    natives: HashMap<String, Native>,
+    /// The files being loaded, outermost first.
+    loading: Vec<String>,
+    /// Per file being loaded, the modules it used so far.
+    frames: Vec<Vec<(String, Key)>>,
+    loads: usize,
+}
+
+/// Where modules come from. See the module comment.
+#[derive(Default)]
+pub struct Host {
+    natives: BTreeMap<String, Module>,
+    sources: BTreeMap<String, String>,
+    directories: Vec<PathBuf>,
+    state: RefCell<State>,
+}
+
+/// The extension of a module's file in a directory.
+const EXTENSION: &str = "nf";
+
+impl Host {
+    pub fn new() -> Host {
+        Host::default()
+    }
+
+    /// The host also serving `module` under its name.
+    pub fn with_native(mut self, module: Module) -> Host {
+        self.natives.insert(module.name.clone(), module);
+        self
+    }
+
+    /// The host also serving the file `name` with the text `source`.
+    pub fn with_source(mut self, name: &str, source: &str) -> Host {
+        self.set_source(name, source);
+        self
+    }
+
+    /// The host also serving every `<name>.nf` in `directory`.
+    pub fn with_directory(mut self, directory: impl Into<PathBuf>) -> Host {
+        self.directories.push(directory.into());
+        self
+    }
+
+    /// The file `name` now has the text `source`.
+    pub fn set_source(&mut self, name: &str, source: &str) {
+        self.sources.insert(name.to_owned(), source.to_owned());
+    }
+
+    /// How many times a module was loaded: parsed and evaluated, or bridged.
+    pub fn loads(&self) -> usize {
+        self.state.borrow().loads
+    }
+
+    /// The names of the modules the host serves, sorted.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .natives
+            .keys()
+            .chain(self.sources.keys())
+            .cloned()
+            .collect();
+        for directory in &self.directories {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == EXTENSION)
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    names.push(stem.to_owned());
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The value of the module `name`, recorded as used by the file being loaded.
+    pub fn module(&self, name: &str) -> Result<Term, ModuleError> {
+        let (value, key) = self.load(name)?;
+        if let Some(frame) = self.state.borrow_mut().frames.last_mut() {
+            frame.push((name.to_owned(), key));
+        }
+        Ok(value)
+    }
+
+    /// The declarations of the native module `name` that are not values of the language.
+    pub fn unmapped(&self, name: &str) -> Vec<(String, Unmapped)> {
+        let module = self.natives.get(name);
+        module
+            .and_then(|m| self.native(m).ok())
+            .map_or_else(Vec::new, |n| n.unmapped)
+    }
+
+    /// The first module, by name, that provides `label`, other than those being loaded.
+    pub fn provider_of(&self, label: &str) -> Option<String> {
+        self.names().into_iter().find(|name| {
+            let loading = self.state.borrow().loading.contains(name);
+            !loading
+                && self
+                    .load(name)
+                    .is_ok_and(|(value, _)| labels(&value).iter().any(|l| l == label))
+        })
+    }
+
+    fn find(&self, name: &str) -> Result<Option<Found<'_>>, ModuleError> {
+        if let Some(module) = self.natives.get(name) {
+            return Ok(Some(Found::Native(module)));
+        }
+        if let Some(source) = self.sources.get(name) {
+            return Ok(Some(Found::File(source.clone())));
+        }
+        if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return Ok(None);
+        }
+        for directory in &self.directories {
+            let path = directory.join(format!("{name}.{EXTENSION}"));
+            if !path.is_file() {
+                continue;
+            }
+            return match std::fs::read_to_string(&path) {
+                Ok(source) => Ok(Some(Found::File(source))),
+                Err(error) => Err(ModuleError::Unreadable {
+                    name: name.to_owned(),
+                    path,
+                    message: error.to_string(),
+                }),
+            };
+        }
+        Ok(None)
+    }
+
+    fn load(&self, name: &str) -> Result<(Term, Key), ModuleError> {
+        match self.find(name)? {
+            None => Err(ModuleError::Unknown {
+                name: name.to_owned(),
+                known: self.names(),
+            }),
+            Some(Found::Native(module)) => {
+                let native = self.native(module)?;
+                let key = blake3::hash(format!("native {name}").as_bytes());
+                Ok((native.value, key))
+            }
+            Some(Found::File(source)) => self.file(name, &source),
+        }
+    }
+
+    fn file(&self, name: &str, source: &str) -> Result<(Term, Key), ModuleError> {
+        let loading = self.state.borrow().loading.clone();
+        if let Some(start) = loading.iter().position(|n| n == name) {
+            let mut cycle = loading[start..].to_vec();
+            cycle.push(name.to_owned());
+            return Err(ModuleError::Cycle { cycle });
+        }
+        let hash = blake3::hash(source.as_bytes());
+        if let Some(loaded) = self.cached(&hash) {
+            return Ok((loaded.value, loaded.key));
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            state.loading.push(name.to_owned());
+            state.frames.push(Vec::new());
+        }
+        let value = evaluate_file(name, source, self);
+        let mut state = self.state.borrow_mut();
+        state.loading.pop();
+        let mut uses = state.frames.pop().unwrap_or_default();
+        uses.dedup();
+        let value = value?;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(hash.as_bytes());
+        for (used, key) in &uses {
+            hasher.update(used.as_bytes());
+            hasher.update(key.as_bytes());
+        }
+        let key = hasher.finalize();
+        state.loads += 1;
+        let loaded = Loaded { uses, value, key };
+        state.files.insert(hash, loaded.clone());
+        Ok((loaded.value, loaded.key))
+    }
+
+    /// The cached value of a source, when every module it used still has the key it had.
+    fn cached(&self, hash: &Key) -> Option<Loaded> {
+        let loaded = self.state.borrow().files.get(hash).cloned()?;
+        let current = loaded
+            .uses
+            .iter()
+            .all(|(name, key)| self.load(name).is_ok_and(|(_, now)| now == *key));
+        current.then_some(loaded)
+    }
+
+    fn native(&self, module: &Module) -> Result<Native, ModuleError> {
+        if let Some(native) = self.state.borrow().natives.get(&module.name) {
+            return Ok(native.clone());
+        }
+        let native = self.bridge_native(module)?;
+        let mut state = self.state.borrow_mut();
+        state.loads += 1;
+        state.natives.insert(module.name.clone(), native.clone());
+        Ok(native)
+    }
+
+    /// Each declaration in order: a definition is parsed and run with the members before it and
+    /// those of the required modules in scope.
+    fn bridge_native(&self, module: &Module) -> Result<Native, ModuleError> {
+        let mut environment = core_environment();
+        for required in &module.requires {
+            if let Some(Found::Native(other)) = self.find(required)? {
+                environment.extend(self.native(other)?.members);
+            }
+        }
+        let mut members = Vec::new();
+        let mut unmapped = Vec::new();
+        for declaration in &module.declarations {
+            let mapped = match &declaration.kind {
+                Kind::Definition { source } => definition(source, &environment),
+                _ => member(&module.name, declaration),
+            };
+            match mapped {
+                Ok(term) => {
+                    environment.insert(declaration.name.clone(), term.clone());
+                    members.push((declaration.name.clone(), term));
+                }
+                Err(why) => unmapped.push((declaration.name.clone(), why)),
+            }
+        }
+        let value = record(&members).map_err(|error| ModuleError::Record {
+            name: module.name.clone(),
+            error,
+        })?;
+        Ok(Native {
+            members,
+            value,
+            unmapped,
+        })
+    }
+}
+
+/// A native module's definition: its source run in `environment`.
+fn definition(source: &str, environment: &Environment) -> Result<Term, Unmapped> {
+    let parsed =
+        parse_term(source, environment).map_err(|errors| Unmapped::DefinitionSyntax { errors })?;
+    let ran = run(&parsed.program.without_places(), &[]);
+    let failed = ran.findings.iter().any(|f| f.severity() == Severity::Error);
+    match ran.value {
+        Some(value) if !failed && parsed.givens.is_empty() => Ok(value),
+        _ => Err(Unmapped::DefinitionRuns {
+            findings: ran.findings,
+        }),
+    }
+}
+
+/// The record of `members`: each a label on the level of its value, the lowest when several.
+fn record(members: &[(String, Term)]) -> Result<Term, AlgebraError> {
+    let fields: Vec<Term> = members
+        .iter()
+        .map(|(name, value)| {
+            let level = levels(value).first().copied().unwrap_or(0);
+            field(name, level, value)
+        })
+        .collect::<Result<_, _>>()?;
+    tuple(&fields)
+}
+
+/// The labels of the boxes of a value's first alternative.
+fn labels(value: &Term) -> Vec<String> {
+    let words = alternatives(value);
+    let Some(word) = words.first() else {
+        return Vec::new();
+    };
+    word.iter()
+        .filter_map(|atom| {
+            let (Boxed, content) = atom.get::<Boxed>()?;
+            let (Named { name, .. }, ()) = content.first()?.get::<Named>()?;
+            Some(name.to_string())
+        })
+        .collect()
+}
+
+/// A file's value: parsed with `host` for its `use`s, checked, and run; a function of the record
+/// of its givens when it has any.
+fn evaluate_file(name: &str, source: &str, host: &Host) -> Result<Term, ModuleError> {
+    let parsed =
+        parse_file(source, &core_environment(), host).map_err(|errors| syntax(name, errors))?;
+    if !parsed.holes.is_empty() {
+        return Err(ModuleError::Open { name: name.into() });
+    }
+    let supply = |error| ModuleError::Supply {
+        name: name.into(),
+        error,
+    };
+    let checked = evaluate_parsed(&parsed, Supply::Types).map_err(supply)?;
+    failing(name, &checked.findings)?;
+    let program = offered(name, &parsed)?;
+    let ran = run(&program, &[]);
+    failing(name, &ran.findings)?;
+    ran.value.ok_or_else(|| ModuleError::Check {
+        name: name.into(),
+        findings: ran.findings,
+    })
+}
+
+/// The syntax errors of a module; a cycle met inside it is the cycle itself.
+fn syntax(name: &str, errors: Vec<SyntaxError>) -> ModuleError {
+    if let [SyntaxError::Module { error, .. }] = errors.as_slice()
+        && let ModuleError::Cycle { .. } = **error
+    {
+        return (**error).clone();
+    }
+    ModuleError::Syntax {
+        name: name.into(),
+        errors,
+    }
+}
+
+fn failing(name: &str, findings: &[Finding]) -> Result<(), ModuleError> {
+    if findings.iter().any(|f| f.severity() == Severity::Error) {
+        return Err(ModuleError::Check {
+            name: name.into(),
+            findings: findings.to_vec(),
+        });
+    }
+    Ok(())
+}
+
+/// The program a file offers, without its places: its value, or with givens
+/// `(x :: (l0: T0, ..)) => (g0 = x.l0; ..; program)`, given i bound to `x.li`.
+fn offered(name: &str, parsed: &crate::parse::Parsed) -> Result<Program, ModuleError> {
+    let body = parsed.program.without_places();
+    if parsed.givens.is_empty() {
+        return Ok(body);
+    }
+    let mut labels = Vec::new();
+    for given in &parsed.givens {
+        let label = given.label.clone().ok_or_else(|| ModuleError::Unlabelled {
+            name: name.into(),
+            span: given.span.clone(),
+        })?;
+        labels.push(Arc::<str>::from(label));
+    }
+    let domain = Program::Tuple(
+        parsed
+            .givens
+            .iter()
+            .zip(&labels)
+            .map(|(given, label)| Program::Field {
+                name: label.clone(),
+                content: Arc::new(given.type_of.clone()),
+                unlevelled: 0,
+            })
+            .collect(),
+    );
+    let bound = labels
+        .iter()
+        .enumerate()
+        .rev()
+        .fold(body, |body, (index, label)| Program::Define {
+            value: Arc::new(Program::Get(
+                Arc::new(Program::Variable(index)),
+                label.clone(),
+            )),
+            body: Arc::new(body),
+        });
+    Ok(Program::lambda(domain, bound))
+}

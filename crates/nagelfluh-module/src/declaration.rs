@@ -12,16 +12,13 @@ use crate::{
 /// A function computing a value from argument values.
 pub type Compute = Arc<dyn Fn(&[Value]) -> Result<Value, RealisationError> + Send + Sync>;
 
-/// A typing rule that computes the result type from the argument types, for declarations that
-/// work at every width.
-pub type Typing = Arc<dyn Fn(&[Type]) -> Result<Type, TypingError> + Send + Sync>;
+/// The width of the result for the widths of the arguments, `None` for widths the constant
+/// does not take: for constants that work at every width.
+pub type Widths = Arc<dyn Fn(&[usize]) -> Option<usize> + Send + Sync>;
 
-/// Arguments a typing rule does not accept: what it expected, and the types it was given.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("{expected}")]
-pub struct TypingError {
-    pub expected: String,
-}
+/// A filter over a whole signal: its numbers, the step between samples in seconds, the samples;
+/// one value per sample.
+pub type FilterRun = Arc<dyn Fn(&[f32], f32, &[f32]) -> Vec<f32> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Declaration {
@@ -33,20 +30,15 @@ pub struct Declaration {
 
 #[derive(Clone)]
 pub enum Kind {
-    TypeFormer(TypeFormer),
+    /// A base type (`Sound`), named by the declaration; its values are opaque to the language.
+    Type,
     Constant(Constant),
     Given(Given),
-    /// Written in nagelfluh, checked against the declarations before it.
+    /// Written in nagelfluh: a term that may name the declarations before it and the members of
+    /// the modules required.
     Definition {
         source: String,
     },
-}
-
-/// A base type: its name is the declaration's, `widths` the number of `Nat` arguments it takes
-/// (`Curve n` takes one).
-#[derive(Clone, Debug, PartialEq)]
-pub struct TypeFormer {
-    pub widths: usize,
 }
 
 /// A parameter of a constant: its name, its type, and the control the editor shows for it.
@@ -61,10 +53,11 @@ pub struct Parameter {
 #[derive(Clone)]
 pub struct Constant {
     pub parameters: Vec<Parameter>,
-    /// The result type for the parameters' types, or a computed rule when the parameters'
-    /// types are only examples (a component-wise builtin works at every width).
+    /// The result type for the parameters' types.
     pub result: Type,
-    pub typing: Option<Typing>,
+    /// The result width for other widths, when the parameters' widths are only examples (a
+    /// component-wise builtin works at every width).
+    pub widths: Option<Widths>,
     /// Acts component by component on numbers: it distributes over tuples, and a `Num 1`
     /// argument is used for every component.
     pub componentwise: bool,
@@ -84,6 +77,12 @@ pub struct Realisations {
     pub track: Option<TrackComputation>,
     /// An image-to-image pass of the renderer. Declared only; no stage runs it yet.
     pub image: Option<ImagePass>,
+    /// Over a whole signal, a function of time, given as the parameter of function type; the
+    /// parameters before it are its numbers, the one after it the time it is read at.
+    pub filter: Option<FilterRun>,
+    /// The host supplies the value per frame (a feature of a track at a time): the language
+    /// never computes it.
+    pub supplied: bool,
 }
 
 /// A WGSL expression with `{0}`, `{1}`, .. for the arguments, and helper functions emitted once
@@ -122,23 +121,4 @@ pub enum GivenStage {
     Frame,
     /// Once per track, from the host: a whole-track value or a signal.
     Track,
-}
-
-impl Declaration {
-    /// The base type names this declaration's types mention.
-    pub fn named_types(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        match &self.kind {
-            Kind::Constant(constant) => {
-                constant
-                    .parameters
-                    .iter()
-                    .for_each(|p| p.ty.named_types(&mut names));
-                constant.result.named_types(&mut names);
-            }
-            Kind::Given(given) => given.ty.named_types(&mut names),
-            Kind::TypeFormer(_) | Kind::Definition { .. } => {}
-        }
-        names
-    }
 }

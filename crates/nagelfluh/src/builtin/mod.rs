@@ -1,17 +1,26 @@
-//! A module's constants as builtins of the kernel: each `Constant` whose parameters are numbers
-//! and that computes on the CPU becomes a `Primitive`. Its typing rule (or its declared types)
-//! gives the result width, its `componentwise` flag how it takes its arguments, its frame
-//! realisation (else its fold) what it computes. What the kernel cannot take yet is listed as
-//! `Unmapped`. Knows the kernel and the glue crate, no particular module.
+//! A module's declarations as values of the kernel, by their shape, never by their name:
 //!
-//! The glue crate's numbers are `f32`, the kernel's `f64`: a result comes back as the `f64` of
-//! the `f32`'s shortest decimal, so `0.1 + 0.2` is `0.3` and a printed result reads back.
+//! - a base type is an `OpaqueType` atom on level 1;
+//! - a constant over numbers with a CPU realisation, or one the host supplies, is a builtin
+//!   (`Primitive`); its `widths` (or its declared types) give the result width;
+//! - a constant with a `filter` realisation is a filter function over a host's `Filter`: the
+//!   numbers before its function parameter are the filter's, the signal is the function, the
+//!   time the last.
+//!
+//! Givens and definitions are not values of the bridge: givens are written `given T` in a
+//! program, definitions are loaded by the host as source text. What the kernel cannot take is
+//! listed as `Unmapped`. Knows the kernel and the glue crate, no particular module.
 
 use std::sync::Arc;
 
-use nagelfluh_module::{Constant, Declaration, Kind, Module, Type, Value, Width};
+use nagelfluh_module::{Constant, Declaration, FilterRun, Kind, Module, Type, Value};
 
-use crate::kernel::{Primitive, PrimitiveError, Term, builtin};
+use crate::{
+    kernel::{
+        Filter, Finding, Primitive, PrimitiveError, Term, builtin, filter_function, opaque_type,
+    },
+    parse::SyntaxError,
+};
 
 /// A constant of a module, computing as a builtin.
 #[derive(Clone)]
@@ -54,28 +63,18 @@ impl Primitive for ModuleConstant {
         self.constant.componentwise
     }
 
-    /// Through the typing rule with `Num w` per argument, else the declared types exactly. A
-    /// `Nat` or `Bool` result is one number.
+    /// Through `widths`, else the declared widths exactly.
     fn result_width(&self, widths: &[usize]) -> Option<usize> {
         if widths.len() != self.arity() {
             return None;
         }
-        let types: Vec<Type> = widths
-            .iter()
-            .map(|&w| u32::try_from(w).ok().map(Type::num))
-            .collect::<Option<_>>()?;
-        let result = match &self.constant.typing {
-            Some(typing) => typing(&types).ok()?,
-            None => {
-                let declared = self.constant.parameters.iter().map(|p| &p.ty);
-                declared
-                    .eq(types.iter())
-                    .then(|| self.constant.result.clone())?
-            }
-        };
-        match result {
-            Type::Num(Width::Literal(width)) => usize::try_from(width).ok(),
-            Type::Nat | Type::Bool => Some(1),
+        if let Some(rule) = &self.constant.widths {
+            return rule(widths);
+        }
+        let declared = self.constant.parameters.iter().map(|p| &p.ty);
+        let types: Vec<Type> = widths.iter().map(|&w| Type::num(w)).collect();
+        match &self.constant.result {
+            Type::Num(width) if declared.eq(types.iter()) => Some(*width),
             _ => None,
         }
     }
@@ -87,16 +86,15 @@ impl Primitive for ModuleConstant {
             .as_ref()
             .or(realisations.fold.as_ref())
             .ok_or_else(|| self.error("no CPU realisation".into()))?;
-        let values: Vec<Value> = arguments
-            .iter()
-            .map(|a| Value::Number(a.iter().map(|&x| x as f32).collect()))
-            .collect();
+        let values: Vec<Value> = arguments.iter().cloned().map(Value::Number).collect();
         match compute(&values).map_err(|e| self.error(e.to_string()))? {
-            Value::Number(result) => Ok(result.into_iter().map(widen).collect()),
-            Value::Nat(n) => Ok(vec![n as f64]),
-            Value::Bool(b) => Ok(vec![if b { 1.0 } else { 0.0 }]),
-            other => Err(self.error(format!("gave {other:?}, not numbers"))),
+            Value::Number(result) => Ok(result),
+            Value::Handle(handle) => Err(self.error(format!("gave {handle:?}, not numbers"))),
         }
+    }
+
+    fn supplied(&self) -> bool {
+        self.constant.realisations.supplied
     }
 }
 
@@ -106,68 +104,126 @@ pub fn wgsl_of(primitive: &dyn Primitive) -> Option<&str> {
     any.downcast_ref::<ModuleConstant>()?.wgsl()
 }
 
-/// The `f64` of an `f32`'s shortest decimal.
-pub fn widen(x: f32) -> f64 {
-    x.to_string().parse().unwrap_or(f64::from(x))
+/// A constant with a filter realisation, as a kernel `Filter`.
+pub struct ModuleFilter {
+    pub name: String,
+    pub numbers: usize,
+    pub run: FilterRun,
 }
 
-/// Why a declaration of a module is not a builtin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for ModuleFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+impl Filter for ModuleFilter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn parameters(&self) -> usize {
+        self.numbers
+    }
+
+    fn run(&self, parameters: &[f32], step_seconds: f32, input: &[f32]) -> Vec<f32> {
+        (self.run)(parameters, step_seconds, input)
+    }
+}
+
+/// Why a declaration of a module is not a value of the kernel.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Unmapped {
-    /// Base types of modules are not atoms of the kernel yet.
-    TypeFormer,
     /// Givens are written `given T` in a program.
     Given,
-    /// Source text is not loaded from modules yet.
+    /// Source text, loaded by the host.
     Definition,
-    /// A parameter that is not numbers (a function, a record, a module's base type).
+    /// A definition whose source does not parse.
+    DefinitionSyntax { errors: Vec<SyntaxError> },
+    /// A definition that does not run to a value without errors.
+    DefinitionRuns { findings: Vec<Finding> },
+    /// A parameter that is not numbers (a module's base type), outside a filter's signal.
     ParameterNotNumbers { parameter: String },
-    /// Neither a frame nor a fold realisation.
-    NoCpuRealisation,
+    /// A filter whose parameters are not numbers, one function of numbers, and a time.
+    FilterShape,
+    /// Neither a CPU realisation, nor a filter, nor supplied by the host.
+    NoRealisation,
 }
 
-/// The builtins of a module, by name, and the declarations that are not, with why.
+/// The members of a module the bridge maps, by name, and the declarations it does not, with
+/// why.
 pub struct Bridged {
-    pub builtins: Vec<(String, Term)>,
+    pub members: Vec<(String, Term)>,
     pub unmapped: Vec<(String, Unmapped)>,
 }
 
 pub fn bridge(module: &Module) -> Bridged {
     let mut bridged = Bridged {
-        builtins: Vec::new(),
+        members: Vec::new(),
         unmapped: Vec::new(),
     };
     for declaration in &module.declarations {
-        match as_builtin(declaration) {
-            Ok(term) => bridged.builtins.push((declaration.name.clone(), term)),
+        match member(&module.name, declaration) {
+            Ok(term) => bridged.members.push((declaration.name.clone(), term)),
             Err(why) => bridged.unmapped.push((declaration.name.clone(), why)),
         }
     }
     bridged
 }
 
-fn as_builtin(declaration: &Declaration) -> Result<Term, Unmapped> {
-    let constant = match &declaration.kind {
-        Kind::Constant(constant) => constant,
-        Kind::TypeFormer(_) => return Err(Unmapped::TypeFormer),
-        Kind::Given(_) => return Err(Unmapped::Given),
-        Kind::Definition { .. } => return Err(Unmapped::Definition),
-    };
-    if let Some(p) = constant.parameters.iter().find(|p| !numbers(&p.ty)) {
+/// One declaration of the module `module` as a value of the kernel.
+pub fn member(module: &str, declaration: &Declaration) -> Result<Term, Unmapped> {
+    match &declaration.kind {
+        Kind::Type => Ok(opaque_type(module, &declaration.name, 1)),
+        Kind::Constant(constant) if constant.realisations.filter.is_some() => {
+            as_filter(&declaration.name, constant)
+        }
+        Kind::Constant(constant) => as_builtin(&declaration.name, constant),
+        Kind::Given(_) => Err(Unmapped::Given),
+        Kind::Definition { .. } => Err(Unmapped::Definition),
+    }
+}
+
+fn as_builtin(name: &str, constant: &Constant) -> Result<Term, Unmapped> {
+    if let Some(p) = constant
+        .parameters
+        .iter()
+        .find(|p| !matches!(p.ty, Type::Num(_)))
+    {
         return Err(Unmapped::ParameterNotNumbers {
             parameter: p.name.clone(),
         });
     }
     let realisations = &constant.realisations;
-    if realisations.frame.is_none() && realisations.fold.is_none() {
-        return Err(Unmapped::NoCpuRealisation);
+    if realisations.frame.is_none() && realisations.fold.is_none() && !realisations.supplied {
+        return Err(Unmapped::NoRealisation);
     }
     Ok(builtin(Arc::new(ModuleConstant {
-        name: declaration.name.clone(),
+        name: name.to_owned(),
         constant: constant.clone(),
     })))
 }
 
-fn numbers(ty: &Type) -> bool {
-    matches!(ty, Type::Num(_) | Type::Nat)
+/// Numbers, then one function from a number to a number, then the time.
+fn as_filter(name: &str, constant: &Constant) -> Result<Term, Unmapped> {
+    let types: Vec<&Type> = constant.parameters.iter().map(|p| &p.ty).collect();
+    let Some((time, before)) = types.split_last() else {
+        return Err(Unmapped::FilterShape);
+    };
+    let Some((signal, numbers)) = before.split_last() else {
+        return Err(Unmapped::FilterShape);
+    };
+    let one = Type::num(1);
+    let shaped = **time == one
+        && **signal == Type::function(one.clone(), one.clone())
+        && numbers.iter().all(|t| **t == one);
+    let run = constant.realisations.filter.clone();
+    match run {
+        Some(run) if shaped => Ok(filter_function(Arc::new(ModuleFilter {
+            name: name.to_owned(),
+            numbers: numbers.len(),
+            run,
+        }))),
+        _ => Err(Unmapped::FilterShape),
+    }
 }

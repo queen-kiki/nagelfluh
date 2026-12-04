@@ -5,7 +5,6 @@
 //! run, and a computed unknown made twice the same way is one atom.
 
 use nagelfluh::{
-    builtin::widen,
     kernel::{
         Computed, FindingKind, Identities, Program, Term, alternatives, apply, check, lift,
         num_type, number, run, same, substitute, tuple, unknowns, within,
@@ -21,7 +20,7 @@ mod support;
 use support::staging::case;
 
 /// Arguments every operation is tried on: inside the domain of `asin`, `sqrt` and `log`.
-const SAMPLES: [f32; 3] = [0.25, 0.5, 0.75];
+const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
 /// Generated programs per staging property.
 const CASES: u32 = 1024;
 
@@ -41,8 +40,8 @@ fn value_of(source: &str) -> String {
     evaluated(source).0
 }
 
-fn numbers(values: &[f32]) -> String {
-    let parts: Vec<String> = values.iter().map(|&x| format!("{:?}", widen(x))).collect();
+fn numbers(values: &[f64]) -> String {
+    let parts: Vec<String> = values.iter().map(|x| format!("{x:?}")).collect();
     format!("({})", parts.join(", "))
 }
 
@@ -55,18 +54,17 @@ fn every_operation_on_known_values_is_its_cpu_function() {
             panic!("{} is not a constant", declaration.name)
         };
         let frame = constant.realisations.frame.as_ref().unwrap();
-        let scalars: Vec<Vec<f32>> = (0..constant.parameters.len())
+        let scalars: Vec<Vec<f64>> = (0..constant.parameters.len())
             .map(|i| vec![SAMPLES[i]])
             .collect();
         let vectors = vec![SAMPLES.to_vec(); constant.parameters.len()];
-        let numbers_of = |a: &[Vec<f32>]| a.iter().cloned().map(Value::Number).collect::<Vec<_>>();
+        let numbers_of = |a: &[Vec<f64>]| a.iter().cloned().map(Value::Number).collect::<Vec<_>>();
         let (arguments, result) = match frame(&numbers_of(&scalars)) {
             Ok(result) => (scalars, result),
             Err(_) => (vectors.clone(), frame(&numbers_of(&vectors)).unwrap()),
         };
         let want = match result {
-            Value::Number(result) => result.iter().map(|&x| widen(x)).collect::<Vec<_>>(),
-            Value::Nat(n) => vec![n as f64],
+            Value::Number(result) => result,
             other => panic!("{other:?}"),
         };
         let written: Vec<String> = arguments.iter().map(|a| numbers(a)).collect();

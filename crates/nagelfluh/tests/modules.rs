@@ -1,462 +1,316 @@
-//! A host's module, from outside the crate: its constants, base types and clashes.
+//! Modules: files using files through a host, by label; files with givens as functions; givens
+//! by label; unknown modules, cycles, evaluation once and the cache by content; native modules'
+//! types, constants, host-supplied constants and definitions; the hint naming the module that
+//! provides an unbound name; a program split into a module and its user has the value of the
+//! program in one file.
 
 use std::sync::Arc;
 
 use nagelfluh::{
-    environment::{Environment, ModuleError},
-    kernel::{Checker, Term},
-    parse::parse_in,
-    scene::lower,
-    wgsl::emit,
+    host::{Host, ModuleError},
+    kernel::{FindingKind, Severity},
+    modules::{scene, track},
+    parse::{Supply, SyntaxError, core_environment, evaluate_parsed, parse_file, print},
+    residual::Op,
+    scene::{compile, sources_of},
 };
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Kind, LoadError, Module, Parameter, Realisations,
-    Type, TypeFormer, Value, Wgsl,
+    ColourRole, Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
 };
+use proptest::prelude::*;
 
-fn twice() -> Declaration {
-    let compute: nagelfluh_module::Compute =
-        Arc::new(|a| Ok(Value::scalar(2.0 * a[0].numbers().unwrap_or(&[0.0])[0])));
-    let constant = Constant {
-        parameters: vec![Parameter {
-            name: "x".into(),
-            ty: Type::num(1),
-            control: Control::default(),
-        }],
-        result: Type::num(1),
-        typing: None,
-        componentwise: false,
-        realisations: Realisations {
-            fold: Some(compute.clone()),
-            frame: Some(compute),
-            pixel: Some(Wgsl {
-                expression: "twice({0})".into(),
-                helper: Some("fn twice(x: f32) -> f32 { return 2.0 * x; }".into()),
-            }),
-            ..Realisations::default()
-        },
-    };
-    Declaration {
-        name: "twice".into(),
-        kind: Kind::Constant(constant),
-        tooltip: None,
-        colour: ColourRole::Number,
-    }
+/// The value of `source` run with no inputs, printed, and the kinds of its error findings.
+fn run(host: &Host, source: &str) -> Result<(String, Vec<FindingKind>), Vec<SyntaxError>> {
+    let parsed = parse_file(source, &core_environment(), host)?;
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
+    let errors = ran
+        .findings
+        .iter()
+        .filter(|f| f.severity() == Severity::Error)
+        .map(|f| f.kind.clone())
+        .collect();
+    Ok((ran.value.map_or("stopped".into(), |v| print(&v)), errors))
 }
 
-fn host() -> Module {
-    let wave = Declaration {
-        name: "Wave".into(),
-        kind: Kind::TypeFormer(TypeFormer { widths: 0 }),
-        tooltip: None,
-        colour: ColourRole::Track,
-    };
-    Module {
-        name: "host".into(),
-        requires: vec![],
-        declarations: vec![twice(), wave],
-    }
+fn value(host: &Host, source: &str) -> String {
+    let (value, errors) = run(host, source).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    value
 }
 
-fn environment() -> Environment {
-    Environment::with_modules(vec![host()], &[]).unwrap()
-}
-
-fn reduced(src: &str) -> String {
-    parse_in(src, &environment())
-        .unwrap()
-        .unwrap()
-        .reduce()
-        .to_string()
+fn syntax_errors(host: &Host, source: &str) -> Vec<SyntaxError> {
+    run(host, source).unwrap_err()
 }
 
 #[test]
-fn a_host_constant_folds_stays_stuck_and_emits_its_helper_once() {
-    assert_eq!(reduced("twice 2.0"), "4.0");
-    assert_eq!(reduced("twice t"), "twice(t)");
-    let term = parse_in("twice p.0 + twice p.1", &environment())
-        .unwrap()
-        .unwrap();
-    let text = emit(&lower(&term).unwrap(), "f", "S").unwrap().text;
-    assert_eq!(text.matches("fn twice").count(), 1, "{text}");
-    assert!(text.contains("twice(p.x)"), "{text}");
-}
-
-#[test]
-fn a_host_constant_is_typed_by_its_declared_types() {
-    let term = parse_in("twice (1.0, 2.0)", &environment())
-        .unwrap()
-        .unwrap();
-    let error = Checker::new().infer(&term).unwrap_err();
-    assert_eq!(error.message, "x: expected Num 1, found Num 2");
-}
-
-#[test]
-fn a_host_base_type_is_a_type() {
-    let term: Term = parse_in("(w : Wave) => 1.0", &environment())
-        .unwrap()
-        .unwrap();
-    let ty = Checker::new().infer(&term).unwrap();
-    assert_eq!(Checker::new().show(&ty), "(Wave -> Num 1)");
-}
-
-#[test]
-fn a_name_declared_twice_is_a_load_error() {
-    let clash = Module {
-        name: "clash".into(),
-        requires: vec![],
-        declarations: vec![twice()],
-    };
-    let error = Environment::with_modules(vec![host(), clash], &[]).unwrap_err();
+fn a_file_uses_a_file_and_reads_its_members_by_label() {
+    let host = Host::new().with_source("shapes", "provide (a: 1.0, b: 2.0)");
+    assert_eq!(value(&host, "use shapes;\nprovide shapes.b"), "2.0");
     assert_eq!(
-        error,
-        ModuleError::Load(LoadError::Twice {
-            name: "twice".into(),
-            first: "host".into(),
-            second: "clash".into()
-        })
+        value(&host, "use shapes;\nprovide shapes.a + shapes.b"),
+        "3.0"
     );
 }
 
 #[test]
-fn a_host_module_may_not_redeclare_a_standard_name() {
-    let mut add = twice();
-    add.name = "add".into();
-    let module = Module {
-        name: "mine".into(),
-        requires: vec![],
-        declarations: vec![add],
+fn a_private_definition_is_not_a_member() {
+    let host = Host::new().with_source("m", "hidden = 3.0;\nprovide (a: hidden)");
+    assert_eq!(value(&host, "use m;\nprovide m.a"), "3.0");
+    let (_, errors) = run(&host, "use m;\nprovide m.hidden").unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e, FindingKind::LabelMissing)),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_module_provides_a_type() {
+    let colour = "grey = (v :: Num) => (v, v, v);\nprovide (Rgb: (Num, Num, Num), grey: grey)";
+    let host = Host::new().with_source("colour", colour);
+    let user = "use colour;\nc = colour.grey 0.5 :: colour.Rgb;\nprovide c";
+    assert_eq!(value(&host, user), "0.5, 0.5, 0.5");
+    let (_, errors) = run(&host, "use colour;\nprovide \"a\" :: colour.Rgb").unwrap();
+    assert!(!errors.is_empty());
+}
+
+#[test]
+fn a_file_with_givens_is_a_function_of_the_record_of_them() {
+    let bulb = "p = given (power: Num);\nq = given (size: Num);\nprovide p.power * q.size";
+    let host = Host::new().with_source("bulb", bulb);
+    let user = "use bulb;\nprovide bulb (power: 8.0, size: 0.5)";
+    assert_eq!(value(&host, user), "4.0");
+    for wrong in [
+        "use bulb;\nprovide bulb (pow: 8.0, size: 0.5)",
+        "use bulb;\nprovide bulb (power: 8.0)",
+    ] {
+        let (_, errors) = run(&host, wrong).unwrap();
+        assert!(
+            errors.iter().any(|e| matches!(e, FindingKind::NothingFits)),
+            "{wrong}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn givens_with_one_label_are_one_input() {
+    let source = "a = given (x: Num);\nb = given (x: Num, y: Num);\nprovide a.x + b.x + b.y";
+    let parsed = parse_file(source, &core_environment(), &Host::new()).unwrap();
+    let labels: Vec<_> = parsed.givens.iter().map(|g| g.label.clone()).collect();
+    assert_eq!(labels, [Some("x".into()), Some("y".into())]);
+}
+
+#[test]
+fn a_label_given_again_with_another_type_is_an_error_at_the_second() {
+    let source = "a = given (x: Num);\nb = given (x: Text);\nprovide a.x";
+    let errors = syntax_errors(&Host::new(), source);
+    let [SyntaxError::GivenConflict { label, span, first }] = errors.as_slice() else {
+        panic!("{errors:?}")
     };
+    assert_eq!(label, "x");
+    assert_eq!(&source[span.clone()], "given (x: Text)");
+    assert_eq!(&source[first.clone()], "given (x: Num)");
+}
+
+#[test]
+fn a_module_the_host_does_not_know_is_an_error_at_its_name() {
+    let host = Host::new().with_source("sdf", "provide (a: 1.0)");
+    let source = "use nope;\nprovide 1.0";
+    let errors = syntax_errors(&host, source);
+    let [SyntaxError::UnknownModule { name, span, known }] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert_eq!((name.as_str(), &source[span.clone()]), ("nope", "nope"));
+    assert_eq!(known, &["sdf".to_owned()]);
+}
+
+#[test]
+fn a_name_may_not_shadow_a_used_module() {
+    let host = Host::new().with_source("m", "provide (a: 1.0)");
+    let errors = syntax_errors(&host, "use m;\nm = 2.0;\nprovide m");
     assert!(matches!(
-        Environment::with_modules(vec![module], &[]),
-        Err(ModuleError::Load(LoadError::Twice { .. }))
+        errors.as_slice(),
+        [SyntaxError::DefinedTwice { .. }]
     ));
 }
 
 #[test]
-fn a_host_given_is_read_per_frame_by_name() {
-    use nagelfluh::{eval::Tables, scene::lower_in};
-    use nagelfluh_module::{Given, GivenStage};
-    let speed = Declaration {
-        name: "speed".into(),
-        kind: Kind::Given(Given {
-            ty: Type::num(1),
-            stage: GivenStage::Frame,
-        }),
-        tooltip: None,
-        colour: ColourRole::Number,
+fn a_cycle_of_use_is_an_error_naming_the_cycle() {
+    let host = Host::new()
+        .with_source("a", "use b;\nprovide (x: b.x)")
+        .with_source("b", "use a;\nprovide (x: a.x)");
+    let errors = syntax_errors(&host, "use a;\nprovide a.x");
+    let [SyntaxError::Module { error, .. }] = errors.as_slice() else {
+        panic!("{errors:?}")
     };
-    let module = Module {
-        name: "car".into(),
-        requires: vec![],
-        declarations: vec![speed],
-    };
-    let environment = Environment::with_modules(vec![module], &[]).unwrap();
-    let term = parse_in("length p - speed * 2.0", &environment)
-        .unwrap()
-        .unwrap();
-    let residual = lower_in(&term, &environment).unwrap();
-    let tables = Tables {
-        step_seconds: 1.0,
-        values: vec![],
-        handles: vec![],
-    };
-    let givens = |name: &str, _: usize| if name == "speed" { 3.0 } else { 0.0 };
-    let frame = residual.frame_with(&givens, &|_, _| 0.0, &tables);
-    assert!(frame.iter().any(|v| v.as_slice() == [6.0]), "{frame:?}");
-}
-
-#[test]
-fn a_tuple_of_a_variable_width_adds_widths_with_the_declared_add() {
-    use nagelfluh::scene::{Track, compile};
-    let src = "f : (n : Nat) -> Num n -> Num (n + 1) = n => x => (x, 1.0); length (f 3 p) - 1.0";
-    let track = Track {
-        features: vec![],
-        duration_seconds: 1.0,
-    };
-    compile(src, &track).unwrap_or_else(|e| panic!("{}", e.render(src)));
-}
-
-#[test]
-fn a_module_definition_is_checked_against_what_precedes_it() {
-    let definition = |name: &str, source: &str| Declaration {
-        name: name.into(),
-        kind: Kind::Definition {
-            source: source.into(),
-        },
-        tooltip: None,
-        colour: ColourRole::Number,
-    };
-    let module = Module {
-        name: "lib".into(),
-        requires: vec!["host".into()],
-        declarations: vec![
-            definition("four", "twice 2.0"),
-            definition("eight", "twice four"),
-        ],
-    };
-    let environment = Environment::with_modules(vec![host(), module], &[]).unwrap();
     assert_eq!(
-        parse_in("eight", &environment)
-            .unwrap()
-            .unwrap()
-            .reduce()
-            .to_string(),
-        "8.0"
-    );
-    let broken = Module {
-        name: "broken".into(),
-        requires: vec![],
-        declarations: vec![definition("bad", "length 1.0")],
-    };
-    let error = Environment::with_modules(vec![broken], &[]).unwrap_err();
-    assert!(
-        matches!(error, ModuleError::Definition { ref name, .. } if name == "bad"),
-        "{error}"
+        **error,
+        ModuleError::Cycle {
+            cycle: vec!["a".into(), "b".into(), "a".into()]
+        }
     );
 }
 
-/// A whole-track value of the host: samples per second.
-#[derive(Debug)]
-struct Samples(Vec<f32>);
+#[test]
+fn a_module_used_twice_is_evaluated_once() {
+    let host = Host::new()
+        .with_source("m", "provide (x: 1.0)")
+        .with_source("a", "use m;\nprovide (x: m.x)")
+        .with_source("b", "use m;\nprovide (y: m.x)");
+    assert_eq!(value(&host, "use a;\nuse b;\nprovide a.x + b.y"), "2.0");
+    assert_eq!(host.loads(), 3);
+}
 
-/// A module with a base type `Wave`, a given `wave`, a track constant `louder` and a frame
-/// reader `level`; `computed` counts the runs of `louder`.
-fn waves(computed: Arc<std::sync::atomic::AtomicUsize>) -> Module {
-    use nagelfluh_module::{Given, GivenStage, Handle, TrackComputation};
-    let wave = || Type::named("Wave");
-    let declaration = |name: &str, kind| Declaration {
-        name: name.into(),
-        kind,
-        tooltip: None,
-        colour: ColourRole::Track,
-    };
-    let parameter = |name: &str, ty| Parameter {
-        name: name.into(),
-        ty,
+#[test]
+fn an_unchanged_module_is_not_loaded_again_and_a_changed_one_is() {
+    let mut host = Host::new()
+        .with_source("m", "provide (x: 1.0)")
+        .with_source("a", "use m;\nprovide (x: m.x)");
+    let user = "use a;\nprovide a.x";
+    assert_eq!(value(&host, user), "1.0");
+    let loads = host.loads();
+    assert_eq!(value(&host, user), "1.0");
+    assert_eq!(host.loads(), loads);
+    host.set_source("m", "provide (x: 2.0)");
+    assert_eq!(value(&host, user), "2.0");
+    assert_eq!(host.loads(), loads + 2, "m and a, which uses it");
+}
+
+/// A native module with a base type, a constant, a host-supplied constant and a definition.
+fn dummy() -> Module {
+    let parameter = || Parameter {
+        name: "x".into(),
+        ty: Type::num(1),
         control: Control::default(),
     };
-    let louder = Constant {
-        parameters: vec![parameter("gain", Type::num(1)), parameter("wave", wave())],
-        result: wave(),
-        typing: None,
-        componentwise: false,
-        realisations: Realisations {
-            track: Some(TrackComputation {
-                compute: Arc::new(move |a| {
-                    computed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let gain = a[0].numbers().unwrap()[0];
-                    let Value::Handle(handle) = &a[1] else {
-                        unreachable!()
-                    };
-                    let samples = handle.payload::<Samples>("waves")?;
-                    let louder = samples.0.iter().map(|x| x * gain).collect();
-                    Ok(Value::Handle(Handle::new("Wave", "waves", Samples(louder))))
-                }),
-            }),
-            ..Realisations::default()
-        },
-    };
-    let level = Constant {
-        parameters: vec![parameter("wave", wave()), parameter("time", Type::num(1))],
+    let twice = Constant {
+        parameters: vec![parameter()],
         result: Type::num(1),
-        typing: None,
-        componentwise: false,
+        widths: None,
+        componentwise: true,
         realisations: Realisations {
             frame: Some(Arc::new(|a| {
-                let Value::Handle(handle) = &a[0] else {
-                    unreachable!()
-                };
-                let samples = handle.payload::<Samples>("waves")?;
-                let second = a[1].numbers().unwrap()[0] as usize;
-                Ok(Value::scalar(samples.0.get(second).copied().unwrap_or(0.0)))
+                Ok(Value::scalar(2.0 * a[0].numbers().unwrap()[0]))
             })),
             ..Realisations::default()
         },
     };
+    let level = Constant {
+        parameters: vec![parameter()],
+        result: Type::num(1),
+        widths: None,
+        componentwise: false,
+        realisations: Realisations {
+            supplied: true,
+            ..Realisations::default()
+        },
+    };
+    let declaration = |name: &str, kind| Declaration {
+        name: name.into(),
+        kind,
+        tooltip: None,
+        colour: ColourRole::Number,
+    };
     Module {
-        name: "waves".into(),
+        name: "dummy".into(),
         requires: vec![],
         declarations: vec![
-            declaration("Wave", Kind::TypeFormer(TypeFormer { widths: 0 })),
-            declaration(
-                "wave",
-                Kind::Given(Given {
-                    ty: wave(),
-                    stage: GivenStage::Track,
-                }),
-            ),
-            declaration("louder", Kind::Constant(louder)),
+            declaration("Wave", Kind::Type),
+            declaration("twice", Kind::Constant(twice)),
             declaration("level", Kind::Constant(level)),
+            declaration(
+                "four",
+                Kind::Definition {
+                    source: "twice 2.0".into(),
+                },
+            ),
         ],
     }
 }
 
 #[test]
-fn a_whole_track_value_is_computed_once_per_edit_and_read_per_frame() {
-    use nagelfluh::{
-        eval::TrackMemo,
-        scene::{Track, lower_in},
+fn a_native_module_offers_types_constants_and_definitions() {
+    let host = Host::new().with_native(dummy());
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3.0");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4.0");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "(Wave)");
+    let input = "use dummy;\nw = given (wave: dummy.Wave);\nprovide w.wave";
+    let parsed = parse_file(input, &core_environment(), &host).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    assert_eq!(print(&ran.value.unwrap()), "(Wave)");
+    assert!(host.unmapped("dummy").is_empty());
+}
+
+#[test]
+fn a_host_supplied_constant_never_computes() {
+    let host = Host::new().with_native(dummy());
+    let printed = value(&host, "use dummy;\nprovide dummy.level 1.0");
+    assert_ne!(printed, "1.0");
+    let host = Host::new().with_native(track::module(&["rms"]));
+    let source = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nprovide track.rms in.t";
+    let compiled = compile(source, &sources_of(&scene::module()), &host).unwrap();
+    let nodes = &compiled.residual.program.nodes;
+    assert!(nodes.iter().any(|n| matches!(n.op, Op::Feature(_))));
+}
+
+#[test]
+fn an_unbound_name_a_module_provides_names_that_module() {
+    let host = Host::new()
+        .with_native(track::module(&["rms"]))
+        .with_source("other", "provide (x: 1.0)");
+    let errors = syntax_errors(&host, "provide rms 0.0");
+    let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
+        panic!("{errors:?}")
     };
-    use nagelfluh_module::Handle;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let computed = Arc::new(AtomicUsize::new(0));
-    let environment = Environment::with_modules(vec![waves(computed.clone())], &[]).unwrap();
-    let wave = Value::Handle(Handle::new("Wave", "host", Samples(vec![0.1, 0.2, 0.3])));
-    let givens = |name: &str| (name == "wave").then(|| wave.clone());
-    let track = Track {
-        features: vec![],
-        duration_seconds: 3.0,
-    };
-    let mut memo = TrackMemo::default();
-    let run = |src: &str, memo: &mut TrackMemo| {
-        let term = parse_in(src, &environment).unwrap().unwrap();
-        let residual = lower_in(&term, &environment).unwrap();
-        let tables = residual
-            .tabulate_with(&track, &|_, _| 0.0, &givens, memo)
-            .unwrap();
-        residual.distance([0.0; 3], 2.0, &|_, _| 0.0, &tables)
-    };
-    assert!((run("0.0 - level (louder 2.0 wave) t", &mut memo) + 0.6).abs() < 1e-6);
-    assert_eq!(computed.load(Ordering::Relaxed), 1);
-    run("length p - level (louder 2.0 wave) t", &mut memo);
-    assert_eq!(
-        computed.load(Ordering::Relaxed),
-        1,
-        "the same application is taken from the memo"
+    assert_eq!(provided_by.as_deref(), Some("track"));
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("the module track provides it")
     );
-    run("0.0 - level (louder 3.0 wave) t", &mut memo);
-    assert_eq!(computed.load(Ordering::Relaxed), 2);
+    let errors = syntax_errors(&host, "provide x");
+    let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert_eq!(provided_by.as_deref(), Some("other"));
+    let errors = syntax_errors(&host, "provide nowhere");
+    assert!(matches!(
+        errors.as_slice(),
+        [SyntaxError::Unbound {
+            provided_by: None,
+            ..
+        }]
+    ));
 }
 
-#[test]
-fn a_whole_track_value_cannot_be_read_per_pixel() {
-    let environment = Environment::with_modules(vec![waves(Arc::default())], &[]).unwrap();
-    let term = parse_in("level wave p.0", &environment).unwrap().unwrap();
-    assert!(lower(&term).is_err());
+/// A small arithmetic expression of `x`.
+fn expression() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        Just("x".to_owned()),
+        (-4i32..5).prop_map(|n| format!("({n}.0)")),
+    ];
+    leaf.prop_recursive(4, 16, 2, |inner| {
+        prop_oneof![
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} + {b})")),
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} * {b})")),
+            inner.clone().prop_map(|a| format!("(sin {a})")),
+            (inner.clone(), inner).prop_map(|(a, b)| format!("(max {a} {b})")),
+        ]
+    })
 }
 
-#[test]
-fn viz_data_offers_its_types_and_reads_a_curve_per_frame() {
-    use nagelfluh::scene::{Track, lower_in};
-    use nagelfluh_module::{Given, GivenStage};
-    let given = Declaration {
-        name: "level".into(),
-        kind: Kind::Given(Given {
-            ty: Type::named("Curve"),
-            stage: GivenStage::Track,
-        }),
-        tooltip: None,
-        colour: ColourRole::Track,
-    };
-    let host = Module {
-        name: "host".into(),
-        requires: vec![viz_data::module::NAME.into()],
-        declarations: vec![given],
-    };
-    let environment =
-        Environment::with_modules(vec![viz_data::module::module(), host], &[]).unwrap();
-    let curve = viz_data::Curve::linear(2, 1.0, vec![1.0, 10.0, 2.0, 20.0, 3.0, 30.0]).unwrap();
-    let level =
-        viz_data::module::handle(std::sync::Arc::new(viz_data::Value::Curve(curve)), "host");
-    let givens = |name: &str| (name == "level").then(|| level.clone());
-    let src = "first = read level; length p - first t - column 1 level t";
-    let residual = lower_in(&parse_in(src, &environment).unwrap().unwrap(), &environment).unwrap();
-    let track = Track {
-        features: vec![],
-        duration_seconds: 3.0,
-    };
-    let tables = residual
-        .tabulate_with(&track, &|_, _| 0.0, &givens, &mut Default::default())
-        .unwrap();
-    let distance = residual.distance([0.0; 3], 1.5, &|_, _| 0.0, &tables);
-    assert!((distance - (0.0 - 2.5 - 25.0)).abs() < 1e-5, "{distance}");
-}
-
-#[test]
-fn an_argument_of_the_wrong_type_is_reported_at_the_argument_with_the_parameter_name() {
-    let environment = Environment::with_modules(vec![waves(Arc::default())], &[]).unwrap();
-    let src = "louder wave wave";
-    let term = parse_in(src, &environment).unwrap().unwrap();
-    let error = Checker::new().infer(&term).unwrap_err();
-    assert_eq!(error.message, "gain: expected Num 1, found Wave");
-    assert_eq!(&src[error.span.unwrap()], "wave");
-}
-
-#[test]
-fn a_node_is_coloured_by_its_type_declaration_role() {
-    use nagelfluh::editor::{Live, NodeKind};
-    let kind_with = |colour: ColourRole| {
-        let mut module = waves(Arc::default());
-        module.declarations[0].colour = colour;
-        let environment = Environment::with_modules(vec![module], &[]).unwrap();
-        let graph = nagelfluh::scene::editor_graph(
-            "w = louder 2.0 wave; length p - level w t",
-            &environment,
-        )
-        .unwrap();
-        (graph.nodes[0].kind, graph.nodes[0].live)
-    };
-    assert_eq!(
-        kind_with(ColourRole::Signal),
-        (NodeKind::Signal, Live::Curve)
-    );
-    assert_eq!(
-        kind_with(ColourRole::Track),
-        (NodeKind::Track, Live::Nothing)
-    );
-}
-
-/// A module with one constant, `counted`, that doubles its argument when folded and counts
-/// its calls.
-fn counting(calls: Arc<std::sync::atomic::AtomicUsize>) -> Module {
-    let compute: nagelfluh_module::Compute = Arc::new(move |a| {
-        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(Value::scalar(2.0 * a[0].numbers().unwrap_or(&[0.0])[0]))
-    });
-    let constant = Constant {
-        parameters: vec![Parameter {
-            name: "x".into(),
-            ty: Type::num(1),
-            control: Control::default(),
-        }],
-        result: Type::num(1),
-        typing: None,
-        componentwise: false,
-        realisations: Realisations {
-            fold: Some(compute.clone()),
-            frame: Some(compute),
-            ..Realisations::default()
-        },
-    };
-    Module {
-        name: "counting".into(),
-        requires: vec![],
-        declarations: vec![Declaration {
-            name: "counted".into(),
-            kind: Kind::Constant(constant),
-            tooltip: None,
-            colour: ColourRole::Number,
-        }],
+proptest! {
+    #[test]
+    fn a_program_split_into_a_module_and_its_user_has_its_value(
+        body in expression(),
+        argument in -3i32..4,
+    ) {
+        let definition = format!("f = (x :: Num) => {body};\n");
+        let whole = format!("{definition}provide f ({argument}.0)");
+        let module = format!("{definition}provide (f: f)");
+        let host = Host::new().with_source("m", &module);
+        let split = format!("use m;\nprovide m.f ({argument}.0)");
+        prop_assert_eq!(value(&host, &split), value(&Host::new(), &whole));
     }
-}
-
-#[test]
-fn a_shared_value_is_evaluated_once() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let calls = Arc::new(AtomicUsize::new(0));
-    let environment = Environment::with_modules(vec![counting(calls.clone())], &[]).unwrap();
-    let source = "a = counted 1.5; b = a + a; f = (x : Num 1) => x * a + b; length p - f a - f b";
-    let term = parse_in(source, &environment).unwrap().unwrap();
-    nagelfluh::scene::lower_in(&term, &environment).unwrap();
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn a_value_shared_at_two_depths_prints_with_its_variable_at_each() {
-    // `s` reads `y`: index 0 beside the inner λ, index 1 inside it.
-    let source = "(y : Num 1) => (s = y * y; (s, (x : Num 1) => x + s))";
-    let term = parse_in(source, &environment()).unwrap().unwrap();
-    let printed = nagelfluh::kernel::normalize(&term).to_string();
-    assert_eq!(printed, "λ. (mul(0, 0), λ. add(0, mul(1, 1)))");
 }

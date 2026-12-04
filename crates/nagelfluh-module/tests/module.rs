@@ -1,16 +1,15 @@
-//! Modules from outside: one dummy for each kind of declaration, and the errors of loading.
+//! Modules from outside: one dummy for each kind of declaration, and handles.
 
 use std::sync::Arc;
 
 use nagelfluh_module::{
     ColourRole, Constant, Control, Declaration, Given, GivenStage, Handle, HandleError, Kind,
-    LoadError, Module, Parameter, Realisations, TrackComputation, Type, TypeFormer, Value, Wgsl,
-    load,
+    Module, Parameter, Realisations, TrackComputation, Type, Value, Wgsl,
 };
 
 /// The payload of a dummy base type.
 #[derive(Debug)]
-struct Samples(Vec<f32>);
+struct Samples(Vec<f64>);
 
 fn declaration(name: &str, kind: Kind) -> Declaration {
     Declaration {
@@ -21,7 +20,7 @@ fn declaration(name: &str, kind: Kind) -> Declaration {
     }
 }
 
-/// A module with a type former, a constant over it with every realisation, a given and a
+/// A module with a base type, a constant over it with every realisation, a given and a
 /// definition.
 fn dummy() -> Module {
     let loudest = Constant {
@@ -31,7 +30,7 @@ fn dummy() -> Module {
             control: Control::default(),
         }],
         result: Type::num(1),
-        typing: None,
+        widths: None,
         componentwise: false,
         realisations: Realisations {
             track: Some(TrackComputation {
@@ -40,7 +39,7 @@ fn dummy() -> Module {
                         unreachable!()
                     };
                     let samples = handle.payload::<Samples>("dummy")?;
-                    Ok(Value::scalar(samples.0.iter().copied().fold(0.0, f32::max)))
+                    Ok(Value::scalar(samples.0.iter().copied().fold(0.0, f64::max)))
                 }),
             }),
             ..Realisations::default()
@@ -57,7 +56,7 @@ fn dummy() -> Module {
             },
         }],
         result: Type::num(1),
-        typing: None,
+        widths: None,
         componentwise: true,
         realisations: Realisations {
             fold: Some(Arc::new(|a| {
@@ -77,7 +76,7 @@ fn dummy() -> Module {
         name: "dummy".into(),
         requires: vec![],
         declarations: vec![
-            declaration("Wave", Kind::TypeFormer(TypeFormer { widths: 0 })),
+            declaration("Wave", Kind::Type),
             declaration("loudest", Kind::Constant(loudest)),
             declaration("twice", Kind::Constant(twice)),
             declaration(
@@ -95,12 +94,6 @@ fn dummy() -> Module {
             ),
         ],
     }
-}
-
-#[test]
-fn a_module_of_every_kind_of_declaration_loads() {
-    let loaded = load(vec![dummy()]).unwrap();
-    assert_eq!(loaded.modules[0].declarations.len(), 5);
 }
 
 #[test]
@@ -122,59 +115,4 @@ fn a_wrong_payload_is_an_error_naming_both_modules() {
         made_by, wanted_by, ..
     } = &error;
     assert_eq!((made_by.as_str(), wanted_by.as_str()), ("host", "dummy"));
-}
-
-#[test]
-fn modules_load_after_those_they_require() {
-    let user = Module {
-        name: "user".into(),
-        requires: vec!["dummy".into()],
-        declarations: vec![declaration(
-            "level",
-            Kind::Given(Given {
-                ty: Type::named("Wave"),
-                stage: GivenStage::Track,
-            }),
-        )],
-    };
-    let loaded = load(vec![user, dummy()]).unwrap();
-    let names: Vec<&str> = loaded.modules.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["dummy", "user"]);
-}
-
-#[test]
-fn loading_reports_a_missing_requirement_a_name_twice_and_an_unknown_type() {
-    let needs = |required: &str| Module {
-        name: "needs".into(),
-        requires: vec![required.into()],
-        declarations: vec![],
-    };
-    assert_eq!(
-        load(vec![needs("absent")]).err(),
-        Some(LoadError::Missing {
-            module: "needs".into(),
-            required: "absent".into()
-        })
-    );
-    let mut copy = dummy();
-    copy.name = "copy".into();
-    assert!(matches!(
-        load(vec![dummy(), copy]),
-        Err(LoadError::Twice { .. })
-    ));
-    let stranger = Module {
-        name: "stranger".into(),
-        requires: vec![],
-        declarations: vec![declaration(
-            "level",
-            Kind::Given(Given {
-                ty: Type::named("Wave"),
-                stage: GivenStage::Track,
-            }),
-        )],
-    };
-    assert!(matches!(
-        load(vec![dummy(), stranger]),
-        Err(LoadError::UnknownType { .. })
-    ));
 }

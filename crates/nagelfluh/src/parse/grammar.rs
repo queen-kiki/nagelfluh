@@ -2,7 +2,8 @@
 //! names are not resolved yet. Loosest first:
 //!
 //! ```text
-//! file      := statement* "provide" term ";"?
+//! file      := use* statement* "provide" term ";"?
+//! use       := "use" name ";"
 //! statement := name "=" term ";"
 //! term      := statement* ascribed
 //! ascribed  := sum ("::" sum)?
@@ -56,7 +57,7 @@ pub struct Statement<'s> {
     pub value: Ast<'s>,
 }
 
-/// A file: its top-level statements and what it provides.
+/// A file: its top-level statements, its `use` lines first, and what it provides.
 #[derive(Debug, Clone)]
 pub struct File<'s> {
     pub statements: Vec<Statement<'s>>,
@@ -77,6 +78,8 @@ pub enum Ast<'s> {
     Universe(u32),
     Lift(Box<Ast<'s>>),
     Given(Box<Ast<'s>>, Span),
+    /// The value of the module named so, from `use name;`; the span is the name's.
+    Use(&'s str, Span),
     /// `_`, an input not connected yet.
     Hole(Span),
     /// `knob 0.3 (max: 1.0)`: its value, the span of the value, and the settings of its
@@ -169,17 +172,29 @@ where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
     let (term, statement) = parsers();
+    let name = select! { Token::Name(n) => n }.labelled("module name");
+    let used = just(Token::Use)
+        .ignore_then(name.map_with(|n, e| (n, span(e))))
+        .then_ignore(just(Token::Semicolon))
+        .map(|(name, span)| Statement {
+            name,
+            span: span.clone(),
+            value: Ast::Use(name, span),
+        });
     let provided = just(Token::Provide)
         .ignore_then(term)
         .then_ignore(just(Token::Semicolon).or_not());
-    statement
-        .repeated()
-        .collect()
+    used.repeated()
+        .collect::<Vec<_>>()
+        .then(statement.repeated().collect::<Vec<_>>())
         .then(provided.or_not())
         .then_ignore(end())
-        .map(|(statements, provided)| File {
-            statements,
-            provided,
+        .map(|((mut statements, defined), provided)| {
+            statements.extend(defined);
+            File {
+                statements,
+                provided,
+            }
         })
 }
 

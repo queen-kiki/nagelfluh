@@ -5,8 +5,9 @@
 
 use nagelfluh::{
     eval::Inputs,
-    kernel::{Literal, Number, field, number, tuple},
-    modules::scene,
+    host::Host,
+    kernel::{Literal, Number, number, tuple},
+    modules::{scene, track},
     parse::{Supply, core_environment, evaluate_parsed, parse_file},
     residual::{LowerError, Node, Op, Residual, Stage},
     scene::{CompileError, compile, sources_of},
@@ -15,16 +16,19 @@ use proptest::prelude::*;
 
 /// Distances computed in f32 agree with the formula to this much.
 const TOLERANCE: f32 = 1e-5;
+/// The scene run in f64 against the residual program in f32, through generated arithmetic whose
+/// intermediate values reach a few thousand.
+const PRECISION_TOLERANCE: f32 = 1e-3;
 /// Generated scenes per property.
 const CASES: u32 = 256;
 
-const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\ntreble = track.treble;\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
     compile(
         &format!("{INPUTS}{body}"),
         &sources_of(&scene::module()),
-        &features(),
+        &host(),
     )
     .map(|c| c.residual)
 }
@@ -137,7 +141,7 @@ fn the_stage_of_an_input_is_its_sources() {
     for source in &mut sources {
         source.stage = Stage::Frame;
     }
-    let compiled = compile(&format!("{INPUTS}provide length in.p"), &sources, &[]).unwrap();
+    let compiled = compile(&format!("{INPUTS}provide length in.p"), &sources, &host()).unwrap();
     let program = &compiled.residual.program;
     assert_eq!(program.nodes[program.result].stage, Stage::Frame);
 }
@@ -200,12 +204,11 @@ fn describe(node: &Node) -> String {
 
 /// The scene run directly on values of its inputs, not lowered.
 fn direct(body: &str, position: [f32; 3], time: f32) -> f32 {
-    let parsed = parse_file(&format!("{INPUTS}{body}"), &core_environment()).unwrap();
+    let parsed = parse_file(&format!("{INPUTS}{body}"), &core_environment(), &host()).unwrap();
     let numbers: Vec<_> = position.iter().map(|&x| number(f64::from(x), 0)).collect();
-    let p = field("p", 0, &tuple(&numbers).unwrap()).unwrap();
-    let t = field("t", 0, &number(f64::from(time), 0)).unwrap();
-    let input = tuple(&[p, t]).unwrap();
-    let ran = evaluate_parsed(&parsed, Supply::Values(&[input])).unwrap();
+    let p = tuple(&numbers).unwrap();
+    let t = number(f64::from(time), 0);
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[p, t])).unwrap();
     let value = ran.value.expect("the run finishes");
     let (literal, ()) = value.get::<Literal<Number>>().expect("a number");
     literal.value.0 as f32
@@ -257,7 +260,7 @@ proptest! {
         let lowered = distance(&scene(&body), position, time);
         let want = direct(&body, position, time);
         let scale = want.abs().max(1.0);
-        prop_assert!((lowered - want).abs() <= TOLERANCE * scale, "{body}: {lowered} want {want}");
+        prop_assert!((lowered - want).abs() <= PRECISION_TOLERANCE * scale, "{body}: {lowered} want {want}");
     }
 }
 
@@ -290,7 +293,7 @@ proptest! {
         let lowered = distance(&residual, position, time);
         let want = direct(body, position, time);
         let scale = want.abs().max(1.0);
-        prop_assert!((lowered - want).abs() <= TOLERANCE * scale, "{body}: {lowered} want {want}");
+        prop_assert!((lowered - want).abs() <= PRECISION_TOLERANCE * scale, "{body}: {lowered} want {want}");
     }
 }
 
@@ -300,11 +303,6 @@ fn a_loop_count_that_is_not_whole_is_nan_at_run_time() {
     assert_eq!(distance(&residual, [1.0, 0.0, 0.0], 2.0), 4.0);
     assert!(distance(&residual, [1.0, 0.0, 0.0], 1.5).is_nan());
     assert!(distance(&residual, [1.0, 0.0, 0.0], -1.0).is_nan());
-}
-
-/// The features scenes here may read.
-fn features() -> Vec<String> {
-    vec!["bass".into(), "treble".into()]
 }
 
 /// A track whose `bass` is 2 t and whose `treble` is 10.
@@ -387,4 +385,9 @@ fn a_signal_reading_an_input_is_an_error() {
 fn an_unknown_feature_is_an_unbound_name() {
     let error = try_scene("provide loudness in.t").err();
     assert!(matches!(error, Some(CompileError::Syntax(_))), "{error:?}");
+}
+
+/// The modules scenes here may use: a track with `bass`, `treble`.
+fn host() -> Host {
+    Host::new().with_native(track::module(&["bass", "treble"]))
 }

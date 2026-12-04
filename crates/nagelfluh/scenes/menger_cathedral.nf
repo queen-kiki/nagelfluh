@@ -2,12 +2,18 @@
 // slightly with the audio, turning the carved sponge into an alien kinetic monolith with deep
 // shadowed corridors.
 
+use track;
+
+in = given (p: (Num, Num, Num), t: Num);
+p = in.p;
+t = in.t;
+
 iterations = 5;
 
-bass = clamp ((smooth 0.3 mel_2 t + 70.0) / 40.0) 0.0 1.0;
-kick = clamp (envelope 0.01 0.35 onset_strength t / 6.0) 0.0 1.0;
-level = clamp (smooth 0.45 rms t / 0.35) 0.0 1.0;
-bright = clamp (smooth 0.35 centroid t / 4000.0) 0.0 1.0;
+bass = clamp ((track.smooth 0.3 track.mel_2 t + 70.0) / 40.0) 0.0 1.0;
+kick = clamp (track.envelope 0.01 0.35 track.onset_strength t / 6.0) 0.0 1.0;
+level = clamp (track.smooth 0.45 track.rms t / 0.35) 0.0 1.0;
+bright = clamp (track.smooth 0.35 track.centroid t / 4000.0) 0.0 1.0;
 
 // Slow tumble in 3D (flat trig for fast compile).
 ga1 = 0.16 * t;
@@ -32,7 +38,7 @@ sf2 = sin fold_tilt;
 hole_shift = 0.94 + 0.14 * level;
 
 // Menger fold with per-iteration micro-rotation.
-step_menger : Num 4 -> Num 4 = state =>
+step_menger = (state :: (Num, Num, Num, Num)) =>
     x0 = abs state.0;
     y0 = abs state.1;
     z0 = abs state.2;
@@ -68,4 +74,4 @@ d_sponge = 0.72 * d_box / (final.3 * (1.26 - 0.10 * kick));
 
 // Carve a soft spherical sanctuary in the middle when loudness rises.
 sanctuary = (0.34 + 0.14 * bass) - length p0;
-max d_sponge sanctuary
+provide max d_sponge sanctuary

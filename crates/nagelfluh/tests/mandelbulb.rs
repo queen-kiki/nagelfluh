@@ -7,7 +7,8 @@
 
 use nagelfluh::{
     eval::Inputs,
-    modules::scene,
+    host::Host,
+    modules::{scene, track},
     residual::{Op, Residual},
     scene::{compile, sources_of},
     wgsl::emit,
@@ -29,10 +30,6 @@ const DURATION: f32 = 6.0;
 /// The level of `mel_2` in dB that maps to the full power.
 const LOUD: f32 = -30.0;
 const QUIET: f32 = -70.0;
-
-fn features() -> Vec<String> {
-    vec!["mel_2".into()]
-}
 
 fn loud(_: &str, _: f32) -> f32 {
     LOUD
@@ -59,7 +56,7 @@ fn distance(
 fn with_count(count: &str) -> Residual {
     assert!(SOURCE.contains(LITERAL_COUNT));
     let src = SOURCE.replace(LITERAL_COUNT, &format!("iterations = {count};"));
-    let compiled = compile(&src, &sources_of(&scene::module()), &features());
+    let compiled = compile(&src, &sources_of(&scene::module()), &host());
     compiled
         .unwrap_or_else(|e| panic!("{}", e.render(&src)))
         .residual
@@ -178,4 +175,9 @@ fn power_follows_the_smoothed_feature() {
     // Long after the rise the smoothed level is loud, and the scene is the reference's.
     let want = reference(POINTS[2], 1);
     assert!((late - want).abs() / want.abs().max(1.0) < MANDELBULB_TOLERANCE);
+}
+
+/// The modules scenes here may use: a track with `mel_2`.
+fn host() -> Host {
+    Host::new().with_native(track::module(&["mel_2"]))
 }

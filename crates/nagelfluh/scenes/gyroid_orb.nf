@@ -2,10 +2,16 @@
 // encircled by two tilted orbital rings. Bass swells the lattice struts, onsets kick the inner
 // core and ring tilt, and loudness expands the outer shell.
 
-bass = clamp ((smooth 0.25 mel_2 t + 70.0) / 40.0) 0.0 1.0;
-kick = clamp (envelope 0.01 0.32 onset_strength t / 6.0) 0.0 1.0;
-level = clamp (smooth 0.4 rms t / 0.35) 0.0 1.0;
-bright = clamp (smooth 0.3 centroid t / 4000.0) 0.0 1.0;
+use track;
+
+in = given (p: (Num, Num, Num), t: Num);
+p = in.p;
+t = in.t;
+
+bass = clamp ((track.smooth 0.25 track.mel_2 t + 70.0) / 40.0) 0.0 1.0;
+kick = clamp (track.envelope 0.01 0.32 track.onset_strength t / 6.0) 0.0 1.0;
+level = clamp (track.smooth 0.4 track.rms t / 0.35) 0.0 1.0;
+bright = clamp (track.smooth 0.3 track.centroid t / 4000.0) 0.0 1.0;
 
 // Rotate the whole sculpture slowly around Y (flat trig for instant compile).
 ga = 0.22 * t;
@@ -58,4 +64,4 @@ ring2 = length (length (r2_x, p0.2) - (1.22 + 0.06 * level), r2_y) - (0.018 + 0.
 h = clamp (0.5 + 0.5 * (core - carapace) / 0.08) 0.0 1.0;
 body = mix core carapace h - 0.08 * h * (1.0 - h);
 
-min body (min ring1 ring2)
+provide min body (min ring1 ring2)

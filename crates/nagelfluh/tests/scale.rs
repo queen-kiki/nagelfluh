@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use nagelfluh::{
+    host::Host,
     kernel::MAX_UNROLL,
     modules::scene,
     scene::{compile, sources_of},
@@ -22,7 +23,7 @@ const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
 
 fn compiles(source: &str) -> Duration {
     let started = Instant::now();
-    if let Err(e) = compile(source, &sources_of(&scene::module()), &[]) {
+    if let Err(e) = compile(source, &sources_of(&scene::module()), &host()) {
         panic!("{}", e.render(source));
     }
     started.elapsed()
@@ -59,4 +60,9 @@ fn nested_loops_compile_without_overflowing() {
     );
     let took = compiles(&source);
     eprintln!("iterate {n} by {n}: {took:?}");
+}
+
+/// No modules.
+fn host() -> Host {
+    Host::new()
 }

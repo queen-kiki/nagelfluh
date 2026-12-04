@@ -3,18 +3,18 @@
 
 use nagelfluh::{
     eval::Inputs,
-    modules::scene,
+    host::Host,
+    modules::{scene, track},
     residual::{LowerError, Op, Residual, SignalParameter},
     scene::{CompileError, compile, sources_of},
     wgsl::emit,
 };
 
-const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
     let source = format!("{INPUTS}{body}");
-    let features = vec!["bass".to_owned()];
-    compile(&source, &sources_of(&scene::module()), &features).map(|c| c.residual)
+    compile(&source, &sources_of(&scene::module()), &host()).map(|c| c.residual)
 }
 
 fn scene(body: &str) -> Residual {
@@ -114,4 +114,9 @@ fn a_knob_as_a_filter_parameter_is_recorded_with_its_signal() {
     let step = |_: &str, t: f32| if t >= 0.5 { 1.0 } else { 0.0 };
     let read = |knobs: &[f32]| residual.tabulate(2.0, &step, knobs).read(0, 0.6);
     assert!(read(&[]) > read(&[1.0]));
+}
+
+/// The modules scenes here may use: a track with `bass`.
+fn host() -> Host {
+    Host::new().with_native(track::module(&["bass"]))
 }

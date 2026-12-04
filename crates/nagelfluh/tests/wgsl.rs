@@ -3,7 +3,8 @@
 
 use nagelfluh::{
     eval::Inputs,
-    modules::scene,
+    host::Host,
+    modules::{scene, track},
     residual::Residual,
     scene::{compile, sources_of},
     wgsl::{Shader, emit},
@@ -11,11 +12,11 @@ use nagelfluh::{
 
 const TOLERANCE: f32 = 1e-5;
 
-const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
 
 fn scene(body: &str) -> Residual {
     let src = format!("{INPUTS}{body}");
-    match compile(&src, &sources_of(&scene::module()), &features()) {
+    match compile(&src, &sources_of(&scene::module()), &host()) {
         Ok(compiled) => compiled.residual,
         Err(e) => panic!("{}", e.render(&src)),
     }
@@ -128,11 +129,6 @@ fn a_loop_with_a_frame_count_has_a_named_bound() {
     assert!((got - want[0]).abs() < TOLERANCE, "{got} want {}", want[0]);
 }
 
-/// The features scenes here may read.
-fn features() -> Vec<String> {
-    vec!["bass".into()]
-}
-
 /// `bass` is 0.5 + t.
 fn feature(_: &str, time: f32) -> f32 {
     0.5 + time
@@ -168,16 +164,34 @@ fn a_filtered_feature_reaches_the_shader_as_a_uniform() {
     assert!((words[0] - want).abs() < TOLERANCE);
 }
 
+/// Scenes that need a module the tests do not have: `low_kick` analyses the track with `audio`.
+const NEEDS_AUDIO: [&str; 1] = ["low_kick.nf"];
+
 #[test]
-fn the_scenes_with_features_validate() {
-    let features: Vec<String> = ["rms", "onset_strength", "mel_2"].map(String::from).into();
-    for source in [
-        include_str!("../scenes/pulse.nf"),
-        include_str!("../scenes/kick_box.nf"),
-        include_str!("../scenes/mandelbulb.nf"),
-    ] {
-        let compiled = compile(source, &sources_of(&scene::module()), &features)
-            .unwrap_or_else(|e| panic!("{}", e.render(source)));
+fn every_scene_validates() {
+    let host = Host::new()
+        .with_native(track::module(&[
+            "rms",
+            "onset_strength",
+            "mel_2",
+            "centroid",
+        ]))
+        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+    let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
+    for entry in scenes {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if NEEDS_AUDIO.contains(&name) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let compiled = compile(&source, &sources_of(&scene::module()), &host)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.render(&source)));
         validate(&emit(&compiled.residual, "distance_to_scene", "Scene").unwrap());
     }
+}
+
+/// The modules scenes here may use: a track with `bass`.
+fn host() -> Host {
+    Host::new().with_native(track::module(&["bass"]))
 }

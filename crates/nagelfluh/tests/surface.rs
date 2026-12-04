@@ -5,6 +5,7 @@
 //! construct and boundary.
 
 use nagelfluh::{
+    host::Host,
     kernel::{
         Identities, Program, Ran, Severity, Term, alternatives, evaluate, run, same, sum, tuple,
     },
@@ -203,8 +204,9 @@ fn corners() {
             ("x = 1; (y => x = 2; x) 3, x", "2.0, 1.0"),
             ("x = 1; x = 2; x", "2.0"),
             ("x = 1; (x => x) 2", "2.0"),
-            // Each given is its own input; the type may use the definitions above it.
-            ("given (a: Num), given (a: Num)", "a: ?0, a: ?1"),
+            // Givens of one label are one input; the type may use the definitions above it.
+            ("given (a: Num), given (a: Num)", "a: ?0, a: ?0"),
+            ("given (a: Num), given (b: Num)", "a: ?0, b: ?1"),
             ("T = (a: Num, b: Text); p = given T; p.b, p.a", "?1, ?0"),
             ("l: (1, lift 1)", "{#l, 1.0, 1.0@1}"),
             ("{l: 1}", "{l: 1.0}"),
@@ -323,7 +325,7 @@ fn givens_take_values() {
         &environment(),
     )
     .unwrap();
-    let values = [value_of_source("a: 1"), value_of_source("b: 2")];
+    let values = [value_of_source("1"), value_of_source("2")];
     let ran = evaluate_parsed(&parsed, Supply::Values(&values)).unwrap();
     assert_eq!(print(&ran.value.unwrap()), "2.0, 1.0");
     assert!(evaluate_parsed(&parsed, Supply::Values(&values[..1])).is_err());
@@ -336,16 +338,21 @@ fn value_of_source(source: &str) -> Term {
 #[test]
 fn files() {
     let environment = environment();
-    let parsed = parse_file("a = 1;\nb = a, a;\nprovide b, a;", &environment).unwrap();
+    let parsed = parse_file(
+        "a = 1;\nb = a, a;\nprovide b, a;",
+        &environment,
+        &Host::new(),
+    )
+    .unwrap();
     assert_eq!(
         print(&evaluate(&parsed.program, &[]).unwrap()),
         "1.0, 1.0, 1.0"
     );
-    let twice = parse_file("a = 1;\na = 2;\nprovide a", &environment).unwrap_err();
+    let twice = parse_file("a = 1;\na = 2;\nprovide a", &environment, &Host::new()).unwrap_err();
     assert_eq!(twice.len(), 1);
     assert_eq!(twice[0].to_string(), "a is defined twice");
     assert_eq!(twice[0].span(), 7..8);
-    let none = parse_file("a = 1;", &environment).unwrap_err();
+    let none = parse_file("a = 1;", &environment, &Host::new()).unwrap_err();
     assert_eq!(none[0].to_string(), "no provide");
 }
 

@@ -23,8 +23,9 @@ use chumsky::{
 
 use crate::{
     builtin::bridge,
+    host::{Host, ModuleError},
     kernel::{Place, Program, Term, iterate, num_type, text_type},
-    modules::{arithmetic, features, filters},
+    modules::arithmetic,
 };
 
 pub use grammar::Span;
@@ -36,28 +37,23 @@ pub use supply::{Supply, SupplyError, evaluate_parsed, unknowns_of_givens};
 pub type Environment = BTreeMap<String, Term>;
 
 /// The environment of the core: the base types `Num` and `Text` on level 1, the builtins of the
-/// arithmetic module, `iterate` and the filters.
+/// arithmetic module and `iterate`.
 pub fn core_environment() -> Environment {
     let mut environment = Environment::from([
         ("Num".to_owned(), num_type(1)),
         ("Text".to_owned(), text_type(1)),
     ]);
-    environment.extend(bridge(&arithmetic::module()).builtins);
+    environment.extend(bridge(&arithmetic::module()).members);
     environment.insert("iterate".to_owned(), iterate());
-    environment.extend(filters::filters());
     environment
 }
 
-/// The core environment with the features of a track named `names`.
-pub fn environment_with_features(names: &[String]) -> Environment {
-    let mut environment = core_environment();
-    environment.extend(features::features(names));
-    environment
-}
-
-/// An input of a program: the program computing its type, closed, and where it is written.
+/// An input of a program: its label, the program computing its type, closed, and where it is
+/// first written. A `given` of a record type gives one input per label, shared by every `given`
+/// with that label; a `given` of another type is an input of its own, without a label.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Given {
+    pub label: Option<String>,
     pub type_of: Program,
     pub span: Span,
 }
@@ -100,8 +96,31 @@ pub enum SyntaxError {
     },
     #[error("{message}")]
     Invalid { span: Span, message: String },
-    #[error("{name} is not defined")]
-    Unbound { name: String, span: Span },
+    #[error("{name} is not defined{}", .provided_by.as_ref().map_or(String::new(), |m| format!("; the module {m} provides it")))]
+    Unbound {
+        name: String,
+        span: Span,
+        /// A module the host knows that provides the name.
+        provided_by: Option<String>,
+    },
+    #[error("no module {name}, known: {}", .known.join(", "))]
+    UnknownModule {
+        name: String,
+        span: Span,
+        known: Vec<String>,
+    },
+    #[error("module {name}: {error}")]
+    Module {
+        name: String,
+        span: Span,
+        error: Box<ModuleError>,
+    },
+    #[error("given {label} has another type than where it is first given")]
+    GivenConflict {
+        label: String,
+        span: Span,
+        first: Span,
+    },
     #[error("{name} is defined twice")]
     DefinedTwice {
         name: String,
@@ -122,6 +141,9 @@ impl SyntaxError {
             SyntaxError::Unexpected { span, .. }
             | SyntaxError::Invalid { span, .. }
             | SyntaxError::Unbound { span, .. }
+            | SyntaxError::UnknownModule { span, .. }
+            | SyntaxError::Module { span, .. }
+            | SyntaxError::GivenConflict { span, .. }
             | SyntaxError::DefinedTwice { span, .. }
             | SyntaxError::NoProvide { span }
             | SyntaxError::GivenInGivenType { span }
@@ -136,11 +158,16 @@ pub fn parse_term(source: &str, environment: &Environment) -> Result<Parsed, Vec
         .parse(input(source))
         .into_result()
         .map_err(syntax_errors)?;
-    resolved(&ast, environment)
+    resolved(&ast, environment, None)
 }
 
-/// A file: definitions, each name once, then `provide` and the term it provides.
-pub fn parse_file(source: &str, environment: &Environment) -> Result<Parsed, Vec<SyntaxError>> {
+/// A file: `use` lines, definitions, each name once among both, then `provide` and the term it
+/// provides. `host` gives the modules it uses.
+pub fn parse_file(
+    source: &str,
+    environment: &Environment,
+    host: &Host,
+) -> Result<Parsed, Vec<SyntaxError>> {
     let file = grammar::file_grammar()
         .parse(input(source))
         .into_result()
@@ -153,7 +180,7 @@ pub fn parse_file(source: &str, environment: &Environment) -> Result<Parsed, Vec
         return Err(errors);
     };
     let ast = grammar::definitions(file.statements, provided);
-    match resolved(&ast, environment) {
+    match resolved(&ast, environment, Some(host)) {
         Ok(parsed) if errors.is_empty() => Ok(parsed),
         Ok(_) => Err(errors),
         Err(more) => Err(errors.into_iter().chain(more).collect()),
@@ -169,9 +196,9 @@ pub fn parse_line(source: &str, environment: &Environment) -> Result<Line, Vec<S
     match line {
         grammar::Line::Definition(statement) => Ok(Line::Definition {
             name: statement.name.to_owned(),
-            value: resolved(&statement.value, environment)?,
+            value: resolved(&statement.value, environment, None)?,
         }),
-        grammar::Line::Term(ast) => Ok(Line::Term(resolved(&ast, environment)?)),
+        grammar::Line::Term(ast) => Ok(Line::Term(resolved(&ast, environment, None)?)),
     }
 }
 
@@ -194,8 +221,12 @@ fn defined_twice(statements: &[grammar::Statement]) -> Vec<SyntaxError> {
     errors
 }
 
-fn resolved(ast: &grammar::Ast, environment: &Environment) -> Result<Parsed, Vec<SyntaxError>> {
-    let resolved = resolve::resolve(ast, environment);
+fn resolved(
+    ast: &grammar::Ast,
+    environment: &Environment,
+    host: Option<&Host>,
+) -> Result<Parsed, Vec<SyntaxError>> {
+    let resolved = resolve::resolve(ast, environment, host);
     if !resolved.errors.is_empty() {
         return Err(resolved.errors);
     }

@@ -1,16 +1,21 @@
 //! Names to de Bruijn indices: an `Ast` becomes a kernel `Program`. A name is the innermost
 //! lambda parameter or definition of that name, else the environment's; every application,
 //! projection, label lookup, ascription, label, lambda and given is wrapped in a place whose
-//! span is kept. The givens are the program's free variables, the first written outermost.
+//! span is kept. The inputs are the program's free variables, the first written outermost.
 //! The type of a given is a closed program: it may use the definitions above it, which it
-//! carries along, and no lambda parameter. Knows the AST and the kernel's programs. Over 300
-//! lines: one walk over the syntax tree, a case per construct.
+//! carries along, and no lambda parameter. It is evaluated here: a record type gives an input
+//! per label, shared by every `given` of that label, and the given is the record of them. A
+//! `use` is the host's value of the module. Knows the AST, the kernel's programs and the host.
+//! Over 300 lines: one walk over the syntax tree, a case per construct.
 
 use std::sync::Arc;
 
-use crate::kernel::{
-    Place, Program, Term, anything, boxed, field, hole, knob, named, nothing, number, text, tuple,
-    unit, univ,
+use crate::{
+    host::{Host, ModuleError},
+    kernel::{
+        Boxed, Named, Place, Program, Term, alternatives, anything, boxed, evaluate, field, hole,
+        knob, named, nothing, number, same, text, tuple, unit, univ,
+    },
 };
 
 use super::{
@@ -45,14 +50,31 @@ pub struct Resolved {
     pub errors: Vec<SyntaxError>,
 }
 
-pub fn resolve(ast: &Ast, environment: &Environment) -> Resolved {
+/// Resolves with the count of `given`s as the count of inputs, and again with the count found
+/// when givens share labels.
+pub fn resolve(ast: &Ast, environment: &Environment, host: Option<&Host>) -> Resolved {
+    let guess = count_givens(ast);
+    let first = resolve_with(ast, environment, host, guess);
+    match first.givens.len() == guess {
+        true => first,
+        false => resolve_with(ast, environment, host, first.givens.len()),
+    }
+}
+
+fn resolve_with(
+    ast: &Ast,
+    environment: &Environment,
+    host: Option<&Host>,
+    all_givens: usize,
+) -> Resolved {
     let mut resolver = Resolver {
         environment,
+        host,
         scope: Vec::new(),
         places: Vec::new(),
         holes: Vec::new(),
         givens: Vec::new(),
-        all_givens: count_givens(ast),
+        all_givens,
         in_given_type: false,
         errors: Vec::new(),
     };
@@ -68,11 +90,12 @@ pub fn resolve(ast: &Ast, environment: &Environment) -> Resolved {
 
 struct Resolver<'a, 's> {
     environment: &'a Environment,
+    host: Option<&'a Host>,
     scope: Vec<Binder<'a, 's>>,
     places: Vec<Span>,
     holes: Vec<Place>,
     givens: Vec<Given>,
-    /// The givens of the whole program, counted before resolving.
+    /// The inputs of the whole program, known before resolving.
     all_givens: usize,
     in_given_type: bool,
     errors: Vec<SyntaxError>,
@@ -93,6 +116,7 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Universe(index) => constant(univ(*index)),
             Ast::Lift(inside) => Program::Lift(self.arc(inside)),
             Ast::Given(type_of, span) => self.given(type_of, span),
+            Ast::Use(name, span) => self.used(name, span),
             Ast::Hole(span) => {
                 let place =
                     Place(u32::try_from(self.places.len()).expect("fewer places than characters"));
@@ -215,6 +239,7 @@ impl<'a, 's> Resolver<'a, 's> {
             None => self.error(SyntaxError::Unbound {
                 name: name.into(),
                 span: span.clone(),
+                provided_by: self.host.and_then(|host| host.provider_of(name)),
             }),
         }
     }
@@ -255,19 +280,99 @@ impl<'a, 's> Resolver<'a, 's> {
         }
     }
 
-    /// A given: the next free variable outside every binder, its type resolved on its own.
+    /// The value of the module `name` from the host.
+    fn used(&mut self, name: &str, span: &Span) -> Program {
+        let known = Vec::new;
+        let Some(host) = self.host else {
+            return self.error(SyntaxError::UnknownModule {
+                name: name.into(),
+                span: span.clone(),
+                known: known(),
+            });
+        };
+        match host.module(name) {
+            Ok(value) => Program::Constant(value),
+            Err(ModuleError::Unknown { known, .. }) => self.error(SyntaxError::UnknownModule {
+                name: name.into(),
+                span: span.clone(),
+                known,
+            }),
+            Err(error) => self.error(SyntaxError::Module {
+                name: name.into(),
+                span: span.clone(),
+                error: Box::new(error),
+            }),
+        }
+    }
+
+    /// A given: of a record type, the record of the inputs of its labels; else the next input
+    /// of its own. Its type is resolved on its own.
     fn given(&mut self, type_of: &'a Ast<'s>, span: &Span) -> Program {
         if self.in_given_type {
             return self.error(SyntaxError::GivenInGivenType { span: span.clone() });
         }
+        let errors = self.errors.len();
         let type_program = self.given_type(type_of);
-        let position = self.givens.len();
-        self.givens.push(Given {
-            type_of: type_program,
-            span: span.clone(),
-        });
-        let index = self.scope.len() + self.all_givens - 1 - position;
-        self.at(span, Program::Variable(index))
+        let fields = (self.errors.len() == errors)
+            .then(|| evaluate(&type_program, &[]).ok())
+            .flatten()
+            .and_then(|type_term| record_fields(&type_term));
+        let Some(fields) = fields else {
+            let position = self.givens.len();
+            self.givens.push(Given {
+                label: None,
+                type_of: type_program,
+                span: span.clone(),
+            });
+            let input = Program::Variable(self.input_index(position));
+            return self.at(span, input);
+        };
+        let parts = fields
+            .into_iter()
+            .map(|(label, content)| {
+                let position = self.labelled_input(&label, content, span);
+                Program::Field {
+                    name: label.as_str().into(),
+                    content: Arc::new(Program::Variable(self.input_index(position))),
+                    unlevelled: 0,
+                }
+            })
+            .collect();
+        self.at(span, Program::Tuple(parts))
+    }
+
+    /// The input of `label`: the one of an earlier given, which must have the same type, or a
+    /// new one.
+    fn labelled_input(&mut self, label: &str, content: Term, span: &Span) -> usize {
+        let earlier = self
+            .givens
+            .iter()
+            .position(|g| g.label.as_deref() == Some(label));
+        let Some(position) = earlier else {
+            self.givens.push(Given {
+                label: Some(label.to_owned()),
+                type_of: Program::Constant(content),
+                span: span.clone(),
+            });
+            return self.givens.len() - 1;
+        };
+        let first = &self.givens[position];
+        let agrees = matches!(&first.type_of, Program::Constant(t) if same(t, &content));
+        if !agrees {
+            self.errors.push(SyntaxError::GivenConflict {
+                label: label.to_owned(),
+                span: span.clone(),
+                first: first.span.clone(),
+            });
+        }
+        position
+    }
+
+    /// The de Bruijn index of input `position` here: inputs are outside every binder, the
+    /// first outermost. Wraps when the count of inputs is a guess that is too small; such a
+    /// program is resolved again.
+    fn input_index(&self, position: usize) -> usize {
+        (self.scope.len() + self.all_givens).wrapping_sub(1 + position)
     }
 
     /// The type of a given as a closed program: the definitions in scope that use no
@@ -324,6 +429,7 @@ fn count_givens(ast: &Ast) -> usize {
         | Ast::Boxed(None)
         | Ast::Universe(_)
         | Ast::Knob { .. }
+        | Ast::Use(..)
         | Ast::Hole(_) => 0,
         Ast::Given(..) => 1,
         Ast::Boxed(Some(a))
@@ -343,4 +449,24 @@ fn count_givens(ast: &Ast) -> usize {
         }
         Ast::Define(statement, body) => count(&[&statement.value, body]),
     }
+}
+
+/// The labels of a record type and the type of each, in order: the boxes of its one
+/// alternative, each a label followed by its content.
+fn record_fields(type_of: &Term) -> Option<Vec<(String, Term)>> {
+    let words = alternatives(type_of);
+    let [word] = words.as_slice() else {
+        return None;
+    };
+    if word.is_empty() {
+        return None;
+    }
+    word.iter()
+        .map(|atom| {
+            let (Boxed, content) = atom.get::<Boxed>()?;
+            let (label, rest) = content.split_first()?;
+            let (Named { name, .. }, ()) = label.get::<Named>()?;
+            Some((name.to_string(), tuple(rest).ok()?))
+        })
+        .collect()
 }

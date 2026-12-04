@@ -2,6 +2,7 @@
 //! with the type expected of it at its place, and not lowered.
 
 use nagelfluh::{
+    host::Host,
     kernel::{FindingKind, Severity},
     modules::scene,
     parse::{Supply, core_environment, evaluate_parsed, parse_file},
@@ -13,7 +14,7 @@ const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
 /// The notes of the check of `body`: the text each is at and the type it expects.
 fn expected(body: &str) -> Vec<(String, String)> {
     let source = format!("{INPUTS}{body}");
-    let parsed = parse_file(&source, &core_environment()).unwrap();
+    let parsed = parse_file(&source, &core_environment(), &host()).unwrap();
     let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
     checked
         .findings
@@ -40,7 +41,7 @@ fn a_hole_passed_to_a_function_expects_its_domain() {
 fn a_program_with_two_holes_reports_both_and_does_not_compile() {
     let body = "f = (q :: (Num, Num, Num)) => length q; provide f _ - _";
     let source = format!("{INPUTS}{body}");
-    let error = compile(&source, &sources_of(&scene::module()), &[]).unwrap_err();
+    let error = compile(&source, &sources_of(&scene::module()), &host()).unwrap_err();
     let CompileError::Open { holes, .. } = error else {
         panic!("{error}");
     };
@@ -54,7 +55,12 @@ fn a_program_with_two_holes_reports_both_and_does_not_compile() {
 #[test]
 fn a_builtin_on_a_hole_is_a_number() {
     let source = format!("{INPUTS}provide sin _ + 1.0");
-    let parsed = parse_file(&source, &core_environment()).unwrap();
+    let parsed = parse_file(&source, &core_environment(), &host()).unwrap();
     let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
     assert_eq!(checked.value.map(|t| t.to_string()).as_deref(), Some("Num"));
+}
+
+/// No modules.
+fn host() -> Host {
+    Host::new()
 }

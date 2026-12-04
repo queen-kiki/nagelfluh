@@ -2,14 +2,16 @@
 //! time per frame) and prints its WGSL to stdout, and the size of the residual program and the
 //! time each step took to stderr.
 //!
-//! The arguments after the file name are the features of the track the scene may read.
+//! The modules it may use are `track`, with the features named after the file name, and the
+//! files in `modules/`.
 //!
-//! cargo run -p nagelfluh --example emit -- scenes/pulse.nf rms
+//! cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/pulse.nf rms
 
 use std::{error::Error, time::Instant};
 
 use nagelfluh::{
-    modules::scene,
+    host::Host,
+    modules::{scene, track},
     scene::{compile, sources_of},
     wgsl::emit,
 };
@@ -19,11 +21,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .nth(1)
         .ok_or("usage: emit <scene.nf> <feature>...")?;
     let features: Vec<String> = std::env::args().skip(2).collect();
+    let features: Vec<&str> = features.iter().map(String::as_str).collect();
     let source = std::fs::read_to_string(&path)?;
+    let host = Host::new()
+        .with_native(track::module(&features))
+        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
 
     let start = Instant::now();
-    let compiled = compile(&source, &sources_of(&scene::module()), &features)
-        .map_err(|e| e.render(&source))?;
+    let compiled =
+        compile(&source, &sources_of(&scene::module()), &host).map_err(|e| e.render(&source))?;
     let compiled_at = Instant::now();
     let shader = emit(&compiled.residual, "distance_to_scene", "Scene")?;
     let emitted = Instant::now();

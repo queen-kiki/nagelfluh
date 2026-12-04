@@ -5,16 +5,16 @@
 
 use std::collections::HashMap;
 
-use nagelfluh_module::{GivenStage, Kind, Module, Type, Width};
+use nagelfluh_module::{GivenStage, Kind, Module, Type};
 
 use crate::{
     eval::{self, Features, Givens, Inputs, Tables, Values},
+    host::Host,
     kernel::{
-        Boxed, Finding, FindingKind, Identities, Named, Ran, Severity, Term, Unknown, alternatives,
-        num_type,
+        Finding, FindingKind, Identities, Ran, Severity, Term, Unknown, alternatives, num_type,
     },
     parse::{
-        Parsed, Span, Supply, SupplyError, SyntaxError, environment_with_features, evaluate_parsed,
+        Given, Parsed, Span, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed,
         parse_file, render_errors, render_findings, unknowns_of_givens,
     },
     residual::{Bound, Input, LowerError, Parameter, Residual, Stage, lower},
@@ -39,7 +39,7 @@ pub fn sources_of(module: &Module) -> Vec<Source> {
         let Kind::Given(given) = &declaration.kind else {
             continue;
         };
-        let Type::Num(Width::Literal(width)) = given.ty else {
+        let Type::Num(width) = given.ty else {
             continue;
         };
         let (name, stage) = match &given.stage {
@@ -50,7 +50,7 @@ pub fn sources_of(module: &Module) -> Vec<Source> {
         sources.push(Source {
             label: declaration.name.clone(),
             name,
-            width: width as usize,
+            width,
             stage,
         });
     }
@@ -78,6 +78,8 @@ pub enum CompileError {
     },
     #[error("input {found} is not a label over numbers")]
     InputShape { found: String },
+    #[error("input without a label")]
+    Unlabelled { span: Span },
     #[error("no source for input {label}")]
     NoSource { label: String },
     #[error("input {label} has {found} numbers, its source {source_width}")]
@@ -123,23 +125,18 @@ pub struct Compiled {
     pub findings: Vec<Finding>,
 }
 
-/// Parses `source` with the features of a track named `features` in its environment, checks
-/// it (a program with holes stops here, `CompileError::Open`), runs it on unknowns of its givens bound to `sources`, and lowers its value, which must be
-/// one number.
-pub fn compile(
-    source: &str,
-    sources: &[Source],
-    features: &[String],
-) -> Result<Compiled, CompileError> {
-    let environment = environment_with_features(features);
-    let parsed = parse_file(source, &environment).map_err(CompileError::Syntax)?;
+/// Parses `source` with the modules of `host`, checks it (a program with holes stops here,
+/// `CompileError::Open`), runs it on unknowns of its givens bound to `sources` by label, and
+/// lowers its value, which must be one number.
+pub fn compile(source: &str, sources: &[Source], host: &Host) -> Result<Compiled, CompileError> {
+    let parsed = parse_file(source, &core_environment(), host).map_err(CompileError::Syntax)?;
     let checked = evaluate_parsed(&parsed, Supply::Types)?;
     if !parsed.holes.is_empty() {
         return Err(open(parsed, checked.findings));
     }
     let findings = without_errors(&parsed, checked.findings)?;
     let givens = unknowns_of_givens(&parsed, &mut Identities::new())?;
-    let inputs = bind(&givens, sources)?;
+    let inputs = bind(&parsed.givens, &givens, sources)?;
     let ran = evaluate_parsed(&parsed, Supply::Values(&givens))?;
     let value = one_number(&parsed, ran)?;
     let lowered = lower(&value, &inputs)?;
@@ -199,56 +196,61 @@ fn without_errors(parsed: &Parsed, findings: Vec<Finding>) -> Result<Vec<Finding
     Ok(findings)
 }
 
-/// Each unknown of the givens, bound to its label's source. A given is a tuple of labels, each
-/// over unknown numbers.
-fn bind(givens: &[Term], sources: &[Source]) -> Result<HashMap<u64, Bound>, CompileError> {
-    let mut inputs = HashMap::new();
-    for given in givens {
-        for word in alternatives(given) {
-            for atom in word {
-                bind_label(&atom, sources, &mut inputs)?;
-            }
-        }
+/// Each unknown of the inputs, bound to its label's source. An input is unknown numbers.
+fn bind(
+    inputs: &[Given],
+    values: &[Term],
+    sources: &[Source],
+) -> Result<HashMap<u64, Bound>, CompileError> {
+    let mut bound = HashMap::new();
+    for (input, value) in inputs.iter().zip(values) {
+        let label = input
+            .label
+            .as_deref()
+            .ok_or_else(|| CompileError::Unlabelled {
+                span: input.span.clone(),
+            })?;
+        let numbers: Vec<Term> = alternatives(value).into_iter().flatten().collect();
+        bind_label(label, &numbers, sources, &mut bound)?;
     }
-    Ok(inputs)
+    Ok(bound)
 }
 
 fn bind_label(
-    atom: &Term,
+    label: &str,
+    numbers: &[Term],
     sources: &[Source],
     inputs: &mut HashMap<u64, Bound>,
 ) -> Result<(), CompileError> {
-    let shape = || CompileError::InputShape {
-        found: atom.to_string(),
-    };
-    let (Boxed, content) = atom.get::<Boxed>().ok_or_else(shape)?;
-    let (label, numbers) = content.split_first().ok_or_else(shape)?;
-    let (Named { name: label, .. }, ()) = label.get::<Named>().ok_or_else(shape)?;
-    let source = sources
-        .iter()
-        .find(|s| *s.label == **label)
-        .ok_or_else(|| CompileError::NoSource {
-            label: label.to_string(),
-        })?;
+    let source =
+        sources
+            .iter()
+            .find(|s| s.label == label)
+            .ok_or_else(|| CompileError::NoSource {
+                label: label.to_owned(),
+            })?;
     if source.width != numbers.len() {
         return Err(CompileError::InputWidth {
-            label: label.to_string(),
+            label: label.to_owned(),
             found: numbers.len(),
             source_width: source.width,
         });
     }
     if source.stage == Stage::Constant {
         return Err(CompileError::ConstantSource {
-            label: label.to_string(),
+            label: label.to_owned(),
         });
     }
     for (component, number) in numbers.iter().enumerate() {
+        let shape = || CompileError::InputShape {
+            found: number.to_string(),
+        };
         let (unknown, ()) = number.get::<Unknown>().ok_or_else(shape)?;
         if unknown.type_atom != num_type(1) {
             return Err(shape());
         }
         let input = Input {
-            label: label.clone(),
+            label: label.into(),
             name: source.name.as_str().into(),
             component,
             width: source.width,

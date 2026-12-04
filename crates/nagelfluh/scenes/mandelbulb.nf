@@ -2,10 +2,12 @@
 // with the running derivative dr. The power and the radius follow the smoothed bass: mel band 2,
 // in dB, mapped from -70..-30 dB to 0..1.
 
+use track;
+
 in = given (p: (Num, Num, Num), t: Num);
 
 iterations = 8;
-bass = clamp ((smooth 0.3 mel_2 in.t + 70.0) / 40.0) 0.0 1.0;
+bass = clamp ((track.smooth 0.3 track.mel_2 in.t + 70.0) / 40.0) 0.0 1.0;
 power = 6.0 + 2.0 * bass;
 bailout = 2.0;
 

@@ -81,6 +81,10 @@ path = "tests/knobs.rs"
 name = "holes"
 path = "tests/holes.rs"
 
+[[test]]
+name = "modules"
+path = "tests/modules.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"
@@ -91,6 +95,7 @@ path = "examples/emit.rs"
 
 [dependencies]
 ariadne = "0.6.0"
+blake3 = "1"
 chumsky = "0.14.2"
 logos = "0.16.1"
 thiserror = "2"

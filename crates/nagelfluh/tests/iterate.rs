@@ -4,10 +4,9 @@
 //! unknowns, fill the values in, same as the run on values.
 
 use nagelfluh::{
-    builtin::widen,
     kernel::{
-        FindingKind, Identities, Literal, MAX_UNROLL, Number, Term, Unknown, alternatives, field,
-        number, same, substitute, tuple,
+        FindingKind, Identities, Literal, MAX_UNROLL, Number, Term, Unknown, alternatives, number,
+        same, substitute, tuple,
     },
     parse::{Parsed, Supply, core_environment, evaluate_parsed, parse_term, print},
 };
@@ -47,10 +46,9 @@ fn as_number(printed: &str) -> f64 {
         .unwrap_or_else(|_| panic!("{printed} is not a number"))
 }
 
-/// `x * a + b`, as the builtins compute it: in `f32`, each result widened.
+/// `x * a + b`, as the builtins compute it.
 fn affine(x: f64, a: f64, b: f64) -> f64 {
-    let product = widen(x as f32 * a as f32);
-    widen(product as f32 + b as f32)
+    x * a + b
 }
 
 proptest! {
@@ -214,17 +212,12 @@ proptest! {
 
         let numbers = [steps as f64, a, z[0], z[1]].map(|x| number(x, 0));
         let filling: Vec<(u64, Term)> =
-            identities(&givens[0]).into_iter().zip(numbers.iter().cloned()).collect();
+            givens.iter().flat_map(identities).zip(numbers.iter().cloned()).collect();
         let filled = substitute(&staged, &filling).unwrap();
 
         let pair = tuple(&numbers[2..]).unwrap();
-        let input = tuple(&[
-            field("n", 0, &numbers[0]).unwrap(),
-            field("a", 0, &numbers[1]).unwrap(),
-            field("z", 0, &pair).unwrap(),
-        ])
-        .unwrap();
-        let on_values = evaluate_parsed(&program, Supply::Values(&[input])).unwrap();
+        let inputs = [numbers[0].clone(), numbers[1].clone(), pair];
+        let on_values = evaluate_parsed(&program, Supply::Values(&inputs)).unwrap();
         let on_values = on_values.value.unwrap();
         prop_assert!(same(&filled, &on_values), "{} staged, {} run", filled, on_values);
         prop_assert!(filled.get::<Literal<Number>>().is_some());
@@ -237,7 +230,7 @@ fn a_loop_stays_a_loop_while_its_count_is_not_known() {
     let givens = nagelfluh::parse::unknowns_of_givens(&program, &mut Identities::new()).unwrap();
     let staged = evaluate_parsed(&program, Supply::Values(&givens)).unwrap();
     let staged = staged.value.unwrap();
-    let a = identities(&givens[0])[1];
+    let a = identities(&givens[1])[0];
     let filled = substitute(&staged, &[(a, number(2.0, 0))]).unwrap();
     let loops = alternatives(&filled)
         .into_iter()

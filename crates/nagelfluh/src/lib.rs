@@ -2,6 +2,7 @@
 
 pub mod builtin;
 pub mod eval;
+pub mod host;
 pub mod kernel;
 pub mod modules;
 pub mod parse;

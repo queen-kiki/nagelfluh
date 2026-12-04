@@ -6,36 +6,30 @@ No parser, no checker, no evaluator, no domain; its only dependency is `thiserro
 
 ## What a module is
 
-A `Module` is a name, the names of the modules it requires, and its declarations. A
+A `Module` is a name, the names of the modules whose members its definitions use, and its
+declarations. A program reads them qualified (`use audio;` then `audio.rms_curve`). A
 `Declaration` is a name and one of:
 
 | kind | what it is |
 |---|---|
-| `TypeFormer` | a base type (`Sound`, `Curve n`), with the number of `Nat` widths it takes |
-| `Constant` | a function or value: its parameters (name, type, editor control), its result type or a typing rule that computes it, whether it is component-wise, and its realisations |
+| `Type` | a base type (`Sound`); its values are opaque to the language |
+| `Constant` | a function or value: its parameters (name, type, editor control), its result type, `widths` (the result width for other argument widths, for constants that work at every width), whether it is component-wise, and its realisations |
 | `Given` | a value the host supplies, with its type and stage |
-| `Definition` | source text in nagelfluh, checked against the declarations before it |
+| `Definition` | source text in nagelfluh, a term that may name the declarations before it and the members of the modules required |
 
 Realisations are a closed set, one per stage a value can live in, and a constant states the ones
 it has: `fold` (at check time, on constants), `frame` (once per frame, on the CPU), `pixel` (a WGSL
 expression with `{0}`, `{1}`, .. for the arguments, and helper WGSL emitted once), `track` (over
-whole-track values, remembered by the declaration, its arguments and its inputs' identities), and
-`image` (an image pass of the renderer, declared only).
+whole-track values, remembered by the declaration, its arguments and its inputs' identities),
+`image` (an image pass of the renderer, declared only), `filter` (over a whole signal: the
+numbers before the parameter of function type, the signal, then the time it is read at), and
+`supplied` (the host supplies the value per frame; the language never computes it).
 
-Types are data (`Type`: `Nat`, `Bool`, `Num w`, a module's base type by name, functions, records,
-boxes; a width is a literal or a named variable). A width-generic constant gives a `typing` rule
-from argument types to the result type.
+Types are data (`Type`: `Num w` for w numbers, a module's base type by name, functions). Numbers
+are `f64`.
 
 Editor metadata is plain data the language ignores: per parameter a `Control` (label, bounds,
 step, unit, default, options, tooltip), and per declaration a tooltip and a `ColourRole`.
-
-## Loading
-
-`load(modules)` orders modules after those they require and reports, as a typed `LoadError`: a
-required module that is missing, a name declared by two modules (naming both; a base type is
-declared once, never merged), a base type a declaration uses that neither its module nor one it
-requires declares, and requirements in a circle. Every name a loaded module declares is in scope
-for programs.
 
 ## Handles
 
@@ -57,7 +51,7 @@ pub fn module() -> Module {
     let constant = Constant {
         parameters: vec![Parameter { name: "x".into(), ty: Type::num(1), control: Control::default() }],
         result: Type::num(1),
-        typing: None,
+        widths: None,
         componentwise: false,
         realisations: Realisations {
             fold: Some(twice.clone()),
@@ -76,14 +70,14 @@ pub fn module() -> Module {
 }
 ```
 
-The host hands it to the language: `nagelfluh::environment::Environment::with_modules(vec![module()], &features)`.
+The host hands it to the language: `nagelfluh::host::Host::new().with_native(module())`; a
+program then writes `use doubling;` and `doubling.twice 1.5`.
 
 ## What a module must not do
 
 - Depend on the language crate, or on another library to share a type: share payload types
   through `viz-data` or `viz-gpu`.
 - Panic in a realisation: return a `RealisationError`.
-- Declare a name another module declares.
 
 ## Commands
 

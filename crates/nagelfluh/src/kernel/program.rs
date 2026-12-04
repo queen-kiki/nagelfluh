@@ -124,6 +124,56 @@ impl Program {
         }
     }
 
+    /// The program with every place taken out: what a module offers, so that findings in its
+    /// functions are reported where they are applied, not at places of another file.
+    pub fn without_places(&self) -> Program {
+        super::eval::deep(|| self.places_taken())
+    }
+
+    fn places_taken(&self) -> Program {
+        let taken = |p: &Arc<Program>| Arc::new(p.without_places());
+        match self {
+            Program::At(_, inside) => inside.without_places(),
+            Program::Variable(index) => Program::Variable(*index),
+            Program::Constant(term) => Program::Constant(term.clone()),
+            Program::Tuple(parts) => {
+                Program::Tuple(parts.iter().map(Program::without_places).collect())
+            }
+            Program::Sum(parts) => {
+                Program::Sum(parts.iter().map(Program::without_places).collect())
+            }
+            Program::Boxed(inside) => Program::Boxed(taken(inside)),
+            Program::Lift(inside) => Program::Lift(taken(inside)),
+            Program::Project(inside, position) => Program::Project(taken(inside), *position),
+            Program::Get(inside, name) => Program::Get(taken(inside), name.clone()),
+            Program::GetAt(inside, name, level) => {
+                Program::GetAt(taken(inside), name.clone(), *level)
+            }
+            Program::Field {
+                name,
+                content,
+                unlevelled,
+            } => Program::Field {
+                name: name.clone(),
+                content: taken(content),
+                unlevelled: *unlevelled,
+            },
+            Program::Apply(function, argument) => Program::Apply(taken(function), taken(argument)),
+            Program::Ascribe { term, type_of } => Program::Ascribe {
+                term: taken(term),
+                type_of: taken(type_of),
+            },
+            Program::Define { value, body } => Program::Define {
+                value: taken(value),
+                body: taken(body),
+            },
+            Program::Lambda { domain, body } => Program::Lambda {
+                domain: taken(domain),
+                body: taken(body),
+            },
+        }
+    }
+
     /// Whether the variable `index`, counted from outside this program, occurs in it.
     pub fn mentions(&self, index: usize) -> bool {
         match self {

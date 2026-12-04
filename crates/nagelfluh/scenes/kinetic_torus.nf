@@ -2,10 +2,16 @@
 // around a grooved crystalline core, encircled by a tilted halo ring. Onsets kick the braid
 // pulse and core expansion, bass swells the strands, and brightness ripples along the weave.
 
-bass = clamp ((smooth 0.22 mel_2 t + 70.0) / 40.0) 0.0 1.0;
-kick = clamp (envelope 0.01 0.28 onset_strength t / 6.0) 0.0 1.0;
-level = clamp (smooth 0.4 rms t / 0.35) 0.0 1.0;
-bright = clamp (smooth 0.3 centroid t / 4000.0) 0.0 1.0;
+use track;
+
+in = given (p: (Num, Num, Num), t: Num);
+p = in.p;
+t = in.t;
+
+bass = clamp ((track.smooth 0.22 track.mel_2 t + 70.0) / 40.0) 0.0 1.0;
+kick = clamp (track.envelope 0.01 0.28 track.onset_strength t / 6.0) 0.0 1.0;
+level = clamp (track.smooth 0.4 track.rms t / 0.35) 0.0 1.0;
+bright = clamp (track.smooth 0.3 track.centroid t / 4000.0) 0.0 1.0;
 
 // Smooth tumbling orientation.
 ga1 = 0.26 * t;
@@ -65,4 +71,4 @@ halo = length (length (p0.0, hz) - (1.16 + 0.07 * kick), hy) - (0.018 + 0.010 * 
 h = clamp (0.5 + 0.5 * (core - braid) / 0.10) 0.0 1.0;
 sculpture = mix core braid h - 0.10 * h * (1.0 - h);
 
-min sculpture halo
+provide min sculpture halo

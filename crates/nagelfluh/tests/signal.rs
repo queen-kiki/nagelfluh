@@ -4,8 +4,9 @@
 
 use nagelfluh::{
     eval::{Inputs, TABLE_RATE},
+    host::Host,
     kernel::{Finding, FindingKind},
-    modules::scene,
+    modules::{scene, track},
     parse::Parsed,
     residual::Residual,
     scene::{CompileError, compile, sources_of},
@@ -22,12 +23,11 @@ const STEP_TIME: f32 = 0.5;
 const DURATION: f32 = 3.0;
 const CASES: u32 = 64;
 
-const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
     let source = format!("{INPUTS}{body}");
-    let features = vec!["bass".to_owned()];
-    compile(&source, &sources_of(&scene::module()), &features).map(|c| c.residual)
+    compile(&source, &sources_of(&scene::module()), &host()).map(|c| c.residual)
 }
 
 fn scene(body: &str) -> Residual {
@@ -120,7 +120,7 @@ fn a_filter_on_types_is_num() {
     let compiled = compile(
         &format!("{INPUTS}provide smooth 0.1 (s => 2.0 * bass s) in.t"),
         &sources_of(&scene::module()),
-        &["bass".to_owned()],
+        &host(),
     )
     .unwrap();
     assert!(compiled.findings.is_empty(), "{:?}", compiled.findings);
@@ -217,4 +217,9 @@ proptest! {
         let want = (x * x + 1.0).sqrt() - radius;
         prop_assert!((got - want).abs() < STAGING_TOLERANCE, "{} want {}", got, want);
     }
+}
+
+/// The modules scenes here may use: a track with `bass`.
+fn host() -> Host {
+    Host::new().with_native(track::module(&["bass"]))
 }
