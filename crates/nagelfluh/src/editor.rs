@@ -1180,7 +1180,8 @@ impl Builder<'_> {
             .iter()
             .enumerate()
             .map(|(position, p)| {
-                let ty = parameter_types.get(position).map_or(String::new(), print);
+                let ty = parameter_types.get(position);
+                let ty = ty.map_or(String::new(), |ty| self.shown(ty));
                 (p.name.clone(), ty)
             })
             .collect();
