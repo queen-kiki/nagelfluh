@@ -167,3 +167,17 @@ fn a_filtered_feature_reaches_the_shader_as_a_uniform() {
     let want = 1.0 + 0.1 * tables.read(0, time);
     assert!((words[0] - want).abs() < TOLERANCE);
 }
+
+#[test]
+fn the_scenes_with_features_validate() {
+    let features: Vec<String> = ["rms", "onset_strength", "mel_2"].map(String::from).into();
+    for source in [
+        include_str!("../scenes/pulse.nf"),
+        include_str!("../scenes/kick_box.nf"),
+        include_str!("../scenes/mandelbulb.nf"),
+    ] {
+        let compiled = compile(source, &sources_of(&scene::module()), &features)
+            .unwrap_or_else(|e| panic!("{}", e.render(source)));
+        validate(&emit(&compiled.residual, "distance_to_scene", "Scene").unwrap());
+    }
+}
