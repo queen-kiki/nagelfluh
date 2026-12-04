@@ -2,10 +2,7 @@
 
 use std::fmt::{self, Formatter};
 
-use super::{
-    check::{Checker, TypeError},
-    term::{Symbol, Term},
-};
+use super::term::{Symbol, Term};
 
 /// A variable, as a de Bruijn index: the number of binders between it and its own.
 #[derive(PartialEq, Clone, Debug)]
@@ -13,11 +10,6 @@ pub struct Param(pub i32);
 
 impl Symbol for Param {
     type Children = ();
-
-    fn infer(&self, _: &(), cx: &mut Checker) -> Result<Term, TypeError> {
-        cx.variable_type(self.0)
-            .ok_or_else(|| cx.error(format!("variable {} unbound", self.0)))
-    }
 
     fn display(&self, _: &(), f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)

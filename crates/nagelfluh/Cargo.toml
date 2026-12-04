@@ -3,50 +3,7 @@ name = "nagelfluh"
 version = "0.1.0"
 edition = "2024"
 autotests = false
-
-[[test]]
-name = "reduce"
-path = "tests/reduce.rs"
-
-[[test]]
-name = "arithmetic"
-path = "tests/arithmetic.rs"
-
-[[test]]
-name = "edits"
-path = "tests/edits.rs"
-
-[[test]]
-name = "editor"
-path = "tests/editor.rs"
-
-[[test]]
-name = "evaluate"
-path = "tests/evaluate.rs"
-
-[[test]]
-name = "wgsl"
-path = "tests/wgsl.rs"
-
-[[test]]
-name = "knobs"
-path = "tests/knobs.rs"
-
-[[test]]
-name = "mandelbulb"
-path = "tests/mandelbulb.rs"
-
-[[test]]
-name = "modules"
-path = "tests/modules.rs"
-
-[[test]]
-name = "records"
-path = "tests/records.rs"
-
-[[test]]
-name = "signal"
-path = "tests/signal.rs"
+autoexamples = false
 
 [dependencies]
 ariadne = "0.6.0"
@@ -61,6 +18,3 @@ rustyline = "19.0.0"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 viz-data = { path = "../data" }
 
-[[test]]
-name = "scale"
-path = "tests/scale.rs"

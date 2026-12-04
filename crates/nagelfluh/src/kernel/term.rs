@@ -7,8 +7,6 @@ use std::{
     sync::Arc,
 };
 
-use super::check::{Checker, TypeError};
-
 /// The children of a node: some container of terms.
 pub trait Children: PartialEq + Clone + Debug + Send + Sync + 'static {
     /// Applies `f` to each term, in order.
@@ -62,35 +60,6 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
 
     fn display(&self, children: &Self::Children, f: &mut Formatter<'_>) -> fmt::Result;
 
-    /// The type of a node of this symbol, from its children (unevaluated terms) and the
-    /// checker's context. The default: a node of this symbol cannot have its type inferred.
-    fn infer(&self, _children: &Self::Children, cx: &mut Checker) -> Result<Term, TypeError> {
-        Err(cx.cannot_infer(&self.name()))
-    }
-
-    /// Checks a node against `expected`, a type value. The default infers and compares.
-    fn check(
-        &self,
-        children: &Self::Children,
-        expected: &Term,
-        cx: &mut Checker,
-    ) -> Result<(), TypeError> {
-        let found = self.infer(children, cx)?;
-        cx.convert(&found, expected)
-    }
-
-    /// The type of this node applied to `arguments`, for symbols whose type depends on their
-    /// arguments' types (a builtin at every width, `iterate` at every state type). `None`: the
-    /// node is typed alone and its applications by its function type.
-    fn infer_applied(
-        &self,
-        _children: &Self::Children,
-        _arguments: &[Term],
-        _cx: &mut Checker,
-    ) -> Option<Result<Term, TypeError>> {
-        None
-    }
-
     /// The place in the source this node was written at, if the symbol keeps it.
     fn span(&self) -> Option<Range<usize>> {
         None
@@ -119,33 +88,10 @@ trait AnyNode: Any + Debug + Send + Sync {
     /// Tries the symbol's rule once. `Err` holds the node when the rule did not fire.
     fn step(self: Arc<Self>) -> Result<Term, Term>;
     fn display(&self, f: &mut Formatter<'_>) -> fmt::Result;
-    fn infer(&self, cx: &mut Checker) -> Result<Term, TypeError>;
-    fn check(&self, expected: &Term, cx: &mut Checker) -> Result<(), TypeError>;
-    fn infer_applied(
-        &self,
-        arguments: &[Term],
-        cx: &mut Checker,
-    ) -> Option<Result<Term, TypeError>>;
     fn span(&self) -> Option<Range<usize>>;
 }
 
 impl<S: Symbol> AnyNode for Node<S> {
-    fn infer(&self, cx: &mut Checker) -> Result<Term, TypeError> {
-        self.sym.infer(&self.children, cx)
-    }
-
-    fn check(&self, expected: &Term, cx: &mut Checker) -> Result<(), TypeError> {
-        self.sym.check(&self.children, expected, cx)
-    }
-
-    fn infer_applied(
-        &self,
-        arguments: &[Term],
-        cx: &mut Checker,
-    ) -> Option<Result<Term, TypeError>> {
-        self.sym.infer_applied(&self.children, arguments, cx)
-    }
-
     fn span(&self) -> Option<Range<usize>> {
         self.sym.span()
     }
@@ -233,23 +179,6 @@ impl Term {
         self.0.map_children(f)
     }
 
-    /// The type of this term (`Symbol::infer`); used by the checker, which keeps the span.
-    pub(super) fn infer_node(&self, cx: &mut Checker) -> Result<Term, TypeError> {
-        self.0.infer(cx)
-    }
-
-    pub(super) fn check_node(&self, expected: &Term, cx: &mut Checker) -> Result<(), TypeError> {
-        self.0.check(expected, cx)
-    }
-
-    pub(super) fn infer_applied(
-        &self,
-        arguments: &[Term],
-        cx: &mut Checker,
-    ) -> Option<Result<Term, TypeError>> {
-        self.0.infer_applied(arguments, cx)
-    }
-
     /// Where this node was written, if its symbol keeps it.
     pub fn span(&self) -> Option<Range<usize>> {
         self.0.span()
@@ -264,11 +193,6 @@ impl Term {
     /// The value of this closed term, strictly evaluated. Inside a rule, on a child that is
     /// already a value, it is that value, found without a walk.
     pub fn whnf(self) -> Self {
-        super::eval::session(|| super::eval::evaluate(&self, &[]))
-    }
-
-    /// Normal form: the value read back as a term. For checked terms, which terminate.
-    pub fn reduce(self) -> Self {
-        super::eval::normalize(&self)
+        super::eval::evaluate_closed(&self)
     }
 }
