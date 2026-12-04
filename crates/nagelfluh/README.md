@@ -117,7 +117,7 @@ staged value is within the checked type where the staged run could tell.
 
 A builtin (`builtin.rs`) is an atom in function position computing a `Primitive` the host
 provides: a name, an arity, whether it is componentwise, the result width for argument widths,
-and a computation on `f64`s. It is curried; each argument is a flat tuple of numbers, its domain
+and a computation on numbers. It is curried; each argument is a flat tuple of numbers, its domain
 `Num*` on the argument's level, where `T*` (`repeated.rs`, no surface spelling) covers every run
 of atoms each within `T`. Per component (or per whole vector when not componentwise): literals
 compute to a literal on their level; a base type among them gives the base type on that level;
@@ -139,7 +139,11 @@ base type of that name among the module's members and those of the modules it re
 builtin: with a number result when it has a CPU realisation or the host supplies it, with a result
 of a base type when it has a `track` realisation. Its `widths` (else its declared widths, a value
 of a base type one atom) give the result width; a constant with a `filter` realisation is a filter
-function. Numbers cross the interface as `f64`.
+function. Numbers cross the interface as `f64`. The arithmetic table's functions are `f32`
+functions, as the shader computes: `modules/arithmetic.rs` rounds the arguments to `f32` and
+widens the exact result, so a constant folded by the kernel, a node computed per frame on the
+CPU and the same node in WGSL are one number (`tests/single.rs`, bit for bit against Rust's
+`f32` functions).
 
 A parameter of a base type (`Primitive::parameter_type`) takes one value of it: its domain is
 that type on the argument's level, so a number or a value of another base type does not fit
@@ -205,9 +209,6 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-`environment.rs` and `module_types.rs`, of the old kernel, are kept in `src/` but are not
-compiled.
-
 ## Modules
 
 ```text
@@ -242,7 +243,9 @@ everything it offers, constants and definitions alike, is a member of the record
 One rule, because a value is a function or a record, not both. A module requiring it sees its
 constants, which need no given. What does not map is `Host::unmapped`. `Host::members` lists
 the labels of a module's value, or of the record a module with givens gives, for an add menu;
-`Host::givens_of` its givens and `Host::constant_of` a constant of it. An unbound name a native module or a file loaded so far provides says so
+`Host::givens_of` its givens and `Host::constant_of` a constant of it; `Host::is_type` says
+whether a member is a type. `Host::serve_beside(scene)` also serves the directory of the open
+scene, without the scene itself. An unbound name a native module or a file loaded so far provides says so
 (`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` (served from `modules::DIRECTORY`) holds signed distance functions, rotations and a
 smooth minimum. `tests/modules.rs` checks all of this.
 
@@ -276,7 +279,10 @@ takes an environment in place of the core's.
   shared by address is lowered once and nodes are hash-consed, so equal computed nodes are one.
   A loop is `Op::Iterate` over its count and initial state, its body nodes over
   `Op::LoopState` nodes, its numbers `Op::Component`s of it; `Program::scopes` says which loop
-  body a node is in. Loops run per pixel.
+  body a node is in. Loops run per pixel. `Residual::names` gives, for the nodes a top-level
+  definition's value is, the first such definition's name: the scene is run once providing a
+  record of its result and its definitions, so a definition's value is the very term lowering
+  meets.
 - Lowering also gives the signals (`Residual::signals`: a filter, its parameters as numbers or
   knobs, a program of `Op::SignalTime` and the features, the knobs it reads) and the knobs
   (`Residual::knobs`: span, written value, `Control`). A feature is `Op::Feature`, a signal read
@@ -317,7 +323,7 @@ cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/low_kick.nf
 residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
 with naga; `tests/scale.rs` compiles a chain of 2000 definitions, a loop unrolled 1024 times and
 two nested unrolled loops of 100 steps; `tests/mandelbulb.rs` checks `scenes/mandelbulb.nf`
-against the estimator written in Rust, unrolled and as a loop, and that its power follows the
+against the estimator written in Rust, unrolled and as a loop, and that its radius follows the
 smoothed feature. `tests/signal.rs` checks filters on tables, their findings, and staging with
 features, filters and knobs against the scene computed in Rust; `tests/knobs.rs` knobs as
 uniforms, controls, loop counts and filter parameters; `tests/holes.rs` holes; `tests/tracks.rs` whole-track values (inputs, operators,
@@ -369,8 +375,14 @@ boundaries, each inner node typed by its `cod` once the outer parameters are app
 unknowns. The check's findings are on the nodes whose statements they fall in, with their kind,
 severity and span; `errors` are the parser's. A node's `probe` is the source up to its
 definition providing it; `compile_probe` compiles it, one program for a number, one per number
-of a tuple of numbers, `ProbeError::CannotShow` for anything else. The graph exists for a
-program with findings, with holes, and with errors the parser recovers from.
+of a tuple of numbers, `ProbeError::CannotShow` for anything else; `Probe::read_at` gives the
+source reading a whole-track value at a time, stating the input it needs. A node's `depends`
+lists the input labels its value, run on unknowns of the givens, reads; `stage_of(node,
+sources)` is the latest stage among their sources. An argument `in.p`, `in` a definition whose
+value is a `given`, is fed by the node `given p`. A type is shown with each literal atom as its
+base type on its level (`shown`): a known value's type reads `Num`, not `2.958@1`; the checked
+type is unchanged. The graph exists for a program with findings, with holes, and with errors
+the parser recovers from.
 
 ## Edits
 
@@ -387,7 +399,7 @@ editor shows them on the node.
 | `Connect` | the argument becomes the source's name; a source written after the target moves up to just before it, refused when it reads something written between |
 | `Replace` | in a value, every use of one definition becomes the source |
 | `Disconnect` | the argument becomes the text given, else the parameter's declared default as a knob, else a hole |
-| `Add` | `f_N = callee ..;` after the last definition, a module's member written `m.f` with `use m;` added after the `use` lines or else below the header comment; a declared number with a default a knob at it, a value of a base type the one input or definition of that type if there is exactly one, else a hole |
+| `Add` | `f_N = callee ..;` after the last definition, a module's member written `m.f` with `use m;` added after the `use` lines or else below the header comment; a declared number with a default a knob at it, a value of a base type the one input or definition of that type if there is exactly one, else a hole. A member of a module with givens is read from the module applied: from the first definition applying it, else from `m_N = m (label: ..);` added for it |
 | `Delete` | the statement; where it was read there is a hole |
 | `Rename` | the definition and every use it reaches; refused when the new name is written as a name anywhere, is a core name or a module's |
 
@@ -422,7 +434,9 @@ programs and functions (sections 9 to 13) against the reference interpreter
 `tests/support/program.rs`. The model is `tests/support/`. `tests/arithmetic.rs` checks every arithmetic operation against its CPU function, widths and wrong
 arguments, and that types, staging and checks keep their properties with builtins in the programs
 (the staging cases are `tests/support/staging.rs`). `tests/surface.rs` checks the surface
-syntax: values and findings of source texts, printing and parsing back.
+syntax: values and findings of source texts, printing and parsing back. `tests/single.rs` checks
+frame-stage nodes against Rust's `f32` functions; `tests/manifest.rs` that every test and
+example file is a target of the manifest (`autotests` and `autoexamples` are off).
 
 ## Commands
 

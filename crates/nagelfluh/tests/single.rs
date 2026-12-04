@@ -26,14 +26,12 @@ const CASES: [Case; 10] = [
     ("atan2 (in.t - 1.0) 0.3", |t| (t - 1.0).atan2(0.3)),
     // A constant folded before it meets the frame-stage input.
     ("sin 0.7 * 1.3 + in.t", |t| 0.7_f32.sin() * 1.3 + t),
-    (
-        "length (in.t, 0.25 * in.t, 0.1)",
-        |t| (t * t + (0.25 * t) * (0.25 * t) + 0.1 * 0.1).sqrt(),
-    ),
-    (
-        "clamp ((in.t * 0.9 + 70.0) / 40.0) 0.0 1.0",
-        |t| ((t * 0.9 + 70.0) / 40.0).max(0.0).min(1.0),
-    ),
+    ("length (in.t, 0.25 * in.t, 0.1)", |t| {
+        (t * t + (0.25 * t) * (0.25 * t) + 0.1 * 0.1).sqrt()
+    }),
+    ("clamp ((in.t * 0.9 + 70.0) / 40.0) 0.0 1.0", |t| {
+        ((t * 0.9 + 70.0) / 40.0).clamp(0.0, 1.0)
+    }),
 ];
 
 #[test]
@@ -52,7 +50,11 @@ fn a_frame_stage_node_is_its_f32_value_bit_for_bit() {
             let givens = scene::givens([0.0; 3], time);
             let got = result(program, &Inputs::givens(&givens))[0];
             let want = want(time);
-            assert_eq!(got.to_bits(), want.to_bits(), "{expression} at {time}: {got} want {want}");
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{expression} at {time}: {got} want {want}"
+            );
         }
     }
 }
