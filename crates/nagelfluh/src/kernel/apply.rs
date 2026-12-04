@@ -3,14 +3,15 @@
 //! takes the part of `X` that fits its domain (`fitting.rs`), as one whole value; `!` fitting
 //! gives `!`.
 //! `()` applied to an argument holding `()` is `()` [9.13]; any other single atom gives `!`.
-//! A tuple of two or more atoms is applied side by side, which is not built yet
-//! (`apply_side_by_side`). Knows closures and the alternatives view; no other kind of atom.
+//! A tuple of two or more atoms is applied side by side (`side_by_side.rs`). Knows closures and
+//! the alternatives view; no other kind of atom.
 
 use super::{
     alternatives::{AlgebraError, alternatives, within},
     closure::Closure,
     evaluation::{EvalError, spend_application, with_budget},
     fitting::part,
+    side_by_side::apply_side_by_side,
     sum::{nothing, sum},
     term::Term,
     tuple::unit,
@@ -36,7 +37,7 @@ pub(super) enum Shape<'a> {
     /// A single atom that is not a function.
     Other,
     /// Two or more atoms.
-    SideBySide(usize),
+    SideBySide(&'a [Term]),
 }
 
 pub(super) fn shape(alternative: &[Term]) -> Shape<'_> {
@@ -46,7 +47,7 @@ pub(super) fn shape(alternative: &[Term]) -> Shape<'_> {
             Some((function, ())) => Shape::Function(function),
             None => Shape::Other,
         },
-        atoms => Shape::SideBySide(atoms.len()),
+        atoms => Shape::SideBySide(atoms),
     }
 }
 
@@ -84,16 +85,11 @@ pub(super) fn apply_values(function: &Term, argument: &Term) -> Result<Term, Eva
 }
 
 /// The body on the fitting part of `argument`, as one whole value [13.3].
-fn apply_closure(function: &Closure, argument: &Term) -> Result<Term, EvalError> {
+pub(super) fn apply_closure(function: &Closure, argument: &Term) -> Result<Term, EvalError> {
     spend_application()?;
     let fitting = part(argument, &function.domain)?.term;
     if fitting == nothing() {
         return Ok(nothing());
     }
     function.result_on(&fitting)
-}
-
-/// A tuple of `atoms` functions applied side by side [9.17]: where tuples of functions plug in.
-fn apply_side_by_side(atoms: usize, _argument: &Term) -> Result<Term, EvalError> {
-    Err(EvalError::SideBySide { atoms })
 }

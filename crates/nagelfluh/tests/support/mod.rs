@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+pub mod beside;
 pub mod program;
 pub mod read;
 

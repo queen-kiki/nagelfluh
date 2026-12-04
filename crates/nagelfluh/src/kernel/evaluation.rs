@@ -23,8 +23,12 @@ pub enum EvalError {
     DidNotFinish { limit: usize },
     #[error("variable #{index} is bound neither by a lambda nor by the environment")]
     Unbound { index: usize },
-    #[error("a tuple of {atoms} atoms applied side by side is not built yet")]
-    SideBySide { atoms: usize },
+    /// A tuple of functions met an argument alternative holding a universe, which has no fixed
+    /// positions to cut at; `alternative` counts the argument's alternatives from 0.
+    #[error("cannot cut alternative {alternative} of the argument: it holds a universe")]
+    CannotCut { alternative: usize },
+    #[error("applying side by side needs more than {limit} heads, tails or pairs")]
+    TooManyPieces { limit: usize },
 }
 
 /// The applications left, and whether the budget ran out at any point, even where the error

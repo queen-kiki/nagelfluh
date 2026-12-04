@@ -14,7 +14,7 @@ use super::{
     program::Program,
     sum::{nothing, sum},
     term::Term,
-    tuple::unit,
+    tuple::{tuple, unit},
 };
 
 /// `a -> b`.
@@ -23,17 +23,18 @@ pub fn arrow(a: &Term, b: &Term) -> Result<Term, EvalError> {
     evaluate(&Program::lambda(domain, Program::Constant(b.clone())), &[])
 }
 
-/// `dom function`: of a closure its written domain; of a sum the sum [9.22]; of `()`, `()`; of
-/// any other atom `!`.
+/// `dom function`: of a closure its written domain; of a sum the sum [9.22]; of a tuple the
+/// tuple [9.23]; of `()`, `()`; of any other atom `!`.
 pub fn dom(function: &Term) -> Result<Term, EvalError> {
-    each_alternative(function, |closure| Ok(closure.domain.clone()))
+    each_alternative(function, &|closure| Ok(closure.domain.clone()))
 }
 
 /// `cod function`: of a closure its lift applied to its whole domain, the body one level up on
-/// the domain; of a sum the sum [9.22]; of `()`, `()`; of any other atom `!`.
+/// the domain; of a sum the sum [9.22]; of a tuple the tuple [9.23]; of `()`, `()`; of any other
+/// atom `!`.
 pub fn cod(function: &Term) -> Result<Term, EvalError> {
     with_budget(|| {
-        each_alternative(function, |closure| {
+        each_alternative(function, &|closure| {
             closure.lifted().result_on(&closure.domain)
         })
     })
@@ -41,7 +42,7 @@ pub fn cod(function: &Term) -> Result<Term, EvalError> {
 
 fn each_alternative(
     function: &Term,
-    of_closure: impl Fn(&Closure) -> Result<Term, EvalError>,
+    of_closure: &dyn Fn(&Closure) -> Result<Term, EvalError>,
 ) -> Result<Term, EvalError> {
     let parts = alternatives(function)
         .iter()
@@ -49,7 +50,13 @@ fn each_alternative(
             Shape::Unit => Ok(unit()),
             Shape::Other => Ok(nothing()),
             Shape::Function(closure) => of_closure(closure),
-            Shape::SideBySide(atoms) => Err(EvalError::SideBySide { atoms }),
+            Shape::SideBySide(atoms) => {
+                let parts = atoms
+                    .iter()
+                    .map(|atom| each_alternative(atom, of_closure))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(tuple(&parts)?)
+            }
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(sum(&parts)?)
