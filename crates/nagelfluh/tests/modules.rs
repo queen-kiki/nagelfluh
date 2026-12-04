@@ -408,3 +408,24 @@ open given (p: std.math.Vec3, t: Num);
 provide length (p :: std.math.Vec2)";
     assert!(compile(source, &sources_of(&scene::module()), &files()).is_err());
 }
+
+#[test]
+fn a_scene_using_a_module_that_uses_another_compiles_again_with_the_same_host() {
+    let host = files();
+    host.serve_beside(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/scenes/kick_box.nf"
+    )));
+    let source = "use std;
+open given (p: std.math.Vec3, t: Num);
+provide length p";
+    for round in 0..3 {
+        let compiled = compile(source, &sources_of(&scene::module()), &host);
+        assert!(
+            compiled.is_ok(),
+            "round {round}: {}",
+            compiled.err().unwrap().render(source)
+        );
+        nagelfluh::editor::editor_graph(source, &host).unwrap();
+    }
+}

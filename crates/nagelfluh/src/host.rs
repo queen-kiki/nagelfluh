@@ -49,7 +49,7 @@ pub enum ModuleError {
         name: String,
         errors: Vec<SyntaxError>,
     },
-    #[error("{name}: {} errors", .findings.iter().filter(|f| f.severity() == Severity::Error).count())]
+    #[error("{name}: {}", first_error(.findings))]
     Check {
         name: String,
         findings: Vec<Finding>,
@@ -62,6 +62,12 @@ pub enum ModuleError {
     Open { name: String },
     #[error("{name}: {error}")]
     Record { name: String, error: AlgebraError },
+}
+
+/// The first error among `findings`, in words; a module that fails says why.
+fn first_error(findings: &[Finding]) -> String {
+    let error = findings.iter().find(|f| f.severity() == Severity::Error);
+    error.map_or("errors".into(), |f| crate::parse::message(&f.kind))
 }
 
 /// What the host has under a name.
