@@ -88,7 +88,7 @@ fn a_host_constant_is_typed_by_its_declared_types() {
         .unwrap()
         .unwrap();
     let error = Checker::new().infer(&term).unwrap_err();
-    assert_eq!(error.message, "expected Num 1, found Num 2");
+    assert_eq!(error.message, "x: expected Num 1, found Num 2");
 }
 
 #[test]
@@ -357,7 +357,8 @@ fn viz_data_offers_its_types_and_reads_a_curve_per_frame() {
     let environment =
         Environment::with_modules(vec![viz_data::module::module(), host], &[]).unwrap();
     let curve = viz_data::Curve::linear(2, 1.0, vec![1.0, 10.0, 2.0, 20.0, 3.0, 30.0]);
-    let level = viz_data::module::handle(viz_data::Value::Curve(curve), "host");
+    let level =
+        viz_data::module::handle(std::sync::Arc::new(viz_data::Value::Curve(curve)), "host");
     let givens = |name: &str| (name == "level").then(|| level.clone());
     let src = "first = read level; length p - first t - column 1 level t";
     let residual = lower_in(&parse_in(src, &environment).unwrap().unwrap(), &environment).unwrap();
@@ -370,4 +371,14 @@ fn viz_data_offers_its_types_and_reads_a_curve_per_frame() {
         .unwrap();
     let distance = residual.distance([0.0; 3], 1.5, &|_, _| 0.0, &tables);
     assert!((distance - (0.0 - 2.5 - 25.0)).abs() < 1e-5, "{distance}");
+}
+
+#[test]
+fn an_argument_of_the_wrong_type_is_reported_at_the_argument_with_the_parameter_name() {
+    let environment = Environment::with_modules(vec![waves(Arc::default())], &[]).unwrap();
+    let src = "louder wave wave";
+    let term = parse_in(src, &environment).unwrap().unwrap();
+    let error = Checker::new().infer(&term).unwrap_err();
+    assert_eq!(error.message, "gain: expected Num 1, found Wave");
+    assert_eq!(&src[error.span.unwrap()], "wave");
 }

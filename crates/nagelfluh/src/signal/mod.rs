@@ -68,6 +68,13 @@ impl Filtered {
     pub fn term(filter: Arc<Builtin>, hint: Hint) -> Term {
         let domains = Filtered::domains(&filter);
         let arity = domains.len();
+        let names = filter
+            .constant
+            .parameters
+            .iter()
+            .map(|p| p.name.clone())
+            .chain(["time".to_owned()]);
+        let named: Vec<(Term, String)> = domains.into_iter().zip(names).collect();
         let params = (0..arity)
             .rev()
             .map(|k| Term::new(Param(k as i32), ()))
@@ -79,10 +86,13 @@ impl Filtered {
             },
             params,
         );
-        domains
-            .into_iter()
-            .rev()
-            .fold(node, |body, domain| typed_lam(domain, body, &hint))
+        named.into_iter().rev().fold(node, |body, (domain, name)| {
+            let hint = Hint {
+                name: Some(name.as_str().into()),
+                span: hint.span.clone(),
+            };
+            typed_lam(domain, body, &hint)
+        })
     }
 }
 
