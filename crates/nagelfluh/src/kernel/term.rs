@@ -6,7 +6,7 @@ use std::{
     collections::BTreeSet,
     fmt::{self, Debug, Display, Formatter},
     ops::Range,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 /// The children of a node: some container of terms.
@@ -50,6 +50,10 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
 
     /// How many binders this symbol puts around its children.
     const BINDERS: i32 = 0;
+
+    /// Whether every node of this symbol is made once per value (`intern.rs`): two built from
+    /// equal parts are the same node, and two different nodes are unequal without a walk.
+    const INTERNED: bool = false;
 
     /// Tries to rewrite the node. The children arrive evaluated (values), and come back in `Err`
     /// when the rule does not fire; the node is then a value as it is. A term returned in `Ok`
@@ -133,6 +137,7 @@ pub struct Node<S: Symbol> {
 trait AnyNode: Any + Debug + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn eq_node(&self, other: &dyn AnyNode) -> bool;
+    fn interned(&self) -> bool;
     fn binders(&self) -> i32;
     fn map_children(self: Arc<Self>, f: &mut dyn FnMut(Term) -> Term) -> Term;
     /// Tries the symbol's rule once. `Err` holds the node when the rule did not fire.
@@ -190,11 +195,17 @@ impl<S: Symbol> AnyNode for Node<S> {
         self
     }
 
+    /// Two interned nodes at different addresses are different values.
     fn eq_node(&self, other: &dyn AnyNode) -> bool {
-        other
-            .as_any()
-            .downcast_ref::<Self>()
-            .is_some_and(|other| self == other)
+        !S::INTERNED
+            && other
+                .as_any()
+                .downcast_ref::<Self>()
+                .is_some_and(|other| self == other)
+    }
+
+    fn interned(&self) -> bool {
+        S::INTERNED
     }
 
     fn binders(&self) -> i32 {
@@ -242,9 +253,41 @@ impl Debug for Term {
     }
 }
 
+/// A term held without keeping it alive (`intern.rs`).
+#[derive(Clone)]
+pub(super) struct WeakTerm(Weak<dyn AnyNode>);
+
+impl WeakTerm {
+    pub fn upgrade(&self) -> Option<Term> {
+        self.0.upgrade().map(Term)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
 impl Term {
+    /// The node of `sym` over `children`; for an interned symbol the one node of that value.
     pub fn new<S: Symbol>(sym: S, children: S::Children) -> Self {
+        match S::INTERNED {
+            true => super::intern::intern(sym, children),
+            false => Term::plain(sym, children),
+        }
+    }
+
+    /// A new node, whether or not its symbol is interned.
+    pub(super) fn plain<S: Symbol>(sym: S, children: S::Children) -> Self {
         Term(Arc::new(Node { sym, children }))
+    }
+
+    pub(super) fn downgrade(&self) -> WeakTerm {
+        WeakTerm(Arc::downgrade(&self.0))
+    }
+
+    /// Whether this node is interned: equal to another node only at the same address.
+    pub fn interned(&self) -> bool {
+        self.0.interned()
     }
 
     /// The symbol and children of this term, if its symbol is an `S`.

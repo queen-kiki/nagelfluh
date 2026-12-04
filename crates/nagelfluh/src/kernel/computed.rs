@@ -1,8 +1,8 @@
 //! A computed unknown: a number not known yet because a builtin met unknowns, holding the
 //! primitive, its arguments (each a flat tuple of atoms) and, when the result is a vector, which
 //! component it is. It stands for one value of `Num` on its level, as an `Unknown` does, and
-//! lifts to that type atom. Two made the same way from the same parts are the same atom, so a
-//! term keeps its sharing. `rebuild` computes it again on new arguments (`substitute`). These are
+//! lifts to that type atom. Two made the same way from the same parts are the same node
+//! (`intern.rs`), so a term keeps its sharing and equality is a comparison of addresses. `rebuild` computes it again on new arguments (`substitute`). These are
 //! the nodes a shader program is lowered from. Knows builtins; no particular primitive.
 
 use std::{
@@ -75,6 +75,9 @@ impl Computed {
 
 impl Symbol for Computed {
     type Children = Vec<Term>;
+
+    /// One node per value, so a deep DAG of them compares by address.
+    const INTERNED: bool = true;
 
     /// `name(a, b)`, `.k` after it for a component.
     fn display(&self, arguments: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {

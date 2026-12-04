@@ -125,7 +125,9 @@ otherwise the result is a `Computed` unknown (`computed.rs`) holding the primiti
 atoms and, for a vector result, its component. It lifts to `Num` one level up, so
 `lift (op v)` is `op (lift v)`. Atoms on several levels are `MixedLevels`, widths the primitive
 does not take `WrongWidths`; both errors, both give `!`. `substitute` computes a computed unknown
-again once its parts are known. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
+again once its parts are known. A computed unknown is interned (`intern.rs`, `Symbol::INTERNED`):
+one node per value, in a process-wide table that holds its nodes weakly, so two built from the
+same parts are the same node and equality of computed unknowns is a comparison of addresses. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
 builtins is not applied side by side.
 
 `builtin/` bridges a `nagelfluh_module::Module` to builtins: each `Constant` with number

@@ -267,3 +267,24 @@ fn generated_programs_reach_computed_unknowns() {
         .count();
     assert!(reached > 10, "{reached}");
 }
+
+/// Squarings in the chains of `deep_equal_chains_compare_at_once`.
+const CHAIN_DEPTH: usize = 64;
+/// What "at once" means for comparing two such chains: a walk of the unshared tree would take
+/// 2^64 steps.
+const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(100);
+
+#[test]
+fn deep_equal_chains_compare_at_once() {
+    let u = unknowns(&num_type(1), &mut Identities::new()).unwrap();
+    let chain = || (0..CHAIN_DEPTH).fold(u.clone(), |x, _| applied("mul", &[x.clone(), x]));
+    let (first, second) = (chain(), chain());
+    let started = std::time::Instant::now();
+    assert_eq!(first, second);
+    assert!(same(&first, &second));
+    let both = nagelfluh::kernel::sum(&[first.clone(), second]).unwrap();
+    assert_eq!(both, first);
+    let other = applied("add", &[first.clone(), u]);
+    assert_ne!(other, first);
+    assert!(started.elapsed() < AT_ONCE, "{:?}", started.elapsed());
+}

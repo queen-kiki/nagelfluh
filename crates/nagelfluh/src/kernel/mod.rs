@@ -19,6 +19,7 @@ mod findings;
 mod fitting;
 mod function_type;
 mod hint;
+mod intern;
 mod label;
 mod level;
 mod lift;
