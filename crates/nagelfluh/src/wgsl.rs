@@ -23,6 +23,8 @@ pub struct Uniform {
     pub node: NodeId,
     /// Offset in the uniform buffer, by WGSL's layout rules.
     pub offset_bytes: usize,
+    /// Where in the source the node was written, as far as it is known.
+    pub span: Option<Range<usize>>,
 }
 
 /// The emitted text and what it expects.
@@ -141,6 +143,7 @@ fn layout(program: &Program) -> (Vec<Uniform>, usize) {
                 width,
                 node,
                 offset_bytes: offset,
+                span: program.nodes[node].span.clone(),
             };
             offset += 4 * width;
             uniform
