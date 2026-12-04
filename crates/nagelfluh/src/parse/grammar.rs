@@ -4,7 +4,7 @@
 //! ```text
 //! file      := use* statement* "provide" term ";"?
 //! use       := "use" name ";"
-//! statement := name "=" term ";"
+//! statement := name "=" term ";" | "open" term ";"
 //! term      := statement* ascribed
 //! ascribed  := sum ("::" sum)?
 //! sum       := tuple ("|" tuple)*
@@ -25,7 +25,8 @@
 //! body      := statement* sum
 //! ```
 //!
-//! After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
+//! `open t;` is a statement per label of `t`, `l = t.l;`, when `t` is a record written out or a
+//! `given` of one; otherwise an error at `t`. After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
 //! lines: one grammar and the syntax tree it builds.
 
 use std::ops::Range;
@@ -58,6 +59,8 @@ pub struct Statement<'s> {
     pub value: Ast<'s>,
     pub value_span: Span,
     pub whole: Span,
+    /// Whether the statement is one label of an `open`; `whole` is then the `open`'s.
+    pub opened: bool,
 }
 
 /// A file: its top-level statements, its `use` lines first, and what it provides, with the
@@ -144,10 +147,11 @@ enum Step<'s> {
     Label(&'s str, Option<u32>),
 }
 
-/// The term and statement parsers, sharing their recursion.
+/// The term, statement and `open` parsers, sharing their recursion.
 pub type Parsers<'t, 's, I> = (
     Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
     Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    Boxed<'t, 't, I, Vec<Statement<'s>>, Extra<'t, 's>>,
 );
 
 /// A whole term, to the end of the input.
@@ -155,7 +159,7 @@ pub fn term_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, Extra<'t, 's
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, _) = parsers();
+    let (term, _, _) = parsers();
     term.then_ignore(end())
 }
 
@@ -171,7 +175,7 @@ pub fn line_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Line<'s>, Extra<'t, '
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, statement) = parsers();
+    let (term, statement, _) = parsers();
     choice((
         statement.then_ignore(end()).map(Line::Definition),
         term.then_ignore(end()).map(Line::Term),
@@ -186,7 +190,7 @@ pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, '
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, _) = parsers();
+    let (term, _, opened) = parsers();
     let name = select! { Token::Name(n) => n }.labelled("module name");
     let used = just(Token::Use)
         .ignore_then(name.map_with(|n, e| (n, span(e))))
@@ -197,6 +201,7 @@ where
             value: Ast::Use(name, span.clone()),
             value_span: span,
             whole: self::span(e),
+            opened: false,
         });
     let skipped = any()
         .and_is(just(Token::Provide).not())
@@ -216,13 +221,14 @@ where
         .then(recovered_value)
         .then_ignore(just(Token::Semicolon))
         .map_with(|((name, span), (value, value_span)), e| {
-            Some(Statement {
+            vec![Statement {
                 name,
                 span,
                 value,
                 value_span,
                 whole: self::span(e),
-            })
+                opened: false,
+            }]
         });
     let junk = skipped
         .repeated()
@@ -230,7 +236,7 @@ where
         .then(just(Token::Semicolon))
         .validate(|_, e, emitter| {
             emitter.emit(Rich::custom(e.span(), "not a definition"));
-            None
+            Vec::new()
         });
     let provided = just(Token::Provide)
         .ignore_then(term.map_with(|t, e| (t, span(e))))
@@ -242,7 +248,11 @@ where
         });
     used.repeated()
         .collect::<Vec<_>>()
-        .then(choice((statement, junk)).repeated().collect::<Vec<_>>())
+        .then(
+            choice((opened, statement, junk))
+                .repeated()
+                .collect::<Vec<_>>(),
+        )
         .then(provided.or_not())
         .then_ignore(end())
         .map(|((mut statements, defined), provided)| {
@@ -280,10 +290,26 @@ where
             value,
             value_span,
             whole: self::span(e),
+            opened: false,
         })
         .labelled("definition")
         .boxed();
-    let statements = statement.clone().repeated().collect::<Vec<_>>();
+    let opened = just(Token::OpenLabels)
+        .ignore_then(term.clone().map_with(|t, e| (t, span(e))))
+        .then_ignore(just(Token::Semicolon))
+        .validate(|(opened, at), e, emitter| {
+            let statements = opened_statements(opened, &at, &self::span(e));
+            if statements.is_none() {
+                emitter.emit(Rich::custom(at.into(), OPEN_LABELS_UNKNOWN));
+            }
+            statements.unwrap_or_default()
+        })
+        .labelled("open")
+        .boxed();
+    let statements = choice((opened.clone(), statement.clone().map(|s| vec![s])))
+        .repeated()
+        .collect::<Vec<Vec<_>>>()
+        .map(|all| all.into_iter().flatten().collect::<Vec<_>>());
     let body = statements
         .clone()
         .then(sum.clone())
@@ -497,7 +523,43 @@ where
             .map(|(s, b)| definitions(s, b))
             .boxed(),
     );
-    (term.boxed(), statement)
+    (term.boxed(), statement, opened)
+}
+
+/// The error of an `open` whose term's labels are not written out.
+pub const OPEN_LABELS_UNKNOWN: &str = "labels of the opened term unknown";
+
+/// `l = t.l;` for each label of `t`, at `at`, in the `open` statement `whole`; none when `t`'s
+/// labels are not written in it.
+fn opened_statements<'s>(term: Ast<'s>, at: &Span, whole: &Span) -> Option<Vec<Statement<'s>>> {
+    let labels = written_labels(&term)?;
+    let statements = labels
+        .into_iter()
+        .map(|(label, span)| Statement {
+            name: label,
+            span,
+            value: Ast::Get(Box::new(term.clone()), label, None, at.clone()),
+            value_span: at.clone(),
+            whole: whole.clone(),
+            opened: true,
+        })
+        .collect();
+    Some(statements)
+}
+
+/// The labels of a record written out, `(a: x, b: y)`, or of a `given` of one, each with the
+/// span of the label.
+pub fn written_labels<'s>(term: &Ast<'s>) -> Option<Vec<(&'s str, Span)>> {
+    let label = |part: &Ast<'s>| match part {
+        Ast::Field(label, _, span) => Some((*label, span.start..span.start + label.len())),
+        _ => None,
+    };
+    match term {
+        Ast::Given(inside, _) => written_labels(inside),
+        Ast::Field(..) => Some(vec![label(term)?]),
+        Ast::Tuple(parts) => parts.iter().map(label).collect(),
+        _ => None,
+    }
 }
 
 fn span<'t, 's: 't, 'b, I>(e: &mut chumsky::input::MapExtra<'t, 'b, I, Extra<'t, 's>>) -> Span

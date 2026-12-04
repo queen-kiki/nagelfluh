@@ -6,6 +6,10 @@ autotests = false
 autoexamples = false
 
 [[test]]
+name = "open"
+path = "tests/open.rs"
+
+[[test]]
 name = "semiring"
 path = "tests/semiring.rs"
 

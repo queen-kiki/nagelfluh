@@ -534,3 +534,28 @@ fn an_edit_and_its_inverse_give_the_text_back_over_the_scenes() {
     }
     assert!(made.iter().all(|&n| n > 0), "{made:?}");
 }
+
+#[test]
+fn an_edit_of_a_nested_argument_rewrites_that_argument() {
+    let source = "use track;
+open given (p: (Num, Num, Num), t: Num);
+size = clamp (max 0.5 (track.smooth 0.2 track.bass t)) 0.1 2.0;
+provide length p - size
+";
+    let graph = editor_graph(source, &host()).unwrap();
+    let size = graph.nodes.iter().find(|n| n.key == "size").unwrap();
+    let max = size.inputs[0].nested.as_ref().unwrap();
+    let smooth = max.inputs[1].nested.as_ref().unwrap();
+    let set = |definition: &str, argument: usize, value: f64| {
+        let edit = Edit::SetValue {
+            definition: definition.to_owned(),
+            argument,
+            value,
+        };
+        apply(source, &edit, &host()).unwrap()
+    };
+    let after = set(&smooth.key, 0, 0.4);
+    assert!(after.contains("clamp (max 0.5 (track.smooth 0.4 track.bass t)) 0.1 2.0"));
+    let after = set(&max.key, 0, 0.25);
+    assert!(after.contains("clamp (max 0.25 (track.smooth 0.2 track.bass t)) 0.1 2.0"));
+}

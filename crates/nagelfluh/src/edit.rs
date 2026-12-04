@@ -13,7 +13,7 @@ use nagelfluh_module::{Type, Value as ModuleValue};
 
 use crate::{
     builtin::{declared_parameters, module_constant},
-    editor::{RESULT, editor_graph},
+    editor::{NESTED, RESULT, editor_graph},
     host::Host,
     kernel::{
         Builtin, Closure, Identities, Term, alternatives, apply as applied, dom, get, unknowns,
@@ -171,17 +171,28 @@ fn definition_of<'o>(outline: &'o Outline, name: &str) -> Result<&'o OutlineDefi
         .ok_or_else(|| EditError::NoDefinition(name.into()))
 }
 
-/// The application a definition's value (or the result) is.
+/// The application a definition's value (or the result) is; for a key `name/2/0` (see
+/// `editor::NESTED`), the application nested in argument 2 of it, and in argument 0 of that.
 fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditError> {
-    let value = match definition == RESULT {
+    let mut path = definition.split(NESTED);
+    let name = path.next().unwrap_or(definition);
+    let value = match name == RESULT {
         true => outline.provided.as_ref().map(|p| &p.value),
-        false => Some(&definition_of(outline, definition)?.value),
+        false => Some(&definition_of(outline, name)?.value),
     };
     let value = value.ok_or_else(|| EditError::NoDefinition(definition.into()))?;
-    value
-        .call
-        .as_ref()
-        .ok_or_else(|| EditError::NotACall(definition.into()))
+    let not_a_call = || EditError::NotACall(definition.into());
+    let mut call = value.call.as_ref().ok_or_else(not_a_call)?;
+    for position in path {
+        let argument = position
+            .parse::<usize>()
+            .ok()
+            .and_then(|p| call.arguments.get(p));
+        call = argument
+            .and_then(|a| a.call.as_deref())
+            .ok_or_else(not_a_call)?;
+    }
+    Ok(call)
 }
 
 fn argument_of<'o>(
@@ -325,7 +336,8 @@ fn connect(
     argument: usize,
     from: &str,
 ) -> Result<String, EditError> {
-    let source = defined_before(source, from, definition)?;
+    let written = definition.split(NESTED).next().unwrap_or(definition);
+    let source = defined_before(source, from, written)?;
     let outline = outline(&source);
     let span = argument_of(&outline, definition, argument)?.span.clone();
     Ok(replaced(&source, span, from))

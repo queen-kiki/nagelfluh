@@ -5,9 +5,7 @@
 use sdf;
 use track;
 
-in = given (p: (Num, Num, Num), t: Num);
-p = in.p;
-t = in.t;
+open given (p: (Num, Num, Num), t: Num);
 
 iterations = 5;
 

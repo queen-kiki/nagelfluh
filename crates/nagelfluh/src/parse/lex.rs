@@ -29,6 +29,8 @@ pub enum Token<'s> {
     Provide,
     #[token("use")]
     Use,
+    #[token("open")]
+    OpenLabels,
     #[token("Univ")]
     Univ,
     #[token("#")]
@@ -110,6 +112,7 @@ impl Display for Token<'_> {
             Token::Hole => "_",
             Token::Provide => "provide",
             Token::Use => "use",
+            Token::OpenLabels => "open",
             Token::Univ => "Univ",
             Token::Hash => "#",
             Token::Bang => "!",

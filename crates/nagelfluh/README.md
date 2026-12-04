@@ -214,9 +214,14 @@ The general machinery of terms (`src/kernel/`):
 ```text
 use sdf;
 use track;
-in = given (p: (Num, Num, Num), t: Num);
-provide sdf.sphere in.p (0.5 + 0.1 * track.smooth 0.1 track.rms in.t)
+open given (p: (Num, Num, Num), t: Num);
+provide sdf.sphere p (0.5 + 0.1 * track.smooth 0.1 track.rms t)
 ```
+
+`open t;`, at the top level or in a body, is a definition `l = t.l;` per label of `t`, when `t`
+is a record written out or a `given` of one; a label that is also a top-level name is
+`DefinedTwice`, and a term whose labels are not written in it an error at the term. The outline
+has a definition per label, `opened`, whose statement is the `open`.
 
 `use m;` at the top of a file is a definition of `m` whose value is the module's; members are
 read as `m.label`, nothing comes into scope unqualified, and top-level names are unique among
@@ -254,8 +259,8 @@ smooth minimum. `tests/modules.rs` checks all of this.
 A scene is a file whose value, run on unknowns of its givens, is one number, a distance:
 
 ```text
-in = given (p: (Num, Num, Num), t: Num);
-provide length in.p - (0.5 + 0.1 * sin in.t)
+open given (p: (Num, Num, Num), t: Num);
+provide length p - (0.5 + 0.1 * sin t)
 ```
 
 `scene::compile(source, sources, host)` parses with the modules of `host`, checks (`Supply::Types`; errors stop it, warnings and
@@ -383,6 +388,20 @@ value is a `given`, is fed by the node `given p`. A type is shown with each lite
 base type on its level (`shown`): a known value's type reads `Num`, not `2.958@1`; the checked
 type is unchanged. The graph exists for a program with findings, with holes, and with errors
 the parser recovers from.
+
+The graph is the program as a function: `inputs` are the keys of the input nodes, one per label,
+and `outputs` the result; a definition that only reads an input (a label of `open given (..)`,
+or `p = in.p`) is no node, and what reads it is fed by the input. An argument that is itself an
+application carries it as a nested node (`InputRow::nested`), keyed `<node>/<position>`
+(`NESTED`), with its own rows, type, staged form and inputs, recursively; edits address it by
+that key and rewrite that argument. A module applied to a record written out has a row per
+label, and a record-valued node its `labels` with types and the `outlets` the program reads of
+it (`a.mel`). A node's `staged` is its value on unknowns of the inputs, printed with the inputs
+by label and cut at `MAX_STAGED`; an inner node's, on unknowns of the function's parameters,
+and its `depends` those of the outer nodes and inputs it reads. An application of a sum of
+functions has its `alternatives`, each domain and whether it takes the first argument's type.
+A row has the findings within its argument. A function provided by a module file has the
+parameter names written there (`sdf.sphere`: `pos`, `r`; `Host::source_of`).
 
 ## Edits
 

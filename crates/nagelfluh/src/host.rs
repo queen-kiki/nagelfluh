@@ -310,6 +310,15 @@ impl Host {
             .map(|(name, _)| name)
     }
 
+    /// The source of the module `name` when it is a file, for an editor reading how its
+    /// definitions are written.
+    pub fn source_of(&self, name: &str) -> Option<String> {
+        match self.find(name).ok()?? {
+            Found::File(source) => Some(source),
+            Found::Native(_) => None,
+        }
+    }
+
     fn find(&self, name: &str) -> Result<Option<Found<'_>>, ModuleError> {
         if let Some(module) = self.natives.get(name) {
             return Ok(Some(Found::Native(module)));
@@ -595,7 +604,7 @@ fn record(members: &[(String, Term)]) -> Result<Term, AlgebraError> {
 }
 
 /// The labels of the boxes of a value's first alternative.
-fn labels(value: &Term) -> Vec<String> {
+pub(crate) fn labels(value: &Term) -> Vec<String> {
     let words = alternatives(value);
     let Some(word) = words.first() else {
         return Vec::new();

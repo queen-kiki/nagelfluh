@@ -4,10 +4,11 @@
 
 use nagelfluh::{
     editor::{
-        EditorGraph, Feed, Live, NodeKind, RESULT, compile_probe, editor_graph, kind_of, stage_of,
+        Alternative, EditorGraph, EditorNode, Feed, Live, MAX_STAGED, NodeKind, RESULT,
+        compile_probe, editor_graph, kind_of, stage_of,
     },
     host::Host,
-    kernel::{FindingKind, num_type, opaque_type, sum, tuple},
+    kernel::{FindingKind, Severity, num_type, opaque_type, sum, tuple},
     modules::{scene, track},
     parse::{ArgumentForm, outline, uses_of},
     residual::Stage,
@@ -55,7 +56,7 @@ fn scene_names() -> Vec<String> {
     names
 }
 
-fn node<'g>(graph: &'g EditorGraph, key: &str) -> &'g nagelfluh::editor::EditorNode {
+fn node<'g>(graph: &'g EditorGraph, key: &str) -> &'g EditorNode {
     let found = graph.nodes.iter().find(|n| n.key == key);
     found.unwrap_or_else(|| panic!("no node {key}"))
 }
@@ -208,13 +209,31 @@ fn no_kind_is_decided_by_a_name() {
         let renamed_source = renamed_definitions(&source, &graph);
         let renamed = editor_graph(&renamed_source, &host).unwrap();
         let shape = |g: &EditorGraph| -> Vec<_> {
-            g.nodes
+            every_node(g)
                 .iter()
-                .map(|n| (n.kind, n.role, n.live, n.ty.clone()))
+                .map(|n| {
+                    let labels = n.labels.clone();
+                    let staged = without_identities(&n.staged);
+                    let reading = (n.depends.clone(), staged, n.alternatives.clone());
+                    (n.kind, n.role, n.live, n.ty.clone(), labels, reading)
+                })
                 .collect()
         };
         assert_eq!(shape(&graph), shape(&renamed), "{name}");
     }
+}
+
+/// `staged` with the numbers of its unknowns taken off: each run draws fresh ones.
+fn without_identities(staged: &str) -> String {
+    let mut out = String::new();
+    let mut after_mark = false;
+    for c in staged.chars() {
+        if !(after_mark && c.is_ascii_digit()) {
+            out.push(c);
+        }
+        after_mark = c == '?' || (after_mark && c.is_ascii_digit());
+    }
+    out
 }
 
 /// `source` with every top-level definition renamed `n0`, `n1`, ..
@@ -434,4 +453,162 @@ fn a_known_value_shows_its_base_type() {
     assert_eq!(node(&graph, "a").ty, "Num");
     assert_eq!(node(&graph, "v").ty, "Num, Num, Num");
     assert_eq!(node(&graph, "r").ty, "x: Num, s: Text");
+}
+
+/// The nodes of a graph, the inner nodes of its functions and every nested application.
+fn every_node(graph: &EditorGraph) -> Vec<&EditorNode> {
+    fn with_nested<'g>(node: &'g EditorNode, into: &mut Vec<&'g EditorNode>) {
+        into.push(node);
+        for row in &node.inputs {
+            if let Some(nested) = &row.nested {
+                with_nested(nested, into);
+            }
+        }
+        for inner in node.inner.iter().flat_map(|g| &g.nodes) {
+            with_nested(inner, into);
+        }
+    }
+    let mut all = Vec::new();
+    for node in &graph.nodes {
+        with_nested(node, &mut all);
+    }
+    all
+}
+
+fn readings() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/readings.nf");
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn the_inputs_are_the_boundary_and_a_label_read_is_no_node() {
+    let graph = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
+    assert_eq!(graph.inputs, ["given p", "given t", "given sound"]);
+    assert_eq!(graph.outputs, [RESULT]);
+    assert!(graph.nodes.iter().all(|n| n.key != "p" && n.key != "t"));
+    let box_node = node(&graph, "box");
+    assert!(
+        box_node
+            .inputs
+            .iter()
+            .any(|r| r.feed == Feed::Node("given p".into()))
+    );
+}
+
+#[test]
+fn an_applied_module_has_a_row_per_label_given_and_its_members_read_as_outlets() {
+    let graph = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
+    let applied = node(&graph, "a");
+    let rows: Vec<_> = applied
+        .inputs
+        .iter()
+        .map(|r| (r.name.as_str(), &r.feed))
+        .collect();
+    assert_eq!(rows, [("audio", &Feed::Node("given sound".into()))]);
+    assert!(applied.labels.iter().any(|(l, _)| l == "mel"));
+    assert_eq!(applied.outlets[..2], ["mel".to_owned(), "stft".to_owned()]);
+}
+
+#[test]
+fn an_application_in_an_argument_is_a_nested_node_with_its_own_rows() {
+    let graph = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
+    let low = node(&graph, "low");
+    let stft = low.inputs[2].nested.as_ref().unwrap();
+    assert_eq!(stft.key, "low/2");
+    assert_eq!(stft.callee.as_deref(), Some("a.stft"));
+    assert_eq!(stft.ty, "Spectra");
+    assert_eq!(stft.depends, ["sound"]);
+    let band_pass = stft.inputs[2].nested.as_ref().unwrap();
+    assert_eq!(band_pass.key, "low/2/2");
+    assert_eq!(band_pass.inputs[2].feed, Feed::Node("given sound".into()));
+    assert_eq!(band_pass.staged, "band_pass 40.0 120.0 sound");
+}
+
+#[test]
+fn a_node_carries_its_staged_form_in_terms_of_the_inputs() {
+    let graph = editor_graph(&readings(), &scenes_host()).unwrap();
+    assert_eq!(node(&graph, "pulse").staged, "1.0 + 0.2 * sin (t * 2.0)");
+    assert_eq!(node(&graph, "shape").staged, "size: 0.4, speed: 2.0");
+    let ball = node(&graph, "ball");
+    assert!(
+        ball.staged.starts_with("length (p.0, p.1, p.2)"),
+        "{}",
+        ball.staged
+    );
+    assert!(
+        every_node(&graph)
+            .iter()
+            .all(|n| n.staged.chars().count() <= MAX_STAGED + 3)
+    );
+}
+
+#[test]
+fn inner_nodes_of_a_function_have_a_stage_and_a_staged_form() {
+    let source = "use track;
+open given (p: (Num, Num, Num), t: Num);
+level = track.smooth 0.2 track.bass t;
+shape = (q :: (Num, Num, Num)) => (d = abs q - (level, level, level); length d);
+provide shape p";
+    let graph = editor_graph(source, &host()).unwrap();
+    let inner = node(&graph, "shape").inner.as_ref().unwrap();
+    let d = &inner.nodes[0];
+    assert_eq!(d.depends, ["t"]);
+    assert!(d.staged.contains("abs"), "{}", d.staged);
+}
+
+#[test]
+fn a_record_has_its_labels_with_types() {
+    let graph = editor_graph(&readings(), &scenes_host()).unwrap();
+    let shape = node(&graph, "shape");
+    assert_eq!(
+        shape.labels,
+        [
+            ("size".into(), "Num".into()),
+            ("speed".into(), "Num".into())
+        ]
+    );
+    assert_eq!(shape.outlets, ["speed", "size"]);
+}
+
+#[test]
+fn an_application_of_a_sum_of_functions_has_its_alternatives_lit_by_the_argument() {
+    let graph = editor_graph(&readings(), &scenes_host()).unwrap();
+    let pulse = node(&graph, "pulse");
+    assert_eq!(
+        pulse.alternatives,
+        [
+            Alternative {
+                domain: "Num".into(),
+                takes: true
+            },
+            Alternative {
+                domain: "Num, Num".into(),
+                takes: false
+            }
+        ]
+    );
+    assert!(node(&graph, "ball").alternatives.is_empty());
+}
+
+#[test]
+fn findings_sit_on_the_feeds_they_concern() {
+    let graph = editor_graph(&readings(), &scenes_host()).unwrap();
+    let severity = |key: &str, row: usize| -> Vec<Severity> {
+        let row = &node(&graph, key).inputs[row];
+        row.findings.iter().map(|f| f.severity).collect()
+    };
+    assert_eq!(severity("loose", 0), [Severity::Warning]);
+    assert_eq!(severity("wrong", 0), [Severity::Error]);
+    assert!(severity("loose", 1).is_empty());
+}
+
+#[test]
+fn a_function_of_a_module_file_has_its_parameter_names() {
+    let graph = editor_graph(&readings(), &scenes_host()).unwrap();
+    let names: Vec<&str> = node(&graph, "ball")
+        .inputs
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["pos", "r"]);
 }

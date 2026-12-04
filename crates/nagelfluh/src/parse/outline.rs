@@ -36,13 +36,16 @@ pub struct OutlineUse {
     pub statement_span: Span,
 }
 
-/// `name = value;`: the name, the value and the statement from the name to its semicolon.
+/// `name = value;`: the name, the value and the statement from the name to its semicolon. A
+/// label of `open t;` is a definition `l = t.l` whose statement is the `open`'s.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineDefinition {
     pub name: String,
     pub name_span: Span,
     pub statement_span: Span,
     pub value: OutlineValue,
+    /// Whether the definition is a label of an `open`.
+    pub opened: bool,
 }
 
 /// `provide value;`, the whole statement and its value.
@@ -73,10 +76,14 @@ pub struct Call {
     pub arguments: Vec<Argument>,
 }
 
+/// An argument: where it is written, what it is, the application it is when it is one (an
+/// application nested in an argument), and its fields when it is a record written out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Argument {
     pub span: Span,
     pub form: ArgumentForm,
+    pub call: Option<Box<Call>>,
+    pub fields: Vec<(String, Argument)>,
 }
 
 /// What an argument is written as.
@@ -159,6 +166,7 @@ impl Writer<'_> {
             name_span: statement.span.clone(),
             statement_span: statement.whole.clone(),
             value: self.value(&statement.value, statement.value_span.clone()),
+            opened: statement.opened,
         }
     }
 
@@ -198,10 +206,7 @@ impl Writer<'_> {
         for (argument, end) in applications.into_iter().rev() {
             let span = self.trimmed(before..end);
             before = end;
-            arguments.push(Argument {
-                form: argument_form(argument),
-                span,
-            });
+            arguments.push(self.argument(argument, span));
         }
         Some(Call {
             head: self.source[head_span.clone()].to_owned(),
@@ -289,6 +294,39 @@ impl Writer<'_> {
     }
 
     /// `span` without the white space at its ends.
+    /// The argument `ast` written at `span`.
+    fn argument(&self, ast: &Ast, span: Span) -> Argument {
+        Argument {
+            form: argument_form(ast),
+            call: self.call(ast).map(Box::new),
+            fields: self.fields(ast),
+            span,
+        }
+    }
+
+    /// The fields of a record written out, each content as an argument written after its
+    /// colon.
+    fn fields(&self, ast: &Ast) -> Vec<(String, Argument)> {
+        let parts = match ast {
+            Ast::Tuple(parts) => parts.iter().collect(),
+            Ast::Field(..) => vec![ast],
+            _ => return Vec::new(),
+        };
+        let mut fields = Vec::new();
+        for part in parts {
+            let Ast::Field(label, content, span) = part else {
+                return Vec::new();
+            };
+            let after_label = span.start + label.len();
+            let colon = self.source[after_label..span.end]
+                .find(':')
+                .map_or(after_label, |at| after_label + at + 1);
+            let content_span = self.trimmed(colon..span.end);
+            fields.push(((*label).to_owned(), self.argument(content, content_span)));
+        }
+        fields
+    }
+
     fn trimmed(&self, span: Span) -> Span {
         let text = &self.source[span.clone()];
         let start = span.start + (text.len() - text.trim_start().len());
