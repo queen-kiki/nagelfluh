@@ -11,6 +11,12 @@ pub enum LowerError {
     NotANumber { found: String },
     #[error("input ?{identity} has no source")]
     Unbound { identity: u64 },
+    #[error("{what} read at a time that depends on a pixel input")]
+    TimeOfPixel { what: String },
+    #[error("signal reads input ?{identity}")]
+    SignalReadsInput { identity: u64 },
+    #[error("knob setting {name} unknown or of the wrong kind")]
+    KnobSetting { name: String },
     #[error("{primitive} does not take arguments of sizes {widths:?}")]
     Mismatch {
         primitive: String,

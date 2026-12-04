@@ -62,6 +62,10 @@ pub enum FindingKind {
     LoopStateNotNumbers,
     /// A step of a loop changes the shape of its state.
     LoopShapeChanges,
+    /// A filter's parameter that depends on an input: it must be known before the program runs.
+    ParameterNotKnown,
+    /// A filter's parameter, its time or its signal's value is not one number.
+    NotOneNumber,
     /// A limit of the kernel, not a fault of the program; evaluation went on with a larger
     /// result.
     CannotCheck,
@@ -86,6 +90,8 @@ impl FindingKind {
             | FindingKind::StepWidens
             | FindingKind::LoopStateNotNumbers
             | FindingKind::LoopShapeChanges
+            | FindingKind::ParameterNotKnown
+            | FindingKind::NotOneNumber
             | FindingKind::Stopped(_) => Severity::Error,
             FindingKind::PartDropped
             | FindingKind::LabelMissingInSome

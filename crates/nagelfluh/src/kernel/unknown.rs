@@ -21,6 +21,7 @@ use super::{
     builtin::{Builtin, PrimitiveError},
     closure::Closure,
     computed::Computed,
+    filter::Filtered,
     fitting::{AtomPart, part},
     looped::LoopOutput,
     of_type::of_type,
@@ -310,6 +311,16 @@ impl Filling<'_> {
             self.done
                 .insert(atom.address(), (atom.clone(), filled.clone()));
             return Ok(filled);
+        }
+        if let Some((filtered, children)) = atom.get::<Filtered>() {
+            let [parameters, signal, fresh, time] = children;
+            let filled = [
+                self.term(parameters)?,
+                self.term(signal)?,
+                fresh.clone(),
+                self.term(time)?,
+            ];
+            return Ok(Term::new(filtered.clone(), filled));
         }
         if let Some((computed, arguments)) = atom.get::<Computed>() {
             if let Some((_, done)) = self.done.get(&atom.address()) {

@@ -180,20 +180,25 @@ pub(super) fn build_loop(count: &Term, function: &Term, state: &Term) -> Result<
     in_shape(state, &mut outputs)
 }
 
-fn level_of(number: &Term) -> u32 {
+pub(super) fn level_of(number: &Term) -> u32 {
     levels(number).first().copied().unwrap_or(0)
 }
 
 fn fresh_unknown(number: &Term) -> Term {
+    fresh_number(level_of(number))
+}
+
+/// A fresh unknown number on `level`, with an identity of the kernel's own counter.
+pub(super) fn fresh_number(level: u32) -> Term {
     let unknown = Unknown {
         identity: NEXT_STATE_IDENTITY.fetch_add(1, Ordering::Relaxed),
-        type_atom: num_type(level_of(number) + 1),
+        type_atom: num_type(level + 1),
     };
     Term::new(unknown, ())
 }
 
 /// Whether an atom is one number: a literal, or a value not known yet of `Num`.
-fn is_number(atom: &Term) -> bool {
+pub(super) fn is_number(atom: &Term) -> bool {
     atom.get::<Literal<Number>>().is_some() || atom.lift_atom().get::<BaseType<Number>>().is_some()
 }
 

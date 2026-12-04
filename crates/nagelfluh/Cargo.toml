@@ -69,6 +69,14 @@ path = "tests/mandelbulb.rs"
 name = "scale"
 path = "tests/scale.rs"
 
+[[test]]
+name = "signal"
+path = "tests/signal.rs"
+
+[[test]]
+name = "knobs"
+path = "tests/knobs.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"

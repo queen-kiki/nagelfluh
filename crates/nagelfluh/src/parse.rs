@@ -24,7 +24,7 @@ use chumsky::{
 use crate::{
     builtin::bridge,
     kernel::{Place, Program, Term, iterate, num_type, text_type},
-    modules::arithmetic,
+    modules::{arithmetic, features, filters},
 };
 
 pub use grammar::Span;
@@ -35,8 +35,8 @@ pub use supply::{Supply, SupplyError, evaluate_parsed, unknowns_of_givens};
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Term>;
 
-/// The environment of the core: the base types `Num` and `Text` on level 1, and the builtins of
-/// the arithmetic module.
+/// The environment of the core: the base types `Num` and `Text` on level 1, the builtins of the
+/// arithmetic module, `iterate` and the filters.
 pub fn core_environment() -> Environment {
     let mut environment = Environment::from([
         ("Num".to_owned(), num_type(1)),
@@ -44,6 +44,14 @@ pub fn core_environment() -> Environment {
     ]);
     environment.extend(bridge(&arithmetic::module()).builtins);
     environment.insert("iterate".to_owned(), iterate());
+    environment.extend(filters::filters());
+    environment
+}
+
+/// The core environment with the features of a track named `names`.
+pub fn environment_with_features(names: &[String]) -> Environment {
+    let mut environment = core_environment();
+    environment.extend(features::features(names));
     environment
 }
 

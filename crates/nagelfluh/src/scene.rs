@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use nagelfluh_module::{GivenStage, Kind, Module, Type, Width};
 
 use crate::{
-    eval::{self, Givens, Values},
+    eval::{self, Features, Givens, Inputs, Tables, Values},
     kernel::{
         Boxed, Finding, Identities, Named, Ran, Severity, Term, Unknown, alternatives, num_type,
     },
     parse::{
-        Parsed, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed, parse_file,
-        render_errors, render_findings, unknowns_of_givens,
+        Parsed, Supply, SupplyError, SyntaxError, environment_with_features, evaluate_parsed,
+        parse_file, render_errors, render_findings, unknowns_of_givens,
     },
     residual::{Bound, Input, LowerError, Parameter, Residual, Stage, lower},
     value::{Value, View},
@@ -105,17 +105,23 @@ pub struct Compiled {
     pub findings: Vec<Finding>,
 }
 
-/// Parses `source`, checks it, runs it on unknowns of its givens bound to `sources`, and lowers
-/// its value, which must be one number.
-pub fn compile(source: &str, sources: &[Source]) -> Result<Compiled, CompileError> {
-    let parsed = parse_file(source, &core_environment()).map_err(CompileError::Syntax)?;
+/// Parses `source` with the features of a track named `features` in its environment, checks
+/// it, runs it on unknowns of its givens bound to `sources`, and lowers its value, which must be
+/// one number.
+pub fn compile(
+    source: &str,
+    sources: &[Source],
+    features: &[String],
+) -> Result<Compiled, CompileError> {
+    let environment = environment_with_features(features);
+    let parsed = parse_file(source, &environment).map_err(CompileError::Syntax)?;
     let checked = evaluate_parsed(&parsed, Supply::Types)?;
     let findings = without_errors(&parsed, checked.findings)?;
     let givens = unknowns_of_givens(&parsed, &mut Identities::new())?;
     let inputs = bind(&givens, sources)?;
     let ran = evaluate_parsed(&parsed, Supply::Values(&givens))?;
     let value = one_number(&parsed, ran)?;
-    let program = lower(&value, &inputs)?;
+    let lowered = lower(&value, &inputs)?;
     let parameters = sources
         .iter()
         .filter(|s| s.stage == Stage::Pixel)
@@ -125,8 +131,10 @@ pub fn compile(source: &str, sources: &[Source]) -> Result<Compiled, CompileErro
         })
         .collect();
     let residual = Residual {
-        program,
+        program: lowered.program,
         parameters,
+        signals: lowered.signals,
+        knobs: lowered.knobs,
     };
     Ok(Compiled {
         residual,
@@ -217,7 +225,12 @@ fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     };
     let value = Value::new(term);
     match value.view() {
-        View::Number(_) | View::Input(_) | View::Computed { .. } | View::Loop { .. } => Ok(value),
+        View::Number(_)
+        | View::Input(_)
+        | View::Computed { .. }
+        | View::Loop { .. }
+        | View::Knob { .. }
+        | View::Filtered { .. } => Ok(value),
         _ => Err(CompileError::NotOneNumber {
             found: value.describe(),
         }),
@@ -225,13 +238,28 @@ fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
 }
 
 impl Residual {
-    /// The frame stage with the inputs' values: every node up to `Stage::Frame`.
+    /// The frame stage with the givens' values, features and signals 0, knobs as written.
     pub fn frame(&self, givens: Givens) -> Values {
-        eval::evaluate(&self.program, givens, Stage::Frame)
+        self.frame_with(&Inputs::givens(givens))
     }
 
-    /// The distance with the inputs' values, every stage on the CPU.
+    /// The distance with the givens' values, features and signals 0, knobs as written.
     pub fn distance(&self, givens: Givens) -> f32 {
-        eval::result(&self.program, givens)[0]
+        self.distance_with(&Inputs::givens(givens))
+    }
+
+    /// The frame stage with all inputs: every node up to `Stage::Frame`.
+    pub fn frame_with(&self, inputs: &Inputs) -> Values {
+        eval::evaluate(&self.program, inputs, Stage::Frame)
+    }
+
+    /// The distance with all inputs, every stage on the CPU.
+    pub fn distance_with(&self, inputs: &Inputs) -> f32 {
+        eval::result(&self.program, inputs)[0]
+    }
+
+    /// Its signals tabulated over a track (`eval::tabulate`).
+    pub fn tabulate(&self, duration_seconds: f32, features: Features, knobs: &[f32]) -> Tables {
+        eval::tabulate(self, duration_seconds, features, knobs)
     }
 }

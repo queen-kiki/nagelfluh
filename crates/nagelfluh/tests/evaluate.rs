@@ -4,10 +4,11 @@
 //! whose count is known only per frame.
 
 use nagelfluh::{
+    eval::Inputs,
     kernel::{Literal, Number, field, number, tuple},
     modules::scene,
     parse::{Supply, core_environment, evaluate_parsed, parse_file},
-    residual::{Node, Op, Residual, Stage},
+    residual::{LowerError, Node, Op, Residual, Stage},
     scene::{CompileError, compile, sources_of},
 };
 use proptest::prelude::*;
@@ -20,7 +21,12 @@ const CASES: u32 = 256;
 const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
-    compile(&format!("{INPUTS}{body}"), &sources_of(&scene::module())).map(|c| c.residual)
+    compile(
+        &format!("{INPUTS}{body}"),
+        &sources_of(&scene::module()),
+        &features(),
+    )
+    .map(|c| c.residual)
 }
 
 fn scene(body: &str) -> Residual {
@@ -131,7 +137,7 @@ fn the_stage_of_an_input_is_its_sources() {
     for source in &mut sources {
         source.stage = Stage::Frame;
     }
-    let compiled = compile(&format!("{INPUTS}provide length in.p"), &sources).unwrap();
+    let compiled = compile(&format!("{INPUTS}provide length in.p"), &sources, &[]).unwrap();
     let program = &compiled.residual.program;
     assert_eq!(program.nodes[program.result].stage, Stage::Frame);
 }
@@ -294,4 +300,91 @@ fn a_loop_count_that_is_not_whole_is_nan_at_run_time() {
     assert_eq!(distance(&residual, [1.0, 0.0, 0.0], 2.0), 4.0);
     assert!(distance(&residual, [1.0, 0.0, 0.0], 1.5).is_nan());
     assert!(distance(&residual, [1.0, 0.0, 0.0], -1.0).is_nan());
+}
+
+/// The features scenes here may read.
+fn features() -> Vec<String> {
+    vec!["bass".into(), "treble".into()]
+}
+
+/// A track whose `bass` is 2 t and whose `treble` is 10.
+fn feature(name: &str, time: f32) -> f32 {
+    if name == "bass" { 2.0 * time } else { 10.0 }
+}
+
+#[test]
+fn a_feature_is_a_frame_node_the_host_fills() {
+    let residual = scene("provide length in.p - bass in.t");
+    let feature_node = residual
+        .program
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, Op::Feature(_)))
+        .expect("a feature node");
+    assert_eq!(feature_node.stage, Stage::Frame);
+    let givens = scene::givens([3.0, 4.0, 0.0], 0.5);
+    let inputs = Inputs {
+        features: &feature,
+        ..Inputs::givens(&givens)
+    };
+    assert_eq!(residual.distance_with(&inputs), 4.0);
+}
+
+#[test]
+fn a_feature_at_a_known_time_is_still_read_from_the_host() {
+    let residual = scene("provide length in.p - treble 0.5");
+    let givens = scene::givens([0.0, 0.0, 12.0], 0.0);
+    let inputs = Inputs {
+        features: &feature,
+        ..Inputs::givens(&givens)
+    };
+    assert_eq!(residual.distance_with(&inputs), 2.0);
+}
+
+#[test]
+fn a_filtered_feature_is_a_frame_node_over_a_signal_program() {
+    let residual = scene("provide length in.p - smooth 0.1 bass in.t");
+    let filtered = residual
+        .program
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, Op::Filtered(0)))
+        .expect("a filtered node");
+    assert_eq!(filtered.stage, Stage::Frame);
+    let [signal] = residual.signals.as_slice() else {
+        panic!("one signal, not {}", residual.signals.len());
+    };
+    let program = &signal.program;
+    let read = &program.nodes[program.result];
+    assert!(matches!(&read.op, Op::Feature(name) if &**name == "bass"));
+    assert!(matches!(program.nodes[read.children[0]].op, Op::SignalTime));
+}
+
+#[test]
+fn a_feature_or_signal_read_per_pixel_is_an_error() {
+    for body in ["provide bass in.p.0", "provide smooth 0.1 bass in.p.0"] {
+        let error = try_scene(body).expect_err(body);
+        assert!(
+            matches!(error, CompileError::Lower(LowerError::TimeOfPixel { .. })),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_signal_reading_an_input_is_an_error() {
+    let error = try_scene("provide smooth 0.1 (s => bass in.t) in.t").err();
+    assert!(
+        matches!(
+            error,
+            Some(CompileError::Lower(LowerError::SignalReadsInput { .. }))
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_unknown_feature_is_an_unbound_name() {
+    let error = try_scene("provide loudness in.t").err();
+    assert!(matches!(error, Some(CompileError::Syntax(_))), "{error:?}");
 }

@@ -2,7 +2,9 @@
 //! time per frame) and prints its WGSL to stdout, and the size of the residual program and the
 //! time each step took to stderr.
 //!
-//! cargo run -p nagelfluh --example emit -- scenes/sphere.nf
+//! The arguments after the file name are the features of the track the scene may read.
+//!
+//! cargo run -p nagelfluh --example emit -- scenes/pulse.nf rms
 
 use std::{error::Error, time::Instant};
 
@@ -13,12 +15,15 @@ use nagelfluh::{
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: emit <scene.nf>")?;
+    let path = std::env::args()
+        .nth(1)
+        .ok_or("usage: emit <scene.nf> <feature>...")?;
+    let features: Vec<String> = std::env::args().skip(2).collect();
     let source = std::fs::read_to_string(&path)?;
 
     let start = Instant::now();
-    let compiled =
-        compile(&source, &sources_of(&scene::module())).map_err(|e| e.render(&source))?;
+    let compiled = compile(&source, &sources_of(&scene::module()), &features)
+        .map_err(|e| e.render(&source))?;
     let compiled_at = Instant::now();
     let shader = emit(&compiled.residual, "distance_to_scene", "Scene")?;
     let emitted = Instant::now();
@@ -32,6 +37,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         program.nodes.len()
     );
     eprintln!("uniforms {}", shader.uniforms.len());
+    eprintln!("signals {}", compiled.residual.signals.len());
+    eprintln!("knobs {}", compiled.residual.knobs.len());
     eprintln!("findings {}", compiled.findings.len());
     eprintln!("compile {:.2} ms", ms(start, compiled_at));
     eprintln!("emit {:.2} ms", ms(compiled_at, emitted));

@@ -17,7 +17,9 @@
 //! proj      := primary ("." index)*
 //! index     := nat | name ("@" nat)?
 //! primary   := number | text | name | "#" name | "!" | "(" ")" | "(" term ")" | "{" term? "}"
-//!            | "Univ" nat | "given" primary
+//!            | "Univ" nat | "given" primary | knob
+//! knob      := "knob" "-"? number ("(" setting ("," setting)* ")")?
+//! setting   := name ":" ("-"? number | text)
 //!            | name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
 //! body      := statement* sum
 //! ```
@@ -75,6 +77,13 @@ pub enum Ast<'s> {
     Universe(u32),
     Lift(Box<Ast<'s>>),
     Given(Box<Ast<'s>>, Span),
+    /// `knob 0.3 (max: 1.0)`: its value, the span of the value, and the settings of its
+    /// control.
+    Knob {
+        value: f64,
+        span: Span,
+        settings: Vec<(&'s str, Setting)>,
+    },
     /// `x => body` without a domain, `(x :: D) => body` with one.
     Lambda {
         parameter: &'s str,
@@ -102,6 +111,13 @@ pub enum Ast<'s> {
     Sum(Vec<Ast<'s>>),
     Ascribe(Box<Ast<'s>>, Box<Ast<'s>>, Span),
     Define(Box<Statement<'s>>, Box<Ast<'s>>),
+}
+
+/// A setting of a knob's control as written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Setting {
+    Number(f64),
+    Text(String),
 }
 
 /// What follows a dot.
@@ -209,6 +225,31 @@ where
     let given = just(Token::Given)
         .ignore_then(primary.clone())
         .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
+    let signed = just(Token::Minus)
+        .or_not()
+        .then(number)
+        .map(|(minus, number)| match (minus, number) {
+            (Some(_), Ast::Number(x)) => -x,
+            (_, Ast::Number(x)) => x,
+            _ => 0.0,
+        });
+    let setting = name.then_ignore(just(Token::Colon)).then(choice((
+        signed.clone().map(Setting::Number),
+        select! { Token::Text(t) => Setting::Text(t) },
+    )));
+    let settings = setting
+        .separated_by(just(Token::Comma))
+        .at_least(1)
+        .collect::<Vec<_>>()
+        .delimited_by(just(Token::Open), just(Token::Close));
+    let knob = just(Token::Knob)
+        .ignore_then(signed.map_with(|x, e| (x, span(e))))
+        .then(settings.or_not())
+        .map(|((value, span), settings)| Ast::Knob {
+            value,
+            span,
+            settings: settings.unwrap_or_default(),
+        });
     let universe = just(Token::Univ).ignore_then(natural).map(Ast::Universe);
     let bare = just(Token::Hash).ignore_then(name).map(Ast::Bare);
     let typed_lambda = binder
@@ -254,6 +295,7 @@ where
             number,
             text,
             given,
+            knob,
             universe,
             bare,
             just(Token::Bang).to(Ast::Nothing),

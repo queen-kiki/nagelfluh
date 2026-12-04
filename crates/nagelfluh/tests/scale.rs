@@ -22,7 +22,7 @@ const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
 
 fn compiles(source: &str) -> Duration {
     let started = Instant::now();
-    if let Err(e) = compile(source, &sources_of(&scene::module())) {
+    if let Err(e) = compile(source, &sources_of(&scene::module()), &[]) {
         panic!("{}", e.render(source));
     }
     started.elapsed()

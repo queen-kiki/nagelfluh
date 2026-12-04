@@ -28,6 +28,8 @@ pub fn message(kind: &FindingKind) -> String {
         FindingKind::StepWidens => "state type not stable",
         FindingKind::LoopStateNotNumbers => "loop state not made of numbers",
         FindingKind::LoopShapeChanges => "step changes the shape of the state",
+        FindingKind::ParameterNotKnown => "parameter depends on an input",
+        FindingKind::NotOneNumber => "not one number",
         FindingKind::WrongWidths { name, widths } => {
             let widths: Vec<String> = widths.iter().map(usize::to_string).collect();
             return format!("{name} takes no numbers of widths {}", widths.join(", "));

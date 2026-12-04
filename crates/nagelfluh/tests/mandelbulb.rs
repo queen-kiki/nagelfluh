@@ -2,9 +2,11 @@
 //! same distance estimator. The fixture is a copy of the scene, so the scene can change.
 //!
 //! The literal count of 8 unrolls. The tests also replace it by 1, and by a count that is not
-//! known until a frame, which lowers to a loop.
+//! known until a frame, which lowers to a loop. The power and the radius follow the smoothed
+//! feature `mel_2`; held at -30 dB it maps to 1, the power to 8, as in the reference.
 
 use nagelfluh::{
+    eval::Inputs,
     modules::scene,
     residual::{Op, Residual},
     scene::{compile, sources_of},
@@ -22,11 +24,42 @@ const POWER: f32 = 8.0;
 const BAILOUT: f32 = 2.0;
 /// The time the scenes are evaluated at; the count of the loop does not depend on it.
 const TIME: f32 = 0.5;
+/// The track's length in seconds.
+const DURATION: f32 = 6.0;
+/// The level of `mel_2` in dB that maps to the full power.
+const LOUD: f32 = -30.0;
+const QUIET: f32 = -70.0;
+
+fn features() -> Vec<String> {
+    vec!["mel_2".into()]
+}
+
+fn loud(_: &str, _: f32) -> f32 {
+    LOUD
+}
+
+/// The distance at `point` and `time` with the track `feature`.
+fn distance(
+    residual: &Residual,
+    feature: &dyn Fn(&str, f32) -> f32,
+    point: [f32; 3],
+    time: f32,
+) -> f32 {
+    let tables = residual.tabulate(DURATION, feature, &[]);
+    let givens = scene::givens(point, time);
+    let inputs = Inputs {
+        givens: &givens,
+        features: feature,
+        tables: &tables,
+        knobs: &[],
+    };
+    residual.distance_with(&inputs)
+}
 
 fn with_count(count: &str) -> Residual {
     assert!(SOURCE.contains(LITERAL_COUNT));
     let src = SOURCE.replace(LITERAL_COUNT, &format!("iterations = {count};"));
-    let compiled = compile(&src, &sources_of(&scene::module()));
+    let compiled = compile(&src, &sources_of(&scene::module()), &features());
     compiled
         .unwrap_or_else(|e| panic!("{}", e.render(&src)))
         .residual
@@ -65,7 +98,7 @@ const POINTS: [[f32; 3]; 5] = [
 
 fn agrees(residual: &Residual, iterations: usize) {
     for point in POINTS {
-        let got = residual.distance(&scene::givens(point, TIME));
+        let got = distance(residual, &loud, point, TIME);
         let want = reference(point, iterations);
         let error = (got - want).abs() / want.abs().max(1.0);
         assert!(error < MANDELBULB_TOLERANCE, "{point:?}: {got} want {want}");
@@ -133,4 +166,16 @@ fn eight_steps_as_a_loop_agree_and_validate() {
     agrees(&residual, 8);
     let text = validate(&residual);
     assert!(text.contains("l0_i < l0_count"));
+}
+
+#[test]
+fn power_follows_the_smoothed_feature() {
+    let residual = with_count("1");
+    let rising = |_: &str, time: f32| if time < 0.5 { QUIET } else { LOUD };
+    let early = distance(&residual, &rising, POINTS[2], 0.4);
+    let late = distance(&residual, &rising, POINTS[2], 5.9);
+    assert_ne!(early, late);
+    // Long after the rise the smoothed level is loud, and the scene is the reference's.
+    let want = reference(POINTS[2], 1);
+    assert!((late - want).abs() / want.abs().max(1.0) < MANDELBULB_TOLERANCE);
 }

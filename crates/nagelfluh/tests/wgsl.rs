@@ -2,6 +2,7 @@
 //! loops with a named bound.
 
 use nagelfluh::{
+    eval::Inputs,
     modules::scene,
     residual::Residual,
     scene::{compile, sources_of},
@@ -14,7 +15,7 @@ const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
 
 fn scene(body: &str) -> Residual {
     let src = format!("{INPUTS}{body}");
-    match compile(&src, &sources_of(&scene::module())) {
+    match compile(&src, &sources_of(&scene::module()), &features()) {
         Ok(compiled) => compiled.residual,
         Err(e) => panic!("{}", e.render(&src)),
     }
@@ -125,4 +126,44 @@ fn a_loop_with_a_frame_count_has_a_named_bound() {
     }
     let got = residual.distance(&scene::givens([0.9, -0.3, 0.2], 1.2));
     assert!((got - want[0]).abs() < TOLERANCE, "{got} want {}", want[0]);
+}
+
+/// The features scenes here may read.
+fn features() -> Vec<String> {
+    vec!["bass".into()]
+}
+
+/// `bass` is 0.5 + t.
+fn feature(_: &str, time: f32) -> f32 {
+    0.5 + time
+}
+
+#[test]
+fn scenes_with_features_and_filters_validate() {
+    for body in [
+        "provide length in.p - (1.0 + 0.2 * sin in.t + 0.1 * smooth 0.1 bass in.t)",
+        "provide length in.p - envelope 0.01 0.3 (s => 2.0 * bass s) in.t",
+        "provide (iterate (floor (3.0 + bass in.t)) ((z :: (Num, Num, Num)) => abs z * 1.5 - 0.5) in.p).0",
+    ] {
+        validate(&shader(body));
+    }
+}
+
+#[test]
+fn a_filtered_feature_reaches_the_shader_as_a_uniform() {
+    let residual = scene("provide length in.p - (1.0 + 0.1 * smooth 0.1 bass in.t)");
+    let shader = emit(&residual, "distance_to_scene", "Scene").unwrap();
+    assert_eq!(shader.uniforms.len(), 1, "{}", shader.text);
+    let tables = residual.tabulate(3.0, &feature, &[]);
+    let time = 1.0;
+    let givens = scene::givens([0.0; 3], time);
+    let inputs = Inputs {
+        givens: &givens,
+        features: &feature,
+        tables: &tables,
+        knobs: &[],
+    };
+    let words = shader.pack(&residual.frame_with(&inputs));
+    let want = 1.0 + 0.1 * tables.read(0, time);
+    assert!((words[0] - want).abs() < TOLERANCE);
 }

@@ -1,65 +1,117 @@
-//! Knobs: boxed literals supplied per frame, reaching the shader as uniforms.
+//! Knobs: numbers supplied per frame, their written value unless the host overrides it, reaching
+//! the shader as uniforms; their controls' settings; as loop counts and filter parameters.
 
 use nagelfluh::{
-    eval::Tables,
-    residual::Op,
-    scene::{Track, compile},
+    eval::Inputs,
+    modules::scene,
+    residual::{LowerError, Op, Residual, SignalParameter},
+    scene::{CompileError, compile, sources_of},
     wgsl::emit,
 };
 
-fn track() -> Track {
-    Track {
-        features: vec!["bass".into()],
-        duration_seconds: 2.0,
-    }
+const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+
+fn try_scene(body: &str) -> Result<Residual, CompileError> {
+    let source = format!("{INPUTS}{body}");
+    let features = vec!["bass".to_owned()];
+    compile(&source, &sources_of(&scene::module()), &features).map(|c| c.residual)
 }
 
-fn tables() -> Tables {
-    Tables {
-        step_seconds: 1.0,
-        values: vec![],
-        handles: vec![],
-    }
+fn scene(body: &str) -> Residual {
+    try_scene(body).unwrap_or_else(|e| panic!("{}", e.render(&format!("{INPUTS}{body}"))))
+}
+
+/// The distance at `point` with the knobs at `knobs`, features 0.
+fn distance(residual: &Residual, point: [f32; 3], knobs: &[f32]) -> f32 {
+    let givens = scene::givens(point, 0.0);
+    let inputs = Inputs {
+        knobs,
+        ..Inputs::givens(&givens)
+    };
+    residual.distance_with(&inputs)
 }
 
 #[test]
-fn a_knob_is_a_uniform_whose_value_changes_no_wgsl() {
-    let src = "radius = knob 0.3 (max: 2.0); length p - radius";
-    let residual = compile(src, &track()).unwrap();
-    assert_eq!(residual.knobs.len(), 1);
-    let knob = &residual.knobs[0];
-    assert_eq!((knob.value, &src[knob.span.clone().unwrap()]), (0.3, "0.3"));
-    assert_eq!(knob.control.maximum, Some(2.0));
+fn a_knob_turned_changes_the_value_and_not_the_wgsl() {
+    let body = "radius = knob 0.3 (max: 2.0); provide length in.p - radius";
+    let residual = scene(body);
+    let [knob] = residual.knobs.as_slice() else {
+        panic!("one knob");
+    };
+    let source = format!("{INPUTS}{body}");
+    assert_eq!((knob.value, &source[knob.span.clone()]), (0.3, "0.3"));
     let shader = emit(&residual, "f", "S").unwrap();
     assert_eq!(shader.uniforms.len(), 1);
     let at = |value: f32| {
-        let frame = residual.frame_with_knobs(&|_, _| 0.0, &|_, _| 0.0, &tables(), &[value]);
-        shader.pack(&frame)[0]
+        let givens = scene::givens([0.0; 3], 0.0);
+        let inputs = Inputs {
+            knobs: &[value],
+            ..Inputs::givens(&givens)
+        };
+        shader.pack(&residual.frame_with(&inputs))[0]
     };
     assert_eq!((at(0.3), at(1.5)), (0.3, 1.5));
-    let again = emit(&compile(src, &track()).unwrap(), "f", "S").unwrap();
+    assert_eq!(distance(&residual, [2.0, 0.0, 0.0], &[]), 1.7);
+    assert_eq!(distance(&residual, [2.0, 0.0, 0.0], &[1.5]), 0.5);
+    let again = emit(&scene(body), "f", "S").unwrap();
     assert_eq!(again.text, shader.text);
 }
 
 #[test]
-fn a_knob_takes_the_control_of_the_parameter_it_is_plugged_into() {
-    let residual = compile("length p - smooth (knob 0.1) bass t", &track()).unwrap();
+fn the_settings_of_a_knob_are_its_control() {
+    let residual =
+        scene("provide knob 0.3 (min: 0.1, max: 0.6, step: 0.01, unit: \"s\", label: \"size\")");
     let control = &residual.knobs[0].control;
     assert_eq!(
-        (control.unit.as_deref(), control.minimum),
-        (Some("s"), Some(0.0))
+        (control.minimum, control.maximum, control.step),
+        (Some(0.1), Some(0.6), Some(0.01))
+    );
+    assert_eq!(
+        (control.unit.as_deref(), control.label.as_deref()),
+        (Some("s"), Some("size"))
     );
 }
 
 #[test]
-fn a_knob_as_a_loop_count_makes_a_loop_counted_per_frame() {
-    let residual = compile("(iterate (knob 3) (x => x * 2.0) p).0 - 1.0", &track()).unwrap();
+fn an_unknown_setting_is_an_error() {
+    let error = try_scene("provide knob 0.3 (colour: 1.0)").err();
     assert!(
-        residual
-            .program
-            .nodes
-            .iter()
-            .any(|n| matches!(n.op, Op::Iterate(_)))
+        matches!(
+            error,
+            Some(CompileError::Lower(LowerError::KnobSetting { .. }))
+        ),
+        "{error:?}"
     );
-    assert!(residual.knobs[0].whole);
+}
+
+#[test]
+fn a_knob_as_a_loop_count_makes_a_counted_loop() {
+    let residual = scene("provide iterate (knob 3.0) ((x :: Num) => x * 2.0) in.p.0");
+    let has_loop = residual
+        .program
+        .nodes
+        .iter()
+        .any(|n| matches!(n.op, Op::Iterate(_)));
+    assert!(has_loop);
+    assert_eq!(distance(&residual, [1.0, 0.0, 0.0], &[]), 8.0);
+    assert_eq!(distance(&residual, [1.0, 0.0, 0.0], &[4.0]), 16.0);
+}
+
+#[test]
+fn a_knob_as_a_filter_parameter_is_recorded_with_its_signal() {
+    let residual = scene("provide smooth (knob 0.1) bass in.t");
+    let [signal] = residual.signals.as_slice() else {
+        panic!("one signal");
+    };
+    assert_eq!(
+        signal.parameters,
+        [SignalParameter::Knob {
+            index: 0,
+            value: 0.1
+        }]
+    );
+    assert_eq!(signal.knobs, [0]);
+    let step = |_: &str, t: f32| if t >= 0.5 { 1.0 } else { 0.0 };
+    let read = |knobs: &[f32]| residual.tabulate(2.0, &step, knobs).read(0, 0.6);
+    assert!(read(&[]) > read(&[1.0]));
 }

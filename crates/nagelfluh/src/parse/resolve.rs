@@ -8,11 +8,13 @@
 
 use std::sync::Arc;
 
-use crate::kernel::{Program, anything, boxed, named, nothing, number, text, unit, univ};
+use crate::kernel::{
+    Program, Term, anything, boxed, field, knob, named, nothing, number, text, tuple, unit, univ,
+};
 
 use super::{
     Environment, Given, SyntaxError,
-    grammar::{Ast, Span},
+    grammar::{Ast, Setting, Span},
 };
 
 /// A name in scope.
@@ -86,6 +88,11 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Universe(index) => constant(univ(*index)),
             Ast::Lift(inside) => Program::Lift(self.arc(inside)),
             Ast::Given(type_of, span) => self.given(type_of, span),
+            Ast::Knob {
+                value,
+                span,
+                settings,
+            } => self.knob(*value, span, settings),
             Ast::Lambda {
                 parameter,
                 domain,
@@ -216,6 +223,27 @@ impl<'a, 's> Resolver<'a, 's> {
         self.at(span, applied)
     }
 
+    /// A knob: an atom of its own, its settings a record of literals.
+    fn knob(&mut self, value: f64, span: &Span, settings: &[(&str, Setting)]) -> Program {
+        let fields: Result<Vec<Term>, _> = settings
+            .iter()
+            .map(|(name, setting)| {
+                let literal = match setting {
+                    Setting::Number(x) => number(*x, 0),
+                    Setting::Text(t) => text(t, 0),
+                };
+                field(name, 0, &literal)
+            })
+            .collect();
+        match fields.and_then(|fields| tuple(&fields)) {
+            Ok(record) => Program::Constant(knob(span.clone(), value, record)),
+            Err(error) => self.error(SyntaxError::Invalid {
+                span: span.clone(),
+                message: error.to_string(),
+            }),
+        }
+    }
+
     /// A given: the next free variable outside every binder, its type resolved on its own.
     fn given(&mut self, type_of: &'a Ast<'s>, span: &Span) -> Program {
         if self.in_given_type {
@@ -283,7 +311,8 @@ fn count_givens(ast: &Ast) -> usize {
         | Ast::Nothing
         | Ast::Unit
         | Ast::Boxed(None)
-        | Ast::Universe(_) => 0,
+        | Ast::Universe(_)
+        | Ast::Knob { .. } => 0,
         Ast::Given(..) => 1,
         Ast::Boxed(Some(a))
         | Ast::Lift(a)

@@ -48,6 +48,12 @@ pub trait Primitive: Any + Debug + Send + Sync {
     fn result_width(&self, widths: &[usize]) -> Option<usize>;
     /// Its result on numbers of widths it takes.
     fn compute(&self, arguments: &[Vec<f64>]) -> Result<Vec<f64>, PrimitiveError>;
+    /// Whether the host supplies its value when the program runs (a feature of a track read at
+    /// a time): it then never computes, not even on number literals, and gives a computed
+    /// unknown. The default: it computes.
+    fn supplied(&self) -> bool {
+        false
+    }
 }
 
 /// A primitive that could not compute on widths it takes.
@@ -232,7 +238,7 @@ pub(super) fn combine(
     level: u32,
 ) -> Result<Vec<Term>, PrimitiveError> {
     match known(runs) {
-        Known::Numbers(numbers) => {
+        Known::Numbers(numbers) if !primitive.supplied() => {
             let computed = primitive.compute(&numbers)?;
             if computed.len() != width {
                 return Err(PrimitiveError {
@@ -243,7 +249,7 @@ pub(super) fn combine(
             Ok(computed.into_iter().map(|x| number(x, level)).collect())
         }
         Known::BaseType => Ok(vec![num_type(level); width]),
-        Known::NotYet => {
+        Known::Numbers(_) | Known::NotYet => {
             let arguments: Vec<Term> = runs
                 .iter()
                 .map(|r| from_alternatives(vec![r.clone()]))

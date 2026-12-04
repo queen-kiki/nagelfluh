@@ -1,17 +1,20 @@
 //! The residual program: what is left of a value after evaluation on unknowns, as plain data. A
 //! first-order DAG of primitive nodes over inputs and constants, each node with its width (a
-//! number of components) and its stage, and loops whose bodies are nodes of the same DAG. Knows the seam it is lowered from, not how it is
-//! evaluated or emitted.
+//! number of components) and its stage, and loops whose bodies are nodes of the same DAG. Also
+//! the signals a scene filters, each a program of the signal time, and the knobs it reads. Knows
+//! the seam it is lowered from, not how it is evaluated or emitted.
 
 mod error;
 mod lower;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
-use crate::kernel::Primitive;
+use nagelfluh_module::Control;
+
+use crate::kernel::{Filter, Primitive};
 
 pub use error::LowerError;
-pub use lower::{Bound, lower};
+pub use lower::{Bound, Lowered, lower};
 
 /// Index of a node in `Program::nodes`.
 pub type NodeId = usize;
@@ -61,6 +64,44 @@ pub enum Op {
         loop_index: usize,
         component: usize,
     },
+    /// The feature of the track named so, read at the time given by the child: supplied by the
+    /// host per frame.
+    Feature(Arc<str>),
+    /// `Residual::signals[i]` read at the time given by the child, from its table.
+    Filtered(usize),
+    /// `Residual::knobs[index]`; its written value when nothing overrides it.
+    Knob {
+        index: usize,
+        value: f32,
+    },
+    /// The time a signal is tabulated at, in a signal's program.
+    SignalTime,
+}
+
+/// A parameter of a filter: a number, or a knob read at its value when tabulating.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SignalParameter {
+    Number(f32),
+    Knob { index: usize, value: f32 },
+}
+
+/// A filter over a signal, the signal a program of `Op::SignalTime` and the features; it reads
+/// only signals before it.
+#[derive(Clone, Debug)]
+pub struct Signal {
+    pub filter: Arc<dyn Filter>,
+    pub parameters: Vec<SignalParameter>,
+    pub program: Program,
+    /// The knobs its parameters and its program read: turning one means tabulating again.
+    pub knobs: Vec<usize>,
+}
+
+/// A knob of a scene: where it is written, its written value and its control's settings.
+#[derive(Clone, Debug)]
+pub struct KnobEntry {
+    pub span: Range<usize>,
+    pub value: f32,
+    pub control: Control,
 }
 
 /// A loop whose count is not known at evaluation: its state nodes and the state after one pass
@@ -100,6 +141,10 @@ pub struct Parameter {
 pub struct Residual {
     pub program: Program,
     pub parameters: Vec<Parameter>,
+    /// The signals it filters, in order of tabulation.
+    pub signals: Vec<Signal>,
+    /// The knobs, in the order lowering met them.
+    pub knobs: Vec<KnobEntry>,
 }
 
 impl Node {

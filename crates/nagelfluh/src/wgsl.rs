@@ -232,7 +232,11 @@ impl Emitter<'_> {
                 text
             }
             Op::Component(i) => format!("{}.{}", self.expr(node.children[0])?, AXES[*i]),
-            Op::Constant(_) => {
+            Op::Constant(_)
+            | Op::Feature(_)
+            | Op::Filtered(_)
+            | Op::Knob { .. }
+            | Op::SignalTime => {
                 let what = format!("{:?}", node.op);
                 return Err(EmitError::NoWgsl { what, node: id });
             }
