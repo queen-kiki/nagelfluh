@@ -2,10 +2,10 @@
 // with the running derivative dr. The power breathes with the smoothed bass: mel band 2, in dB,
 // mapped from -70..-30 dB to 0..1.
 
-iterations = 8;
+iterations = 2;
 bass = clamp ((smooth 0.3 mel_2 t + 70.0) / 40.0) 0.0 1.0;
-power = 6.0 + 4.0 * bass;
-bailout = 2.0;
+power = 6.0;
+bailout = 4.0;
 
 // One step on the state (z.x, z.y, z.z, dr). Past the bailout the state is kept as it is, in
 // place of a break.
@@ -14,7 +14,7 @@ step_bulb = state =>
     dr = state.3;
     r = length z;
     escaped = step bailout r;
-    radius = min r bailout;
+    radius = min r bailout * bass;
     theta = acos (clamp (z.2 / r) (-1.0) 1.0) * power;
     phi = atan2 z.1 z.0 * power;
     next_z = pow radius power * (sin theta * cos phi, sin phi * sin theta, cos theta) + p;
