@@ -250,11 +250,7 @@ fn node(
         }
         _ => match applied_definition(value, scope) {
             Some((function, rows)) => (Some(function), rows, None),
-            None => (
-                None,
-                reads(value, scope),
-                Some(shortened(text(value, &names(scope)))),
-            ),
+            None => (None, reads(value, scope), Some(text(value, &names(scope)))),
         },
     };
     let inner = function_inside(value, ty, scope, cx);
@@ -538,11 +534,7 @@ fn untyped_node(
                 .collect();
             (Some(builtin.name.clone()), rows, None)
         }
-        _ => (
-            None,
-            reads(value, scope),
-            Some(shortened(text(value, &names(scope)))),
-        ),
+        _ => (None, reads(value, scope), Some(text(value, &names(scope)))),
     };
     EditorNode {
         key: key.into(),
@@ -704,7 +696,7 @@ impl Text {
 
 /// The operators written as such in the source.
 const INFIX: [(&str, &str); 4] = [("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")];
-/// Longest text an expression node shows.
+/// Longest text an expression row shows; a node shows its whole text.
 pub const MAX_TEXT: usize = 28;
 
 impl Text {
