@@ -50,11 +50,28 @@ application spends one of `MAX_APPLICATIONS` (10 000), shared with the evaluatio
 makes, and running out is `EvalError::DidNotFinish`. `Program::up` lifts every constant and every
 lambda domain.
 
+## Checking
+
+`Program::at(place, program)` marks a program with a `Place`, an identifier its builder chooses.
+`run(program, values)` (`check.rs`) evaluates and records `Finding`s (`findings.rs`): at each
+application the fit of the argument to the whole function position, at each projection and label
+lookup what is missing, each with the nearest place around it (inside a function's body, the
+places of the body). One finding per place and kind; none where an input is `!`. Where the kernel
+hits a limit (a universe to cut or to project through) the run records `CannotCheck` and goes on
+with a larger value; an error that stops it is `Stopped`. `check(program, types)` is `run` of
+`up program` on the types of the givens [13.8].
+
+| finding | severity |
+|---|---|
+| `NothingFits`, `NotAFunction`, `NoCut`, `LabelMissing`, `PastTheEnd`, `Stopped` | error |
+| `PartDropped`, `LabelMissingInSome`, `PastTheEndOfSome` | warning |
+| `CannotTell`, `CannotCheck` | note |
+
 | former | file | builds |
 |---|---|---|
 | `(x :: D) => e` | `closure.rs` | a `Closure` atom: domain, body, environment; lifts to domain and environment lifted, body `up` |
 | `F X` | `apply.rs` | `apply(f, x)`: each alternative of `f` on its own, summed; a closure on the alternatives of `x` that fit, as one value; `()` on an argument holding `()` is `()`; another atom gives `!`; a tuple of functions side by side (`side_by_side.rs`): each cut of the argument into what the first takes and what the rest take |
-| fit | `apply.rs` | `fits(closure, x)`: `Fit::All`, `Nothing` or `Part` |
+| fit | `apply.rs` | `fits(closure, x)`: `Fit::All`, `Nothing`, `Part` or `Unknown` |
 | `A -> B`, `dom`, `cod` | `function_type.rs` | `arrow(a, b)` is the closure of `(_ :: lift A) => B`; `dom` the written domain, `cod` the lifted body on the domain |
 
 The fitting part (`fitting.rs`, `part(x, d)`) is the largest part of `x` whose lift is within

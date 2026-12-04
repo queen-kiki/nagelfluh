@@ -1,5 +1,6 @@
 //! Evaluation of programs to normal forms (SPEC section 13, `Term.eval`): the parts first, then
-//! the normalising former; a lambda becomes a closure, an application goes to `apply.rs`. Every
+//! the normalising former; a lambda becomes a closure, an application goes to `apply.rs`. Under
+//! `findings::recording` it reports misfits at the program's places (`findings.rs`). Every
 //! application spends one step of a budget shared by everything evaluated while it runs,
 //! including the evaluations `within` makes on functions. Knows programs and the formers; no
 //! kind of atom.
@@ -7,8 +8,19 @@
 use std::cell::Cell;
 
 use super::{
-    alternatives::AlgebraError, apply::apply_values, boxed::boxed, closure::closure, eval::deep,
-    label::get, lift::lift, program::Program, project::project, sum::sum, term::Term, tuple::tuple,
+    alternatives::AlgebraError,
+    apply::apply_detailed,
+    boxed::boxed,
+    closure::closure,
+    eval::deep,
+    findings::{Looked, active, at_place, report_application, report_lookup},
+    label::get_reported,
+    lift::lift,
+    program::Program,
+    project::project_reported,
+    sum::sum,
+    term::Term,
+    tuple::tuple,
 };
 
 /// The most applications one evaluation may make, nested evaluations included. Bounds the time
@@ -101,11 +113,35 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
         Program::Sum(parts) => Ok(sum(&all(parts)?)?),
         Program::Boxed(inside) => Ok(boxed(&one(inside)?)?),
         Program::Lift(inside) => Ok(lift(&one(inside)?)?),
-        Program::Project(inside, position) => Ok(project(&one(inside)?, *position)?),
-        Program::Get(inside, name) => Ok(get(&one(inside)?, name)?),
-        Program::Apply(function, argument) => apply_values(&one(function)?, &one(argument)?),
+        Program::Project(inside, position) => {
+            let looked = project_reported(&one(inside)?, *position, active())?;
+            Ok(reported_lookup(looked, false))
+        }
+        Program::Get(inside, name) => {
+            let looked = get_reported(&one(inside)?, name, active())?;
+            Ok(reported_lookup(looked, true))
+        }
+        Program::Apply(function, argument) => application(&one(function)?, &one(argument)?),
+        Program::At(place, inside) => at_place(Some(*place), || one(inside)),
         Program::Lambda { domain, body } => {
             Ok(closure(one(domain)?, body.clone(), environment.to_vec()))
         }
     })
+}
+
+/// `function argument`, reported when recording.
+fn application(function: &Term, argument: &Term) -> Result<Term, EvalError> {
+    let recording = active();
+    let applied = apply_detailed(function, argument, recording)?;
+    if recording {
+        report_application(function, argument, &applied);
+    }
+    Ok(applied.value)
+}
+
+fn reported_lookup(looked: Looked, label: bool) -> Term {
+    if active() {
+        report_lookup(&looked, label);
+    }
+    looked.value
 }

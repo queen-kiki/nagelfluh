@@ -10,9 +10,10 @@ use super::{
     alternatives::{AlgebraError, alternatives, within},
     closure::Closure,
     evaluation::{EvalError, spend_application, with_budget},
+    findings::{Applied, in_body},
     fitting::part,
     side_by_side::apply_side_by_side,
-    sum::{nothing, sum},
+    sum::nothing,
     term::Term,
     tuple::unit,
 };
@@ -53,43 +54,53 @@ pub(super) fn shape(alternative: &[Term]) -> Shape<'_> {
 
 /// `function argument`, both normal forms.
 pub fn apply(function: &Term, argument: &Term) -> Result<Term, EvalError> {
-    with_budget(|| apply_values(function, argument))
+    with_budget(|| Ok(apply_detailed(function, argument, false)?.value))
 }
 
 /// How much of `argument` fits the domain of `function` (SPEC section 10).
 pub fn fits(function: &Closure, argument: &Term) -> Result<Fit, AlgebraError> {
     let fitting = part(argument, &function.domain)?;
-    Ok(if !fitting.exact {
-        Fit::Unknown
-    } else if fitting.term == nothing() && *argument != nothing() {
-        Fit::Nothing
-    } else if within(argument, &fitting.term) {
-        Fit::All
-    } else {
-        Fit::Part
-    })
+    Ok(Applied::taking(nothing(), fitting.term, fitting.exact).fit(argument))
 }
 
-/// Application inside a running budget.
-pub(super) fn apply_values(function: &Term, argument: &Term) -> Result<Term, EvalError> {
-    let results = alternatives(function)
-        .iter()
-        .map(|alternative| match shape(alternative) {
-            Shape::Unit if within(&unit(), argument) => Ok(unit()),
-            Shape::Unit | Shape::Other => Ok(nothing()),
-            Shape::Function(closure) => apply_closure(closure, argument),
-            Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(sum(&results)?)
-}
-
-/// The body on the fitting part of `argument`, as one whole value [13.3].
-pub(super) fn apply_closure(function: &Closure, argument: &Term) -> Result<Term, EvalError> {
-    spend_application()?;
-    let fitting = part(argument, &function.domain)?.term;
-    if fitting == nothing() {
-        return Ok(nothing());
+/// Application inside a running budget, with what it took of the argument. With `at_least`,
+/// a limit of the kernel gives a larger value (`Applied::limited`) instead of an error.
+pub(super) fn apply_detailed(
+    function: &Term,
+    argument: &Term,
+    at_least: bool,
+) -> Result<Applied, EvalError> {
+    let mut merged = Applied::not_a_function();
+    for alternative in alternatives(function) {
+        let one = match shape(&alternative) {
+            Shape::Unit => apply_unit(argument),
+            Shape::Other => Applied::not_a_function(),
+            Shape::Function(closure) => apply_closure(closure, argument)?,
+            Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument, at_least)?,
+        };
+        merged = merged.merge(one)?;
     }
-    function.result_on(&fitting)
+    Ok(merged)
+}
+
+/// `() X` is `()` when `X` holds `()` [9.13].
+fn apply_unit(argument: &Term) -> Applied {
+    let taken = if within(&unit(), argument) {
+        unit()
+    } else {
+        nothing()
+    };
+    Applied::taking(taken.clone(), taken, true)
+}
+
+/// The body on the fitting part of `argument`, as one whole value [13.3]. What the body finds
+/// is reported at the places inside it, not at the call.
+pub(super) fn apply_closure(function: &Closure, argument: &Term) -> Result<Applied, EvalError> {
+    spend_application()?;
+    let fitting = part(argument, &function.domain)?;
+    if fitting.term == nothing() {
+        return Ok(Applied::taking(nothing(), nothing(), fitting.exact));
+    }
+    let value = in_body(|| function.result_on(&fitting.term))?;
+    Ok(Applied::taking(value, fitting.term, fitting.exact))
 }

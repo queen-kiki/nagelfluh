@@ -1,8 +1,9 @@
 //! Programs (SPEC section 13): terms still to be computed. A program is a variable, a constant
 //! normal form, or a former applied to programs. The formers are the closed list of the
 //! specification's `Term`, so a program is an enum and not a `Symbol`; the normal-form symbols
-//! never hold a program, except the body of a closure. Also `up`, a program one level up.
-//! Knows normal forms only as constants; evaluating a program is `evaluation.rs`.
+//! never hold a program, except the body of a closure. Also `up`, a program one level up, and
+//! places, where findings are reported. Knows normal forms only as constants; evaluating a
+//! program is `evaluation.rs`.
 
 use std::{
     fmt::{self, Display, Formatter},
@@ -10,6 +11,11 @@ use std::{
 };
 
 use super::{lift::lift_normal_form, term::Term};
+
+/// Where in a program a finding is: an identifier chosen by whoever builds the program (the
+/// parser maps it to a span; tests use integers). The kernel only compares and returns it.
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash, PartialOrd, Ord)]
+pub struct Place(pub u32);
 
 /// A program. Variables are de Bruijn indices: `Variable(0)` is the parameter of the nearest
 /// enclosing lambda, or the innermost value of the environment outside every lambda.
@@ -30,6 +36,9 @@ pub enum Program {
         domain: Arc<Program>,
         body: Arc<Program>,
     },
+    /// `program`, written at `place`: what is found while evaluating it, outside any nearer
+    /// place and outside the bodies of the functions it applies, is reported there.
+    At(Place, Arc<Program>),
 }
 
 impl Program {
@@ -39,6 +48,11 @@ impl Program {
             domain: Arc::new(domain),
             body: Arc::new(body),
         }
+    }
+
+    /// `program` at `place`.
+    pub fn at(place: u32, program: Program) -> Program {
+        Program::At(Place(place), Arc::new(program))
     }
 
     /// `function argument`.
@@ -64,6 +78,7 @@ impl Program {
                 domain: up(domain),
                 body: up(body),
             },
+            Program::At(place, inside) => Program::At(*place, up(inside)),
         }
     }
 
@@ -76,7 +91,8 @@ impl Program {
             Program::Boxed(inside)
             | Program::Lift(inside)
             | Program::Project(inside, _)
-            | Program::Get(inside, _) => inside.mentions(index),
+            | Program::Get(inside, _)
+            | Program::At(_, inside) => inside.mentions(index),
             Program::Apply(function, argument) => {
                 function.mentions(index) || argument.mentions(index)
             }
@@ -110,6 +126,7 @@ impl Display for Program {
             Program::Get(inside, name) => write!(f, "({inside}).{name}"),
             Program::Apply(function, argument) => write!(f, "({function}) ({argument})"),
             Program::Lambda { domain, body } => write!(f, "(:: {domain}) => {body}"),
+            Program::At(place, inside) => write!(f, "@{}({inside})", place.0),
         }
     }
 }

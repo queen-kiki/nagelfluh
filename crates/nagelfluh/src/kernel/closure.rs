@@ -11,6 +11,7 @@ use std::{
 use super::{
     alternatives::within,
     evaluation::{EvalError, evaluate, with_budget},
+    findings::quietly,
     fitting::{AtomPart, part},
     lift::lift_normal_form,
     program::Program,
@@ -78,10 +79,12 @@ impl Closure {
         if self.body.mentions(0) || !within(&narrower.domain, &self.domain) {
             return false;
         }
-        with_budget(|| {
-            let result = narrower.result_on(&argument)?;
-            let bound = self.result_on(&nothing())?;
-            Ok(within(&result, &bound))
+        quietly(|| {
+            with_budget(|| {
+                let result = narrower.result_on(&argument)?;
+                let bound = self.result_on(&nothing())?;
+                Ok(within(&result, &bound))
+            })
         })
         .unwrap_or(false)
     }
