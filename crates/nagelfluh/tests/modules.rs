@@ -391,6 +391,17 @@ provide ball p 0.5";
 }
 
 #[test]
+fn a_module_inside_another_holds_types_and_numbers() {
+    let source = "use std;
+open given (p: std.math.Vec3, t: Num);
+provide length p - sin (std.math.tau * t)";
+    assert!(compile(source, &sources_of(&scene::module()), &files()).is_ok());
+    let (value, errors) = run(&files(), "use std;\nprovide std.math.pi").unwrap();
+    assert_eq!(value, "3.14159265358979");
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
 fn a_value_that_is_no_vec2_does_not_fit_the_name() {
     let source = "use std;
 open given (p: std.math.Vec3, t: Num);

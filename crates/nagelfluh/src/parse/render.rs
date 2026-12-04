@@ -19,7 +19,6 @@ pub fn message(kind: &FindingKind) -> String {
         FindingKind::LabelMissingInSome => "label missing in some",
         FindingKind::PastTheEnd => "past the end",
         FindingKind::PastTheEndOfSome => "past the end of some",
-        FindingKind::LabelOverLevels => "label over more than one level",
         FindingKind::CannotCheck => "not checked here",
         FindingKind::MixedLevels => "numbers on more than one level",
         FindingKind::CountNotANumber => "count not a number",

@@ -14,10 +14,7 @@ use super::{
     builtin::PrimitiveError,
     closure::closure,
     eval::deep,
-    findings::{
-        FindingKind, Looked, active, at_place, record, report_application, report_ascription,
-        report_lookup,
-    },
+    findings::{Looked, active, at_place, report_application, report_ascription, report_lookup},
     fitting::part,
     label::{field, get_reported},
     level::levels,
@@ -193,13 +190,9 @@ fn application(function: &Term, argument: &Term) -> Result<Term, EvalError> {
     Ok(applied.value)
 }
 
-/// `name: content` on the level `content` is on; content over several levels is a finding and
-/// takes the lowest.
+/// `name: content` on the level `content` is on, the lowest when it is on several.
 fn labelled(name: &str, content: &Term, unlevelled: u32) -> Result<Term, EvalError> {
     let found = levels(content);
-    if found.len() > 1 {
-        record(FindingKind::LabelOverLevels);
-    }
     let level = found.first().copied().unwrap_or(unlevelled);
     Ok(field(name, level, content)?)
 }

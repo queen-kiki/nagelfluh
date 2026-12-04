@@ -2,9 +2,10 @@
 // with the running derivative dr. The power breathes with the smoothed bass: mel band 2, in dB,
 // mapped from -70..-30 dB to 0..1.
 
+use std;
 use track;
 
-open given (p: (Num, Num, Num), t: Num);
+open given (p: std.math.Vec3, t: Num);
 
 iterations = 2;
 bass = clamp ((track.smooth 0.3 track.mel_2 t + 70.0) / 40.0) 0.0 1.0;

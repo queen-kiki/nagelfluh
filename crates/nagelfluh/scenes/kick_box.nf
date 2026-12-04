@@ -1,10 +1,11 @@
 // A box with a sphere carved out of it, and eight small spheres around it. Every onset kicks the
 // box and the satellites outwards; the loudness opens the carved sphere.
 
+use std;
 use sdf;
 use track;
 
-open given (p: (Num, Num, Num), t: Num);
+open given (p: std.math.Vec3, t: Num);
 
 kick = clamp (track.envelope 0.01 0.35 track.onset_strength t / 6.0) 0.0 1.0;
 level = clamp (track.smooth 0.5 track.rms t / 0.4) 0.0 1.0;

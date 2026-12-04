@@ -276,10 +276,6 @@ fn findings_at_their_places() {
             ),
             ("(l: 1).m", "error: label missing at `(l: 1).m`"),
             ("(l: 1).l@1", "error: label missing at `(l: 1).l@1`"),
-            (
-                "l: (1, lift 1)",
-                "error: label over more than one level at `l: (1, lift 1)`",
-            ),
             ("(x => x.m) (l: 1)", "error: label missing at `x.m`"),
             (
                 "(x => x x) (x => x x)",
