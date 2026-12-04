@@ -73,5 +73,5 @@ d_box = sdf.box zf (hole_shift, hole_shift, hole_shift) - (0.04 + 0.025 * bass);
 d_sponge = 0.72 * d_box / (final.3 * (1.26 - 0.10 * kick));
 
 // Carve a soft spherical sanctuary in the middle when loudness rises.
-sanctuary = -sdf.sphere p0 (0.34 + 0.14 * bass);
+sanctuary = (0.34 + 0.14 * bass) - length p0;
 provide max d_sponge sanctuary

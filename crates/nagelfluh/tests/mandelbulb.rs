@@ -1,9 +1,9 @@
 //! The mandelbulb of `tests/fixtures/mandelbulb.nf` against a direct Rust implementation of the
 //! same distance estimator. The fixture is a copy of the scene, so the scene can change.
 //!
-//! The literal count of 8 unrolls. The tests also replace it by 1, and by a count that is not
-//! known until a frame, which lowers to a loop. The power and the radius follow the smoothed
-//! feature `mel_2`; held at -30 dB it maps to 1, the power to 8, as in the reference.
+//! The literal count of 2 unrolls. The tests also replace it by 1 and 8, and by a count that is
+//! not known until a frame, which lowers to a loop. The radius follows the smoothed feature
+//! `mel_2`; held at -30 dB it maps to 1, and the radius is the reference's.
 
 use nagelfluh::{
     eval::Inputs,
@@ -19,15 +19,15 @@ use nagelfluh::{
 const MANDELBULB_TOLERANCE: f32 = 1e-4;
 
 const SOURCE: &str = include_str!("fixtures/mandelbulb.nf");
-const LITERAL_COUNT: &str = "iterations = 8;";
+const LITERAL_COUNT: &str = "iterations = 2;";
 
-const POWER: f32 = 8.0;
-const BAILOUT: f32 = 2.0;
+const POWER: f32 = 6.0;
+const BAILOUT: f32 = 4.0;
 /// The time the scenes are evaluated at; the count of the loop does not depend on it.
 const TIME: f32 = 0.5;
 /// The track's length in seconds.
 const DURATION: f32 = 6.0;
-/// The level of `mel_2` in dB that maps to the full power.
+/// The level of `mel_2` in dB that maps to the full radius.
 const LOUD: f32 = -30.0;
 const QUIET: f32 = -70.0;
 
@@ -166,7 +166,7 @@ fn eight_steps_as_a_loop_agree_and_validate() {
 }
 
 #[test]
-fn power_follows_the_smoothed_feature() {
+fn radius_follows_the_smoothed_feature() {
     let residual = with_count("1");
     let rising = |_: &str, time: f32| if time < 0.5 { QUIET } else { LOUD };
     let early = distance(&residual, &rising, POINTS[2], 0.4);
