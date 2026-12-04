@@ -36,7 +36,8 @@ ways; `==` on terms is structural and depends on the order of a sum). A normal f
 former and the part. Any node that is neither a tuple nor a sum is an atom, so a new kind of atom
 is a new `Symbol`; it states its own lift (`Symbol::lift`), what it holds (`Symbol::holds`), the runs it
 covers (`Symbol::covers_run`) and its level (`Symbol::on_level`). Projection and label lookup
-do not look inside a universe.
+do not look inside a universe: one that meets a universe returns
+`AlgebraError::MeetsUniverse`, since its result cannot be exact.
 A sum drops an alternative covered by another, in either order of writing. Terms print in the spec's notation; `,` binds tighter than `|`.
 
 ## Machinery

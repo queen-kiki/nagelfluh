@@ -5,8 +5,8 @@
 //! lookup are left out of the generator: they are not defined on universes yet.
 
 use nagelfluh::kernel::{
-    Term, boxed, field, lift, named, nothing, num_type, number, of_type, same, sum, tuple, unit,
-    univ, within,
+    AlgebraError, Former, Term, boxed, field, get, lift, named, nothing, num_type, number, of_type,
+    project, same, sum, tuple, unit, univ, within,
 };
 use proptest::prelude::*;
 
@@ -362,4 +362,31 @@ fn value_beside_universe_is_absorbed() {
     assert_eq!(or(&named("x", 1), &univ(0)).to_string(), "Univ 0");
     assert_eq!(or(&univ(0), &named("x", 1)).to_string(), "Univ 0");
     assert_eq!(up_term(&univ(0)).to_string(), "Univ 1");
+}
+
+#[test]
+fn projection_meeting_a_universe_is_an_error() {
+    let term = tup(&named("x", 1), &univ(0));
+    assert_eq!(project(&term, 0).unwrap(), named("x", 1));
+    assert_eq!(
+        project(&term, 1),
+        Err(AlgebraError::MeetsUniverse {
+            at: Former::Project { part: 0 }
+        })
+    );
+}
+
+#[test]
+fn label_lookup_meeting_a_universe_is_an_error() {
+    let record = field("l", 0, &named("x", 0)).unwrap();
+    assert_eq!(get(&record, "l").unwrap(), named("x", 0));
+    let hidden = boxed(&tup(&univ(0), &named("x", 1))).unwrap();
+    for term in [tup(&record, &univ(0)), hidden] {
+        assert_eq!(
+            get(&term, "l"),
+            Err(AlgebraError::MeetsUniverse {
+                at: Former::Get { part: 0 }
+            })
+        );
+    }
 }

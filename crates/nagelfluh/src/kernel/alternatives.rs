@@ -51,6 +51,10 @@ impl std::fmt::Display for Former {
 pub enum AlgebraError {
     #[error("{at} has more than {limit} alternatives")]
     TooManyAlternatives { at: Former, limit: usize },
+    /// A universe stands for runs of any length, so the positions and boxes it covers are not
+    /// known; `at` names the alternative of the argument that held it.
+    #[error("{at} meets a universe and cannot be exact")]
+    MeetsUniverse { at: Former },
 }
 
 /// One alternative: a flat sequence of atoms.
