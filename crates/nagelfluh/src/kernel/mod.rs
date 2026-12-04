@@ -54,7 +54,7 @@ pub use closure::{Closure, closure};
 pub use computed::Computed;
 pub use elim::{Elim, Intro};
 pub use eval::{deep, evaluate as evaluate_term, evaluate_closed, session};
-pub use evaluation::{EvalError, MAX_APPLICATIONS, evaluate};
+pub use evaluation::{EvalError, MAX_APPLICATIONS, MAX_UNROLLED_APPLICATIONS, evaluate};
 pub use findings::{Finding, FindingKind, Severity};
 pub use fitting::{AtomPart, Part, part};
 pub use function_type::{arrow, cod, dom};

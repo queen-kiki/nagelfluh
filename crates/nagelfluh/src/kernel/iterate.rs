@@ -25,7 +25,7 @@ use super::{
     alternatives::{alternatives, within},
     apply::{Fit, apply_detailed},
     boxed::Boxed,
-    evaluation::{EvalError, spend_application},
+    evaluation::{EvalError, spend_application, unrolling},
     findings::{Applied, FindingKind, active, record, report_application},
     level::levels,
     lift::lift_normal_form,
@@ -120,7 +120,7 @@ fn unroll(count: f64, function: &Term, state: &Term) -> Result<Term, EvalError> 
         record(FindingKind::TooManySteps { limit: MAX_UNROLL });
         return Ok(nothing());
     }
-    (0..steps).try_fold(state.clone(), |state, _| step(function, &state))
+    unrolling(|| (0..steps).try_fold(state.clone(), |state, _| step(function, &state)))
 }
 
 /// The number of steps a count stands for: a whole number, not negative.

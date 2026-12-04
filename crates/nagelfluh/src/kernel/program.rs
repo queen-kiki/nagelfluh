@@ -7,7 +7,7 @@
 
 use std::{
     fmt::{self, Display, Formatter},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use super::{lift::lift_normal_form, term::Term};
@@ -146,6 +146,62 @@ impl Program {
             } => function.mentions(index) || argument.mentions(index),
             Program::Define { value, body } => value.mentions(index) || body.mentions(index + 1),
             Program::Lambda { domain, body } => domain.mentions(index) || body.mentions(index + 1),
+        }
+    }
+}
+
+/// Dropping a program takes its parts off one by one onto a list, so a deep program does not
+/// drop recursively and overflow the stack.
+impl Drop for Program {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.take_parts(&mut pending);
+        while let Some(mut part) = pending.pop() {
+            part.take_parts(&mut pending);
+        }
+    }
+}
+
+/// What a part taken off a program is left with: a shared leaf, so taking allocates nothing.
+static TAKEN: LazyLock<Arc<Program>> = LazyLock::new(|| Arc::new(Program::Variable(0)));
+
+impl Program {
+    /// Moves the parts this program holds alone into `into`, leaving it shallow.
+    fn take_parts(&mut self, into: &mut Vec<Program>) {
+        let mut take = |part: &mut Arc<Program>| {
+            let taken = std::mem::replace(part, TAKEN.clone());
+            if let Ok(alone) = Arc::try_unwrap(taken) {
+                into.push(alone);
+            }
+        };
+        match self {
+            Program::Variable(_) | Program::Constant(_) => {}
+            Program::Tuple(parts) | Program::Sum(parts) => into.append(parts),
+            Program::Boxed(inside)
+            | Program::Lift(inside)
+            | Program::Project(inside, _)
+            | Program::Get(inside, _)
+            | Program::GetAt(inside, _, _)
+            | Program::Field {
+                content: inside, ..
+            }
+            | Program::At(_, inside) => take(inside),
+            Program::Apply(first, second)
+            | Program::Ascribe {
+                term: first,
+                type_of: second,
+            }
+            | Program::Define {
+                value: first,
+                body: second,
+            }
+            | Program::Lambda {
+                domain: first,
+                body: second,
+            } => {
+                take(first);
+                take(second);
+            }
         }
     }
 }

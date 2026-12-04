@@ -71,10 +71,15 @@ impl Evaluation<'_, '_> {
     }
 
     /// Runs the body `count` times from the initial state; the value is the final state. A
-    /// count that is not whole is taken down to one; a negative one runs no pass.
+    /// count that is not a whole number of at least 0 is an error, as in the kernel: every
+    /// number of the state is then NaN, the run-time `!`.
     fn run_loop(&mut self, loop_index: usize, id: NodeId) -> Vec<f32> {
         let children = &self.program.nodes[id].children;
-        let count = self.values[children[0]][0].max(0.0) as usize;
+        let count = self.values[children[0]][0];
+        if !(count >= 0.0 && count.fract() == 0.0) {
+            return vec![f32::NAN; children.len() - 1];
+        }
+        let count = count as usize;
         let mut state: Vec<f32> = children[1..].iter().map(|&c| self.values[c][0]).collect();
         let body: Vec<NodeId> = (0..self.program.nodes.len())
             .filter(|&n| self.scopes[n] == Some(loop_index))

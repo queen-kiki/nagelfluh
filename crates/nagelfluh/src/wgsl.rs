@@ -179,7 +179,11 @@ impl Emitter<'_> {
             self.line(&format!("var {}: f32 = {initial};", state(c)));
         }
         let count = self.expr(node.children[0])?;
-        self.line(&format!("let l{loop_index}_count = i32({count});"));
+        self.line(&format!("let l{loop_index}_c = {count};"));
+        self.line(&format!(
+            "let l{loop_index}_whole = l{loop_index}_c >= 0.0 && fract(l{loop_index}_c) == 0.0;"
+        ));
+        self.line(&format!("let l{loop_index}_count = i32(l{loop_index}_c);"));
         let i = format!("l{loop_index}_i");
         self.line(&format!(
             "for (var {i} = 0; {i} < l{loop_index}_count; {i}++) {{"
@@ -199,6 +203,14 @@ impl Emitter<'_> {
         }
         self.depth -= 1;
         self.line("}");
+        // A count that is not a whole number of at least 0 is an error: the state is NaN.
+        for c in 0..next.len() {
+            let name = state(c);
+            let nan = literal(f32::NAN);
+            self.line(&format!(
+                "{name} = select({nan}, {name}, l{loop_index}_whole);"
+            ));
+        }
         Ok(())
     }
 

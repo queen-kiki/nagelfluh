@@ -33,6 +33,11 @@ use super::{
 /// of a program whose result is too large to compute.
 pub const MAX_APPLICATIONS: usize = 10_000;
 
+/// The most applications the steps of unrolled loops may make, nested loops together. Their own
+/// budget: `MAX_UNROLL` already bounds the steps, and a loop of loops is work the program asks
+/// for, not a runaway evaluation.
+pub const MAX_UNROLLED_APPLICATIONS: usize = 1 << 20;
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum EvalError {
     #[error(transparent)]
@@ -56,6 +61,9 @@ pub enum EvalError {
 #[derive(Clone, Copy)]
 struct Budget {
     left: usize,
+    unrolled_left: usize,
+    /// Nesting of unrolled loops being stepped.
+    unrolling: u32,
     ran_out: bool,
 }
 
@@ -75,14 +83,21 @@ pub(super) fn with_budget<T>(work: impl FnOnce() -> Result<T, EvalError>) -> Res
     if outermost {
         BUDGET.set(Some(Budget {
             left: MAX_APPLICATIONS,
+            unrolled_left: MAX_UNROLLED_APPLICATIONS,
+            unrolling: 0,
             ran_out: false,
         }));
     }
     let result = work();
-    if outermost && BUDGET.take().is_some_and(|budget| budget.ran_out) {
-        return Err(EvalError::DidNotFinish {
-            limit: MAX_APPLICATIONS,
-        });
+    if outermost
+        && let Some(budget) = BUDGET.take()
+        && budget.ran_out
+    {
+        let limit = match budget.left {
+            0 => MAX_APPLICATIONS,
+            _ => MAX_UNROLLED_APPLICATIONS,
+        };
+        return Err(EvalError::DidNotFinish { limit });
     }
     result
 }
@@ -92,16 +107,32 @@ pub(super) fn spend_application() -> Result<(), EvalError> {
     let Some(mut budget) = BUDGET.get() else {
         return Ok(());
     };
-    let spent = budget.left.checked_sub(1);
+    let (left, limit) = match budget.unrolling {
+        0 => (&mut budget.left, MAX_APPLICATIONS),
+        _ => (&mut budget.unrolled_left, MAX_UNROLLED_APPLICATIONS),
+    };
+    let spent = left.checked_sub(1);
+    *left = spent.unwrap_or(0);
     budget.ran_out |= spent.is_none();
-    budget.left = spent.unwrap_or(0);
     BUDGET.set(Some(budget));
     match spent {
         Some(_) => Ok(()),
-        None => Err(EvalError::DidNotFinish {
-            limit: MAX_APPLICATIONS,
-        }),
+        None => Err(EvalError::DidNotFinish { limit }),
     }
+}
+
+/// Runs `work`, the steps of an unrolled loop, spending from the budget of unrolling.
+pub(super) fn unrolling<T>(work: impl FnOnce() -> T) -> T {
+    let change = |by: i64| {
+        if let Some(mut budget) = BUDGET.get() {
+            budget.unrolling = (i64::from(budget.unrolling) + by) as u32;
+            BUDGET.set(Some(budget));
+        }
+    };
+    change(1);
+    let result = work();
+    change(-1);
+    result
 }
 
 fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {

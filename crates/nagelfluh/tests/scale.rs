@@ -15,8 +15,8 @@ const CHAIN_BUDGET: Duration = Duration::from_secs(5);
 /// A loop unrolled `MAX_UNROLL` times compiles within this.
 const UNROLL_BUDGET: Duration = Duration::from_secs(1);
 /// Steps of each of two nested unrolled loops: five applications per inner step, within
-/// `MAX_APPLICATIONS`.
-const NESTED_STEPS: usize = 40;
+/// `MAX_UNROLLED_APPLICATIONS`.
+const NESTED_STEPS: usize = 100;
 
 const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
 

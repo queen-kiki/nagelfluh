@@ -287,3 +287,11 @@ proptest! {
         prop_assert!((lowered - want).abs() <= TOLERANCE * scale, "{body}: {lowered} want {want}");
     }
 }
+
+#[test]
+fn a_loop_count_that_is_not_whole_is_nan_at_run_time() {
+    let residual = scene("provide iterate in.t ((x :: Num) => x * 2.0) in.p.0");
+    assert_eq!(distance(&residual, [1.0, 0.0, 0.0], 2.0), 4.0);
+    assert!(distance(&residual, [1.0, 0.0, 0.0], 1.5).is_nan());
+    assert!(distance(&residual, [1.0, 0.0, 0.0], -1.0).is_nan());
+}
