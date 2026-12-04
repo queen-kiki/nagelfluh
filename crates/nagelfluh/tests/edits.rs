@@ -316,3 +316,20 @@ fn a_wired_row_of_an_expression_takes_the_new_source() {
         Ok("a = 0.2; b = 0.3; c = b * 2.0 + b; length p - c")
     );
 }
+
+#[test]
+fn a_hole_as_the_whole_result_checks_and_is_open() {
+    let environment = environment();
+    let source = "r = knob 0.5;\n_";
+    let graph = nagelfluh::scene::editor_graph(source, &environment).unwrap();
+    assert_eq!(graph.nodes.len(), 2);
+    let term = nagelfluh::parse::parse_in(source, &environment)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        nagelfluh::scene::lower_in(&term, &environment)
+            .unwrap_err()
+            .to_string(),
+        "1 input not connected"
+    );
+}
