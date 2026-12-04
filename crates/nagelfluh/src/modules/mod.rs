@@ -5,3 +5,6 @@ pub mod arithmetic;
 mod arithmetic_table;
 pub mod scene;
 pub mod track;
+
+/// The directory of the modules this crate ships as files (`sdf.nf`), for a host to serve.
+pub const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/modules");

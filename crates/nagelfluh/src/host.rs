@@ -200,6 +200,12 @@ impl Host {
         Some(declared.colour)
     }
 
+    /// The labels of the module `name`'s value, in order: what `name.label` can read. Loads the
+    /// module.
+    pub fn members(&self, name: &str) -> Result<Vec<String>, ModuleError> {
+        Ok(labels(&self.load(name)?.0))
+    }
+
     /// The first module, by name, that provides `label`, among the native modules and the files
     /// loaded so far, other than those being loaded: a file not loaded yet is not read for it.
     pub fn provider_of(&self, label: &str) -> Option<String> {

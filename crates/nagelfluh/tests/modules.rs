@@ -53,6 +53,13 @@ fn a_file_uses_a_file_and_reads_its_members_by_label() {
 }
 
 #[test]
+fn a_module_lists_its_members_in_order() {
+    let host = Host::new().with_source("shapes", "hidden = 3.0;\nprovide (a: hidden, b: 2.0)");
+    assert_eq!(host.members("shapes").unwrap(), vec!["a", "b"]);
+    assert!(host.members("nowhere").is_err());
+}
+
+#[test]
 fn a_private_definition_is_not_a_member() {
     let host = Host::new().with_source("m", "hidden = 3.0;\nprovide (a: hidden)");
     assert_eq!(value(&host, "use m;\nprovide m.a"), "3.0");

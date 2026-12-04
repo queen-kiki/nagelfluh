@@ -235,8 +235,8 @@ again (`Host::loads` counts). A cycle is `ModuleError::Cycle` naming it. A modul
 taken without its places, so a finding inside one of its functions is reported where it is
 applied. A native module is a record of its declarations as bridged; its definitions are parsed
 as terms with the members before them and those of the modules it requires in scope; what does
-not map is `Host::unmapped`. An unbound name a native module or a file loaded so far provides says so
-(`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` holds signed distance functions, rotations and a
+not map is `Host::unmapped`. `Host::members` lists the labels of a module's value, for an add menu. An unbound name a native module or a file loaded so far provides says so
+(`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` (served from `modules::DIRECTORY`) holds signed distance functions, rotations and a
 smooth minimum. `tests/modules.rs` checks all of this.
 
 ## Scenes
