@@ -1,178 +1,269 @@
-//! Reduction tests for floats, builtins, operators, definitions and givens: a source text and
-//! the normal form it must print as.
+//! The arithmetic builtins: every operation of the module on known values against its CPU
+//! function, widths and repetition, wrong widths and wrong kinds of argument; and the properties
+//! of one definition with three behaviours: on types it gives the lift of what it gives on
+//! values, staging holds with arithmetic in the programs, the checked type holds the lift of every
+//! run, and a computed unknown made twice the same way is one atom.
 
 use nagelfluh::{
-    environment::Environment,
-    kernel::{Checker, Term},
-    parse::{parse, parse_in},
+    builtin::widen,
+    kernel::{
+        Computed, FindingKind, Identities, Program, Term, alternatives, apply, check, lift,
+        num_type, number, run, same, substitute, tuple, unknowns, within,
+    },
+    modules::arithmetic,
+    parse::{Supply, core_environment, evaluate_parsed, parse_term, print},
 };
+use nagelfluh_module::{Kind, Value};
+use proptest::prelude::*;
 
-/// Checks every `(source, normal form)` case and reports all failures at once.
-#[track_caller]
-fn check(cases: &[(&str, &str)]) {
-    let environment = Environment::new(&["bass".to_string()]);
-    let mut failures = Vec::new();
-    for (src, want) in cases {
-        let got = parse_in(src, &environment).map(|t| t.map(|t| checked(&t)));
-        if got != Ok(Some(want.to_string())) {
-            failures.push(format!("{src}\n    want {want}\n    got  {got:?}"));
+mod support;
+
+use support::staging::case;
+
+/// Arguments every operation is tried on: inside the domain of `asin`, `sqrt` and `log`.
+const SAMPLES: [f32; 3] = [0.25, 0.5, 0.75];
+/// Generated programs per staging property.
+const CASES: u32 = 1024;
+
+fn builtin(name: &str) -> Term {
+    core_environment()[name].clone()
+}
+
+/// The value of `source` with givens as unknowns, printed, and the findings' kinds.
+fn evaluated(source: &str) -> (String, Vec<FindingKind>) {
+    let parsed = parse_term(source, &core_environment()).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
+    let kinds = ran.findings.iter().map(|f| f.kind.clone()).collect();
+    (ran.value.map_or("stopped".into(), |v| print(&v)), kinds)
+}
+
+fn value_of(source: &str) -> String {
+    evaluated(source).0
+}
+
+fn numbers(values: &[f32]) -> String {
+    let parts: Vec<String> = values.iter().map(|&x| format!("{:?}", widen(x))).collect();
+    format!("({})", parts.join(", "))
+}
+
+/// Each operation of the module, applied in source to `SAMPLES` (one per argument where it takes
+/// single numbers, else the vector of all three), gives what its frame realisation gives.
+#[test]
+fn every_operation_on_known_values_is_its_cpu_function() {
+    for declaration in arithmetic::module().declarations {
+        let Kind::Constant(constant) = declaration.kind else {
+            panic!("{} is not a constant", declaration.name)
+        };
+        let frame = constant.realisations.frame.as_ref().unwrap();
+        let scalars: Vec<Vec<f32>> = (0..constant.parameters.len())
+            .map(|i| vec![SAMPLES[i]])
+            .collect();
+        let vectors = vec![SAMPLES.to_vec(); constant.parameters.len()];
+        let numbers_of = |a: &[Vec<f32>]| a.iter().cloned().map(Value::Number).collect::<Vec<_>>();
+        let (arguments, result) = match frame(&numbers_of(&scalars)) {
+            Ok(result) => (scalars, result),
+            Err(_) => (vectors.clone(), frame(&numbers_of(&vectors)).unwrap()),
+        };
+        let want = match result {
+            Value::Number(result) => result.iter().map(|&x| widen(x)).collect::<Vec<_>>(),
+            Value::Nat(n) => vec![n as f64],
+            other => panic!("{other:?}"),
+        };
+        let written: Vec<String> = arguments.iter().map(|a| numbers(a)).collect();
+        let source = format!("{} {}", declaration.name, written.join(" "));
+        let want: Vec<Term> = want.into_iter().map(|x| number(x, 0)).collect();
+        assert_eq!(value_of(&source), print(&tuple(&want).unwrap()), "{source}");
+    }
+}
+
+#[test]
+fn widths_and_repetition() {
+    for (source, want) in [
+        ("(1, 2, 3) * 2", "2.0, 4.0, 6.0"),
+        ("2 * (1, 2, 3)", "2.0, 4.0, 6.0"),
+        ("(1, 2) + (10, 20)", "11.0, 22.0"),
+        ("clamp (-1, 0.5, 2) 0 1", "0.0, 0.5, 1.0"),
+        ("mix (0, 10) (10, 20) 0.5", "5.0, 15.0"),
+        ("dot (1, 2) (3, 4)", "11.0"),
+        ("length (3, 4)", "5.0"),
+        ("normalize (0, 2)", "0.0, 1.0"),
+        ("() + ()", "()"),
+        ("add 1", "add 1.0"),
+        ("(1 | 2) + 10", "11.0 | 12.0"),
+    ] {
+        assert_eq!(evaluated(source), (want.to_owned(), vec![]), "{source}");
+    }
+}
+
+#[test]
+fn wrong_widths_are_a_finding_and_nothing() {
+    for (source, name, widths) in [
+        ("(1, 2, 3) + (1, 2)", "add", vec![3, 2]),
+        ("dot (1, 2) (1, 2, 3)", "dot", vec![2, 3]),
+        ("length 1", "length", vec![1]),
+    ] {
+        let wrong = FindingKind::WrongWidths {
+            name: name.into(),
+            widths,
+        };
+        assert_eq!(evaluated(source), ("!".to_owned(), vec![wrong]), "{source}");
+    }
+}
+
+#[test]
+fn wrong_kinds_of_argument_do_not_fit() {
+    for (source, want, finding) in [
+        ("add \"a\" 1", "!", FindingKind::NothingFits),
+        ("sin #x", "!", FindingKind::NothingFits),
+        ("sin (1, \"a\")", "!", FindingKind::NothingFits),
+        ("sin (0 | \"a\")", "0.0", FindingKind::PartDropped),
+        ("add 1 (lift 1)", "!", FindingKind::MixedLevels),
+    ] {
+        assert_eq!(
+            evaluated(source),
+            (want.to_owned(), vec![finding]),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn on_types_a_builtin_gives_the_type() {
+    for (source, want) in [
+        ("add Num Num", "Num"),
+        ("add Num (lift 1)", "Num"),
+        ("lift (1 + 2)", "3.0@1"),
+        ("lift 1 + lift 2", "3.0@1"),
+    ] {
+        assert_eq!(evaluated(source), (want.to_owned(), vec![]), "{source}");
+    }
+}
+
+/// Small numbers to try the builtins on.
+fn small() -> impl Strategy<Value = f64> {
+    (-8i32..8).prop_map(|k| f64::from(k) / 4.0)
+}
+
+fn applied(name: &str, arguments: &[Term]) -> Term {
+    arguments
+        .iter()
+        .fold(builtin(name), |f, a| apply(&f, a).unwrap())
+}
+
+proptest! {
+    #[test]
+    fn an_operation_on_types_gives_the_lift_of_it_on_values(
+        name in prop::sample::select(vec!["add", "sub", "mul", "div", "min", "atan2", "pow"]),
+        a in prop::collection::vec(small(), 1..4),
+        b in small(),
+        widen_one in any::<bool>(),
+    ) {
+        let left = tuple(&a.iter().map(|&x| number(x, 0)).collect::<Vec<_>>()).unwrap();
+        let right = number(b, 0);
+        let on_values = applied(name, &[left.clone(), right.clone()]);
+        let lifted = lift(&on_values).unwrap();
+        let lifted_right = match widen_one {
+            true => num_type(1),
+            false => lift(&right).unwrap(),
+        };
+        let on_types = applied(name, &[lift(&left).unwrap(), lifted_right]);
+        prop_assert!(within(&lifted, &on_types), "{lifted} not within {on_types}");
+        if !widen_one {
+            prop_assert_eq!(lifted, on_types);
         }
     }
-    assert!(
-        failures.is_empty(),
-        "{} wrong:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
 }
 
-/// The normal form of a term that checks, or `type error: ` and the message.
-fn checked(term: &Term) -> String {
-    match Checker::new().infer(term) {
-        Ok(_) => term.clone().reduce().to_string(),
-        Err(error) => format!("type error: {error}"),
+/// Builtins the generated programs apply, with their arities.
+fn generated_builtins() -> Vec<(Term, usize)> {
+    [("add", 2), ("mul", 2), ("neg", 1), ("sin", 1), ("dot", 2)]
+        .into_iter()
+        .map(|(name, arity)| (builtin(name), arity))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    #[test]
+    fn staging_with_arithmetic_gives_the_run_on_values(seed in any::<u64>()) {
+        let c = case(seed, &generated_builtins());
+        let staged = run(&c.program, &c.unknowns);
+        let ran = run(&c.program, &c.values);
+        let (Some(staged_value), Some(value)) = (staged.value, ran.value) else {
+            return Ok(());
+        };
+        let filled = substitute(&staged_value, &c.filling).unwrap();
+        match staged.findings.is_empty() {
+            true => prop_assert!(same(&filled, &value), "{}: {} staged, {} run", c.program, filled, value),
+            false => prop_assert!(within(&value, &filled), "{}: {} not within {}", c.program, value, filled),
+        }
+    }
+
+    #[test]
+    fn the_checked_type_with_arithmetic_holds_the_lift_of_every_run(seed in any::<u64>()) {
+        let c = case(seed, &generated_builtins());
+        let checked = check(&c.program, &c.types);
+        let ran = run(&c.program, &c.values);
+        if let (Some(t), Some(value)) = (checked.type_of_result, ran.value) {
+            let lifted = lift(&value).unwrap();
+            prop_assert!(within(&lifted, &t), "{}: {} not within {}", c.program, lifted, t);
+        }
     }
 }
 
 #[test]
-fn floats() {
-    check(&[("1.5", "1.5"), ("0.25", "0.25"), ("(x => x) 2.0", "2.0")]);
+fn a_computed_unknown_made_twice_the_same_way_is_one_atom() {
+    let mut identities = Identities::new();
+    let a = unknowns(&num_type(1), &mut identities).unwrap();
+    let b = unknowns(&num_type(1), &mut identities).unwrap();
+    let first = applied("add", &[a.clone(), b.clone()]);
+    let second = applied("add", &[a.clone(), b.clone()]);
+    assert!(first.get::<Computed>().is_some());
+    assert_eq!(first, second);
+    let both = tuple(&[first, second]).unwrap();
+    assert_eq!(alternatives(&both)[0].len(), 2);
+    let identity = |u: &Term| u.get::<nagelfluh::kernel::Unknown>().unwrap().0.identity;
+    let filling = [
+        (identity(&a), number(1.0, 0)),
+        (identity(&b), number(2.0, 0)),
+    ];
+    let filled = substitute(&both, &filling).unwrap();
+    let sum = applied("add", &[number(1.0, 0), number(2.0, 0)]);
+    assert_eq!(filled, tuple(&[sum.clone(), sum]).unwrap());
 }
 
 #[test]
-fn folding() {
-    check(&[
-        ("add 1.0 2.0", "3.0"),
-        ("1 + 2", "3"),
-        ("sqrt 16.0", "4.0"),
-        ("max 1.0 (neg 3.0)", "1.0"),
-        ("clamp 5.0 0.0 1.0", "1.0"),
-        ("length (3.0, 4.0)", "5.0"),
-        ("dot (1.0, 2.0) (3.0, 4.0)", "11.0"),
-        ("normalize (0.0, 2.0)", "(0.0, 1.0)"),
-        ("mod (neg 1.0) 3.0", "2.0"),
-        // A builtin applied one argument at a time is a function until it has them all.
-        (
-            "(f => f 2.0) (mul 3.0)",
-            "type error: mul needs 2 arguments, given 1",
-        ),
-    ]);
+fn a_computed_unknown_lifts_to_its_type() {
+    let u = unknowns(&num_type(1), &mut Identities::new()).unwrap();
+    let staged = applied("sin", &[u]);
+    assert_eq!(lift(&staged).unwrap(), num_type(1));
 }
 
 #[test]
-fn precedence() {
-    check(&[
-        ("1 + 2 * 3", "7"),
-        ("(1 + 2) * 3", "9"),
-        ("8 / 4 / 2", "1.0"),
-        ("1 - 2 - 3", "-4.0"),
-        ("-2 * 3", "-6.0"),
-        ("- -2", "2.0"),
-        ("2 * -3", "-6.0"),
-        // Application binds tighter than any operator.
-        ("sqrt 4.0 + 1", "3.0"),
-        ("(x : Num 1) => x + 1", "λ. add(0, 1)"),
-    ]);
+fn a_check_of_arithmetic_on_a_given_is_num() {
+    let program = Program::apply(Program::Constant(builtin("neg")), Program::Variable(0));
+    let checked = check(&program, &[num_type(1)]);
+    assert_eq!(checked.type_of_result, Some(num_type(1)));
+    assert!(checked.findings.is_empty());
 }
 
+/// The staging property is not vacuous: some generated programs stage to a computed unknown
+/// without a finding.
 #[test]
-fn stuck_arithmetic_over_givens() {
-    check(&[
-        ("t", "t"),
-        ("t + 1.0", "add(t, 1.0)"),
-        ("sin (t * 2.0)", "sin(mul(t, 2.0))"),
-        ("bass t * 2.0", "mul(bass(t), 2.0)"),
-        // A builtin whose arguments are not all numbers keeps the ones that are folded.
-        ("t + (1.0 + 2.0)", "add(t, 3.0)"),
-        ("p.0", "p.x"),
-        ("length p", "length((p.x, p.y, p.z))"),
-        ("max t", "type error: max needs 2 arguments, given 1"),
-    ]);
-}
-
-#[test]
-fn tuples_flatten_and_distribute() {
-    check(&[
-        ("(1.0, (2.0, 3.0))", "(1.0, 2.0, 3.0)"),
-        ("(p, 1.0)", "(p.x, p.y, p.z, 1.0)"),
-        ("(p, 1.0).3", "1.0"),
-        ("(1.0, 2.0) + (3.0, 4.0)", "(4.0, 6.0)"),
-        ("(1.0, 2.0) * 2.0", "(2.0, 4.0)"),
-        ("p * 2.0", "(mul(p.x, 2.0), mul(p.y, 2.0), mul(p.z, 2.0))"),
-        ("(p - (1.0, 0.0, 0.0)).1", "sub(p.y, 0.0)"),
-        ("abs p", "(abs(p.x), abs(p.y), abs(p.z))"),
-    ]);
-}
-
-#[test]
-fn definitions() {
-    check(&[
-        ("r = 2.0; r * r", "4.0"),
-        ("a = 1.0; b = a + 1.0; a + b", "3.0"),
-        ("square = (x : Num 1) => x * x; square 3.0", "9.0"),
-        (
-            "sphere = (r : Num 1) => length p - r; sphere 1.0",
-            "sub(length((p.x, p.y, p.z)), 1.0)",
-        ),
-        // Later definitions shadow earlier ones; a definition may sit in a λ body.
-        ("a = 1.0; a = 2.0; a", "2.0"),
-        (
-            "f : Num 1 -> Num 1 = x => y = x * 2.0; y + 1.0; f 1.0",
-            "3.0",
-        ),
-        // A definition may shadow a builtin; operators still mean the builtin.
-        (
-            "add : Num 1 -> Num 1 -> Num 1 = x => y => 0.0; add 1.0 2.0 + 1.0",
-            "1.0",
-        ),
-    ]);
-}
-
-#[test]
-fn iterate_with_a_literal_count_unrolls() {
-    check(&[
-        ("iterate 2 (x => x * 2.0) 1.0", "4.0"),
-        // Above `MAX_UNROLL` a literal count stays a loop.
-        (
-            "iterate 3 (x => x * 2.0) t",
-            "mul(mul(mul(t, 2.0), 2.0), 2.0)",
-        ),
-        ("iterate 0 (x => x * 2.0) t", "t"),
-        (
-            "iterate 2 (x => x * x) t",
-            "mul($1, $1) where $1 = mul(t, t)",
-        ),
-        ("iterate 2 (z => (z.1, z.0 + z.1)) (0.0, 1.0)", "(1.0, 2.0)"),
-        (
-            "iterate (count t) (x => x * 2.0) 1.0",
-            "iterate(count(t), λ. mul(0, 2.0), 1.0)",
-        ),
-    ]);
-}
-
-#[test]
-fn filters_and_features_stay_stuck() {
-    check(&[
-        ("smooth 0.1 bass t", "smooth(0.1, λ. bass(0), t)"),
-        (
-            "envelope 0.01 0.2 (s => bass s * 2.0) t",
-            "envelope(0.01, 0.2, λ. mul(bass(0), 2.0), t)",
-        ),
-    ]);
-}
-
-#[test]
-fn names_are_hints() {
-    let reduced = |src: &str| parse(src).unwrap().unwrap().reduce();
-    assert_eq!(reduced("x => y => x"), reduced("a => b => a"));
-    assert_eq!(reduced("1.0 + t"), reduced("add 1.0 t"));
-    assert_ne!(reduced("x => x + 1.0"), reduced("x => x - 1.0"));
-    let _: Term = reduced("t");
-}
-
-#[test]
-fn bad_input_is_rejected() {
-    for src in ["1.0 +", "a = 1.0", "a = 1.0;", "* 2.0", "bass t", "x = ; x"] {
-        assert!(parse(src).is_err(), "parsed: {src}");
-    }
+fn generated_programs_reach_computed_unknowns() {
+    let reached = (0..u64::from(CASES))
+        .filter(|&seed| {
+            let c = case(seed, &generated_builtins());
+            let staged = run(&c.program, &c.unknowns);
+            staged.findings.is_empty()
+                && staged.value.is_some_and(|v| {
+                    alternatives(&v)
+                        .iter()
+                        .flatten()
+                        .any(|a| a.get::<Computed>().is_some())
+                })
+        })
+        .count();
+    assert!(reached > 10, "{reached}");
 }

@@ -10,6 +10,7 @@ pub mod beside;
 pub mod generate;
 pub mod program;
 pub mod read;
+pub mod staging;
 
 /// What a term means: the set of its words.
 pub type Lang<L> = BTreeSet<Vec<L>>;

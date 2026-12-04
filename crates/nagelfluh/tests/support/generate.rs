@@ -80,13 +80,21 @@ pub fn domain(seed: &mut Seed) -> Term {
 pub struct Generator {
     pub seed: Seed,
     places: u32,
+    /// Builtins with their arities, applied in some programs; none by default.
+    builtins: Vec<(Term, usize)>,
 }
 
 impl Generator {
     pub fn new(seed: u64) -> Generator {
+        Generator::with_builtins(seed, Vec::new())
+    }
+
+    /// A generator that also applies `builtins` (each with its arity) to generated arguments.
+    pub fn with_builtins(seed: u64, builtins: Vec<(Term, usize)>) -> Generator {
         Generator {
             seed: Seed(seed),
             places: 0,
+            builtins,
         }
     }
 
@@ -101,6 +109,12 @@ impl Generator {
             return self.leaf(bound);
         }
         let sub = |g: &mut Generator| g.program(bound, depth - 1);
+        if !self.builtins.is_empty() && self.seed.below(3) == 0 {
+            let (builtin, arity) = self.builtins[self.seed.below(self.builtins.len())].clone();
+            let place = self.place();
+            let applied = (0..arity).fold(constant(builtin), |f, _| Program::apply(f, sub(self)));
+            return Program::at(place, applied);
+        }
         match self.seed.below(8) {
             0 => Program::Tuple(vec![sub(self), sub(self)]),
             1 => Program::Sum(vec![sub(self), sub(self)]),

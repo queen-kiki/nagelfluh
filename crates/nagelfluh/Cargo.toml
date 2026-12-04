@@ -42,6 +42,10 @@ name = "unknowns"
 path = "tests/unknowns.rs"
 
 [[test]]
+name = "arithmetic"
+path = "tests/arithmetic.rs"
+
+[[test]]
 name = "surface"
 path = "tests/surface.rs"
 

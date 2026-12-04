@@ -15,108 +15,21 @@ use proptest::prelude::*;
 
 mod support;
 
-use support::generate::{Generator, LABEL, Seed, apply_at, constant, lambda, n, or, pair};
+use support::{
+    generate::{LABEL, apply_at, constant, lambda, n, or, pair},
+    staging::case,
+};
 
-/// Nesting of generated programs.
-const DEPTH: u32 = 3;
-/// Givens of a generated program.
-const GIVENS: usize = 2;
 /// Generated programs per property: the default 256 rarely reaches a narrower domain applied to
 /// a given.
 const CASES: u32 = 2048;
-
-/// A base type on level 1 and a value of it.
-fn base(seed: &mut Seed) -> (Term, Term) {
-    match seed.below(3) {
-        0 => (num_type(1), n(1.0)),
-        1 => (num_type(1), n(2.0)),
-        _ => (text_type(1), text("a", 0)),
-    }
-}
-
-/// A supported input type and a value of it: a base type, a tuple of base types, a record of
-/// a base type, a singleton type, a box of base types.
-fn input(seed: &mut Seed) -> (Term, Term) {
-    match seed.below(5) {
-        0 => base(seed),
-        1 => {
-            let ((a, x), (b, y)) = (base(seed), base(seed));
-            (pair(&a, &b), pair(&x, &y))
-        }
-        2 => {
-            let (t, v) = base(seed);
-            (field(LABEL, 1, &t).unwrap(), field(LABEL, 0, &v).unwrap())
-        }
-        3 => match seed.below(2) {
-            0 => (number(1.0, 1), n(1.0)),
-            _ => (named("x", 1), named("x", 0)),
-        },
-        _ => {
-            let ((a, x), (b, y)) = (base(seed), base(seed));
-            (boxed(&pair(&a, &b)).unwrap(), boxed(&pair(&x, &y)).unwrap())
-        }
-    }
-}
-
-/// The values of the unknowns in `unknown`, read off `value` of the same shape.
-fn values_of(unknown: &Term, value: &Term, into: &mut Vec<(u64, Term)>) {
-    let (u, v) = (&alternatives(unknown)[0], &alternatives(value)[0]);
-    for (a, b) in u.iter().zip(v) {
-        if let Some((unknown, ())) = a.get::<Unknown>() {
-            into.push((unknown.identity, b.clone()));
-        } else if a != b {
-            values_of(&inside(a), &inside(b), into);
-        }
-    }
-}
-
-/// The content of a box, as a term.
-fn inside(atom: &Term) -> Term {
-    let (_, atoms) = atom.get::<nagelfluh::kernel::Boxed>().unwrap();
-    tuple(atoms).unwrap()
-}
-
-struct Case {
-    program: Program,
-    types: Vec<Term>,
-    unknowns: Vec<Term>,
-    values: Vec<Term>,
-    filling: Vec<(u64, Term)>,
-}
-
-fn case(seed: u64) -> Case {
-    let mut generator = Generator::new(seed);
-    let program = generator.program(GIVENS, DEPTH);
-    let (types, values): (Vec<Term>, Vec<Term>) =
-        (0..GIVENS).map(|_| input(&mut generator.seed)).unzip();
-    let mut identities = Identities::new();
-    let unknowns: Vec<Term> = types
-        .iter()
-        .map(|t| support_unknowns(t, &mut identities))
-        .collect();
-    let mut filling = Vec::new();
-    for (u, v) in unknowns.iter().zip(&values) {
-        values_of(u, v, &mut filling);
-    }
-    Case {
-        program,
-        types,
-        unknowns,
-        values,
-        filling,
-    }
-}
-
-fn support_unknowns(t: &Term, identities: &mut Identities) -> Term {
-    unknowns(t, identities).unwrap()
-}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(CASES))]
 
     #[test]
     fn staging_without_findings_gives_the_run_on_values(seed in any::<u64>()) {
-        let c = case(seed);
+        let c = case(seed, &[]);
         let staged = run(&c.program, &c.unknowns);
         let Some(staged_value) = staged.value else { return Ok(()); };
         if !staged.findings.is_empty() {
@@ -131,7 +44,7 @@ proptest! {
 
     #[test]
     fn staging_holds_the_run_on_values(seed in any::<u64>()) {
-        let c = case(seed);
+        let c = case(seed, &[]);
         let staged = run(&c.program, &c.unknowns);
         let ran = run(&c.program, &c.values);
         if let (Some(staged), Some(value)) = (staged.value, ran.value) {
@@ -143,7 +56,7 @@ proptest! {
     #[test]
     /// Where the staged run cannot tell, see `the_lift_of_staging_where_it_cannot_tell`.
     fn the_lift_of_staging_is_the_checked_type(seed in any::<u64>()) {
-        let c = case(seed);
+        let c = case(seed, &[]);
         let staged = run(&c.program, &c.unknowns);
         let checked = check(&c.program, &c.types);
         if staged.findings.iter().any(|f| f.kind == FindingKind::CannotTell) {

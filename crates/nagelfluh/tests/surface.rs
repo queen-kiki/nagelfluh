@@ -513,3 +513,95 @@ fn lowered(term: &Term) -> Term {
         .collect();
     sum(&words).unwrap()
 }
+
+/// The value of `source` in the core environment, whose operators are the arithmetic builtins.
+fn computed_value_of(source: &str) -> String {
+    let parsed = parse_term(source, &core_environment()).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
+    ran.value.map_or("stopped".to_owned(), |v| print(&v))
+}
+
+fn computed_type_of(source: &str) -> String {
+    let parsed = parse_term(source, &core_environment()).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    ran.value.map_or("stopped".to_owned(), |v| print(&v))
+}
+
+#[test]
+fn arithmetic() {
+    check(
+        &[
+            ("1 + 2 * 3", "7.0"),
+            ("(1 + 2) * 3", "9.0"),
+            ("8 / 4 / 2", "1.0"),
+            ("1 - 2 - 3", "-4.0"),
+            ("-2 * 3", "-6.0"),
+            ("- -2", "2.0"),
+            ("2 * -3", "-6.0"),
+            ("sqrt 4 + 1", "3.0"),
+            ("(1, 2, 3) * 2", "2.0, 4.0, 6.0"),
+            ("(1, 2) - (3, 5)", "-2.0, -3.0"),
+            ("a = 2; -a", "-2.0"),
+            ("square = (x :: Num) => x * x; square 3", "9.0"),
+            (
+                "p = given (x: Num, y: Num); p.x * p.x + p.y",
+                "?0 * ?0 + ?1",
+            ),
+            ("p = given (x: Num); (p.x + 1) * 2", "(?0 + 1.0) * 2.0"),
+            ("p = given (x: Num); p.x - (1 - p.x)", "?0 - (1.0 - ?0)"),
+            ("p = given (x: Num); -p.x * -1", "-?0 * -1.0"),
+            ("p = given (x: Num); sin (p.x * 2)", "sin (?0 * 2.0)"),
+            (
+                "p = given (x: Num); f = (v :: Num) => v * v + 1; f p.x",
+                "?0 * ?0 + 1.0",
+            ),
+            (
+                "p = given (x: Num, y: Num); s = p.x + p.y; s, s",
+                "$1, $1 where $1 = ?0 + ?1",
+            ),
+            (
+                "p = given (x: Num, y: Num); normalize (p.x, p.y)",
+                "(normalize (?0, ?1)).0, (normalize (?0, ?1)).1",
+            ),
+            (
+                "p = given (x: Num, y: Num); p.x * (1, 2)",
+                "?0 * 1.0, ?0 * 2.0",
+            ),
+        ],
+        computed_value_of,
+    );
+}
+
+#[test]
+fn checked_types_of_arithmetic() {
+    check(
+        &[
+            ("1 + 2", "3.0@1"),
+            ("p = given (x: Num, y: Num); p.x * p.x + p.y", "Num"),
+            ("p = given (x: Num); (p.x, 1) * 2", "Num, 2.0@1"),
+            (
+                "p = given (x: Num); f = (v :: Num) => v * v + 1; f p.x",
+                "Num",
+            ),
+        ],
+        computed_type_of,
+    );
+}
+
+/// Negative numbers print as source that reads back to them.
+#[test]
+fn negative_numbers_read_back() {
+    for x in [-1.0, -0.5, -0.0, -1e-3, -123.25] {
+        let written = sum(&[evaluate_number(x), evaluate_number(-x)]).unwrap();
+        let source = print(&written);
+        let read = evaluate(
+            &parse_term(&source, &core_environment()).unwrap().program,
+            &[],
+        );
+        assert!(same(&read.unwrap(), &written), "{source}");
+    }
+}
+
+fn evaluate_number(x: f64) -> Term {
+    nagelfluh::kernel::number(x, 0)
+}

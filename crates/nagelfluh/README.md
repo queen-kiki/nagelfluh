@@ -184,7 +184,9 @@ for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` fo
 and projection ([4.6], [6.1] to [6.5], [8.1] to [8.13]), `tests/universes.rs` for universes
 ([7.1] to [7.9], and section 3 with universes in the terms), `tests/fitting.rs` for the fitting part, `tests/functions.rs` for
 programs and functions (sections 9 to 13) against the reference interpreter
-`tests/support/program.rs`. The model is `tests/support/`. `tests/surface.rs` checks the surface
+`tests/support/program.rs`. The model is `tests/support/`. `tests/arithmetic.rs` checks every arithmetic operation against its CPU function, widths and wrong
+arguments, and that types, staging and checks keep their properties with builtins in the programs
+(the staging cases are `tests/support/staging.rs`). `tests/surface.rs` checks the surface
 syntax: values and findings of source texts, printing and parsing back.
 
 ## Commands
