@@ -1,88 +1,107 @@
-//! The program as the node editor sees it: plain data built from the checked program. Every
-//! definition (and the result) is a node keyed by its name, stable across edits that do not
-//! rename it. A definition whose value is one application of a declared constant (an analysis
-//! operator, a reader, a filter, `clamp`, a host's function) has the constant's parameters as
-//! rows; any other value (`+ - * /`, a tuple, a mixture) is one node showing its text, with a row per
-//! definition it reads and per knob in it. A definition whose value is a function has an inner
-//! graph with its parameters as boundaries. Knows the kernel's terms and the checker; nothing of
-//! a UI. Over 300 lines: one projection of a program, its rows, feeds and text, which share the
-//! scope of names.
+//! The program as a node editor sees it: plain data built from the source's outline and the
+//! checked program. Every definition, the provided result and every input label is a node,
+//! keyed by name (`RESULT`, `given <label>`). A node's type is the checked type of its
+//! definition, the program up to it run one level up, printed; its kind and what it can show
+//! live come from what that type is, and the colour role a module declares for a base type,
+//! never from a name. A value that is one application of a name has a row per argument: a
+//! builtin's from the module's declaration, another function's from its domain. Any other value
+//! is one node with its text and a row per definition, parameter, input and knob it reads. A
+//! function definition carries its inside as an inner graph. The check's findings sit on the
+//! nodes they fall in. A probe is the program up to a definition, providing it, which
+//! `compile_probe` compiles. Works on a program with findings, holes, and errors the parser
+//! recovers from. Knows the parser's outline, the kernel's values and types, and the scene
+//! compiler; nothing of a UI. Over 300 lines: one projection of a program into nodes, rows,
+//! feeds and types, which share the scope of names and the program's prefixes.
 
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, sync::Arc};
 
-use nagelfluh_module::{ColourRole, Control};
+use nagelfluh_module::{ColourRole, Control, Type};
 
 use crate::{
-    builtin::{Builtin, Prim},
-    given::{Given, Role},
+    builtin::declared_parameters,
+    host::Host,
     kernel::{
-        Ann, Apply, Checker, Float, Hint, Int, Lam, LamOf, Param, Pi, Poly, Term, Tup, TypeError,
+        BaseType, Boxed, Builtin, Closure, FilterFunction, FindingKind, Identities, Iterate,
+        Literal, Named, Number, OpaqueType, Program, Severity, Term, alternatives, apply, cod, dom,
+        evaluate, get, nothing, unknowns,
     },
-    knob::Knob,
-    signal::Filtered,
+    parse::{
+        ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob, OutlineValue,
+        Parsed, Setting, Span, Supply, SyntaxError, core_environment, evaluate_parsed, outline,
+        parse_file_recovering, print,
+    },
+    scene::{CompileError, Compiled, Source, compile},
 };
 
-/// The key of the program's result.
+/// The key of the provided result, and of a function's.
 pub const RESULT: &str = "result";
+/// The keys of input nodes start so: `given p`. A name cannot hold a space.
+pub const GIVEN: &str = "given ";
+/// Longest text an expression row shows; a node shows its whole text.
+pub const MAX_TEXT: usize = 28;
 
 /// A graph of nodes: the program's, or a function definition's inside.
 #[derive(Clone, Debug, Default)]
 pub struct EditorGraph {
     pub nodes: Vec<EditorNode>,
     pub wires: Vec<EditorWire>,
-    /// Keys of the nodes whose values leave this graph: the program's result, a function's.
+    /// Keys of the nodes whose values leave this graph.
     pub outputs: Vec<String>,
-    /// Inside a function: its parameters, by name and type.
+    /// Inside a function: its parameters, by name and type, outermost first.
     pub parameters: Vec<(String, String)>,
+    /// Errors of the source the parser recovered from, the program's only.
+    pub errors: Vec<SyntaxError>,
+    /// Findings of the check outside every node, the program's only.
+    pub findings: Vec<NodeFinding>,
 }
 
 #[derive(Clone, Debug)]
 pub struct EditorNode {
-    /// The definition's name, or `RESULT`.
+    /// The definition's name, `RESULT`, or `GIVEN` and the input's label.
     pub key: String,
     pub title: String,
-    /// The declared constant the value applies, if it is one application of one.
+    /// The name or member the value applies, as written, if it is one application.
     pub callee: Option<String>,
     pub inputs: Vec<InputRow>,
-    /// The value's type, short.
+    /// The checked type, in surface syntax.
     pub ty: String,
     pub kind: NodeKind,
-    /// What the node can show while the scene runs.
+    /// The colour role a module declares for the node's base type.
+    pub role: Option<ColourRole>,
     pub live: Live,
-    /// The value's text, for a node that is not one call.
+    /// The value's text, for a node that is not one application.
     pub text: Option<String>,
-    /// A function definition's inside.
     pub inner: Option<EditorGraph>,
-    /// The definition's name in the source.
-    pub span: Option<Range<usize>>,
-    /// The program up to this definition, returning it: a closed term a host can lower to show
-    /// the value live.
-    pub probe: Option<Term>,
+    /// Where the name is written; the given for an input.
+    pub span: Option<Span>,
+    /// The whole statement.
+    pub statement: Option<Span>,
+    pub findings: Vec<NodeFinding>,
+    /// The program up to this definition, providing it; none inside a function and for an
+    /// input.
+    pub probe: Option<Probe>,
 }
 
-/// One input row: a parameter of the callee, or a definition or knob an expression reads.
+/// One input row: a parameter of the function applied, or something an expression reads.
 #[derive(Clone, Debug)]
 pub struct InputRow {
     pub name: String,
     pub ty: String,
     pub control: Control,
     pub feed: Feed,
-    /// The position of the call's argument this row shows; none for a row an expression reads.
+    /// The position of the argument this row shows; none for a row an expression reads.
     pub argument: Option<usize>,
 }
 
 /// What feeds a row.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Feed {
-    /// Another node's result, by key.
+    /// Another node's value, by key.
     Node(String),
-    /// The enclosing function's parameter `i`.
+    /// The enclosing function's parameter `i`, outermost 0.
     Parameter(usize),
-    /// A knob: its value and the span of its literal.
-    Knob {
-        value: f32,
-        span: Option<Range<usize>>,
-    },
+    /// A knob: its value and the span of its number.
+    Knob { value: f64, span: Span },
     /// A literal, as written.
     Literal(String),
     /// A larger expression, as text.
@@ -91,19 +110,22 @@ pub enum Feed {
     Missing,
 }
 
-/// What a node makes, for its colour.
+/// What a node's value is, from its type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
-    /// Depends on the position: a field of the scene.
-    Field,
-    /// A number per frame.
-    Number,
-    /// A function of time, or a whole-track curve.
-    Signal,
-    /// Another whole-track value (sound, spectra, events).
-    Track,
-    Record,
+    /// A number or a tuple of `width` numbers.
+    Numbers {
+        width: usize,
+    },
     Function,
+    Record,
+    /// A value of a base type the language cannot look into: a whole-track value.
+    Track,
+    /// More than one alternative.
+    Sum,
+    /// `!`: no value, or a check that stopped.
+    Nothing,
+    Other,
 }
 
 /// What a node can show live.
@@ -111,12 +133,20 @@ pub enum NodeKind {
 pub enum Live {
     /// A value per frame.
     Frame,
-    /// A whole-track curve, drawn as a sparkline.
+    /// A whole-track curve.
     Curve,
     Nothing,
 }
 
-/// A wire from `from`'s result to row `input` of `to`.
+/// A finding of the check on a node: what, how bad, where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeFinding {
+    pub kind: FindingKind,
+    pub severity: Severity,
+    pub span: Option<Span>,
+}
+
+/// A wire from `from`'s value to row `input` of `to`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorWire {
     pub from: String,
@@ -124,459 +154,708 @@ pub struct EditorWire {
     pub input: usize,
 }
 
-/// The colour role a module declared for a base type, by the type's name.
-pub type TypeRoles<'a> = &'a dyn Fn(&str) -> ColourRole;
+/// The program up to a definition: `prefix`, then `provide name;`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Probe {
+    pub prefix: String,
+    pub name: String,
+}
 
-/// The editor's graph of a parsed program, checked with `checker` (whose `add` adds widths);
-/// `roles` gives the declared colour role of the modules' base types.
-pub fn graph(
-    term: &Term,
-    checker: &mut Checker,
-    roles: TypeRoles,
-) -> Result<EditorGraph, TypeError> {
-    let mut graph = EditorGraph::default();
-    let mut scope = Vec::new();
-    let mut chain = Vec::new();
-    walk(term, &mut scope, &mut chain, checker, roles, &mut graph)?;
+impl Probe {
+    /// The source providing the value, or its number `component`.
+    pub fn source(&self, component: Option<usize>) -> String {
+        match component {
+            None => format!("{}\nprovide {};\n", self.prefix, self.name),
+            Some(i) => format!("{}\nprovide {}.{i};\n", self.prefix, self.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum EditorError {
+    #[error("{}", .0.first().map_or("syntax error".to_owned(), ToString::to_string))]
+    Syntax(Vec<SyntaxError>),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ProbeError {
+    #[error("no probe")]
+    NoProbe,
+    /// What a probe shows: a number, or a tuple of numbers as that many values.
+    #[error("cannot show a value of type {ty}")]
+    CannotShow { ty: String, kind: NodeKind },
+    #[error(transparent)]
+    Compile(#[from] Box<CompileError>),
+}
+
+/// The probe of `node` compiled: one program for a number, one per number of a tuple of
+/// numbers.
+pub fn compile_probe(
+    node: &EditorNode,
+    sources: &[Source],
+    host: &Host,
+) -> Result<Vec<Compiled>, ProbeError> {
+    let probe = node.probe.as_ref().ok_or(ProbeError::NoProbe)?;
+    let components: Vec<Option<usize>> = match node.kind {
+        NodeKind::Numbers { width: 1 } => vec![None],
+        NodeKind::Numbers { width } => (0..width).map(Some).collect(),
+        kind => {
+            return Err(ProbeError::CannotShow {
+                ty: node.ty.clone(),
+                kind,
+            });
+        }
+    };
+    components
+        .into_iter()
+        .map(|component| {
+            compile(&probe.source(component), sources, host).map_err(|e| Box::new(e).into())
+        })
+        .collect()
+}
+
+/// The editor's graph of `source`, with the modules of `host`. An error only when the parser
+/// keeps nothing of the source.
+pub fn editor_graph(source: &str, host: &Host) -> Result<EditorGraph, EditorError> {
+    let (parsed, errors) = parse_file_recovering(source, &core_environment(), host);
+    let Some(parsed) = parsed else {
+        return Err(EditorError::Syntax(errors));
+    };
+    let outline = outline(source);
+    let (chain, _) = top_level(&parsed.program);
+    let builder = Builder {
+        source,
+        outline: &outline,
+        host,
+        findings: placed_findings(&parsed),
+        uses: outline.uses.len(),
+        aligned: chain.len() == outline.uses.len() + outline.definitions.len(),
+        chain,
+        parsed,
+        identities: RefCell::new(Identities::new()),
+    };
+    let mut graph = builder.program(builder.outline);
+    graph.errors = errors;
+    let in_nodes = |f: &NodeFinding| graph.nodes.iter().any(|n| n.findings.contains(f));
+    let outside: Vec<NodeFinding> = builder
+        .findings
+        .iter()
+        .filter(|f| !in_nodes(f))
+        .cloned()
+        .collect();
+    graph.findings = outside;
     Ok(graph)
 }
 
-/// A name in scope: a definition (with whether it depends on the position) or a function's
-/// parameter.
+/// The top-level values of a parsed file, `use` lines first, and what it provides.
+fn top_level(program: &Program) -> (Vec<Arc<Program>>, Program) {
+    let mut chain = Vec::new();
+    let mut at = program;
+    while let Program::Define { value, body } = at {
+        chain.push(value.clone());
+        at = body;
+    }
+    (chain, at.clone())
+}
+
+/// The check's findings, each with its span.
+fn placed_findings(parsed: &Parsed) -> Vec<NodeFinding> {
+    let Ok(checked) = evaluate_parsed(parsed, Supply::Types) else {
+        return Vec::new();
+    };
+    checked
+        .findings
+        .into_iter()
+        .map(|finding| NodeFinding {
+            severity: finding.severity(),
+            span: finding.place.and_then(|place| parsed.span(place)),
+            kind: finding.kind,
+        })
+        .collect()
+}
+
+/// A name in scope where a node is built.
 #[derive(Clone)]
 enum Bound {
-    /// A definition; a function definition with its parameters' names and types.
-    Definition {
+    /// A top-level definition: its key and its index among the top-level values.
+    Top {
         name: String,
-        pixel: bool,
-        parameters: Vec<(String, String)>,
+        index: usize,
+    },
+    /// A definition inside a function.
+    Inner {
+        name: String,
     },
     Parameter {
-        index: usize,
         name: String,
+        position: usize,
     },
 }
 
-/// The definitions so far, to build probes: name hint, value.
-type Chain = Vec<(Hint, Term)>;
-
-fn walk(
-    term: &Term,
-    scope: &mut Vec<Bound>,
-    chain: &mut Chain,
-    cx: &mut Checker,
-    roles: TypeRoles,
-    graph: &mut EditorGraph,
-) -> Result<(), TypeError> {
-    if let Some((lam, body, value)) = definition(term) {
-        let name = lam.name.as_deref().unwrap_or("_").to_owned();
-        let ty = cx.infer(&value)?;
-        let node = node(
-            &name,
-            &unannotated(&value),
-            &ty,
-            lam.span.clone(),
-            scope,
-            chain,
-            cx,
-            roles,
-        );
-        let pixel = node.kind == NodeKind::Field;
-        let parameters = node
-            .inner
-            .as_ref()
-            .map_or_else(Vec::new, |inner| inner.parameters.clone());
-        graph.nodes.push(node);
-        scope.push(Bound::Definition {
-            name,
-            pixel,
-            parameters,
-        });
-        chain.push((lam.clone(), value.clone()));
-        let evaluated = cx.evaluate(&value);
-        let body = body.clone();
-        let result = cx.under(ty, Some(evaluated), |cx, _| {
-            crate::kernel::deep(|| walk(&body, scope, chain, cx, roles, graph))
-        });
-        scope.pop();
-        chain.pop();
-        return result;
+impl Bound {
+    fn name(&self) -> &str {
+        match self {
+            Bound::Top { name, .. } | Bound::Inner { name } | Bound::Parameter { name, .. } => name,
+        }
     }
-    // A hole as the whole result is the distance not connected yet.
-    let ty = match term.get::<crate::hole::Hole>() {
-        Some(_) => {
-            cx.check(term, &crate::kernel::num_type(1))?;
-            crate::kernel::num_type(1)
-        }
-        None => cx.infer(term)?,
-    };
-    let mut result = node(RESULT, term, &ty, term.span(), scope, chain, cx, roles);
-    result.probe = None;
-    graph.nodes.push(result);
-    graph.outputs.push(RESULT.into());
-    wire_up(graph);
-    Ok(())
 }
 
-/// `(x => body) value`: a definition, with its value as written (with a stated type, if any).
-fn definition(term: &Term) -> Option<(Hint, Term, Term)> {
-    let (_, (head, [value])) = term.get::<Apply>()?;
-    let (Lam(hint), body) = head.get::<Lam>()?;
-    Some((hint.clone(), body.clone(), value.clone()))
+/// What a node is built from: its key, statement, value, type and scope.
+struct Written<'o> {
+    key: String,
+    name_span: Option<Span>,
+    statement: Span,
+    value: &'o OutlineValue,
+    type_of: Term,
 }
 
-/// A value without its stated type.
-fn unannotated(value: &Term) -> Term {
-    value
-        .get::<Ann>()
-        .map_or(value.clone(), |(_, (inner, _))| inner.clone())
+struct Builder<'a> {
+    source: &'a str,
+    outline: &'a Outline,
+    host: &'a Host,
+    parsed: Parsed,
+    /// The top-level values, `use` lines first.
+    chain: Vec<Arc<Program>>,
+    uses: usize,
+    /// Whether `chain` has one value per statement of the outline; types need it.
+    aligned: bool,
+    findings: Vec<NodeFinding>,
+    /// Unknowns for runs on unknowns and the arguments applied to find domains, never two
+    /// alike.
+    identities: RefCell<Identities>,
 }
 
-/// The node of a definition or the result.
-// What a node needs of its surroundings is these eight; a struct for them would be built once here.
-#[allow(clippy::too_many_arguments)]
-fn node(
-    key: &str,
-    value: &Term,
-    ty: &Term,
-    span: Option<Range<usize>>,
-    scope: &[Bound],
-    chain: &Chain,
-    cx: &Checker,
-    roles: TypeRoles,
-) -> EditorNode {
-    let shown = cx.show(ty);
-    let kind = kind_of(ty, value, scope, roles);
-    let named = ty.get::<crate::module_types::NamedType>().is_some();
-    let live = match kind {
-        NodeKind::Number => Live::Frame,
-        // A track value of a type declared as a signal can be sampled over the whole track.
-        NodeKind::Signal if named => Live::Curve,
-        _ => Live::Nothing,
-    };
-    let (callee, inputs, text) = match call(value) {
-        Some((builtin, arguments)) if !is_arithmetic(&builtin) => {
-            let rows = builtin
-                .constant
-                .parameters
-                .iter()
-                .zip(&arguments)
-                .enumerate()
-                .map(|(index, (parameter, argument))| InputRow {
-                    name: parameter.name.clone(),
-                    ty: short(&parameter.ty),
-                    control: parameter.control.clone(),
-                    feed: feed(argument, scope),
-                    argument: Some(index),
-                })
-                .collect();
-            (Some(builtin.name.clone()), rows, None)
-        }
-        _ => match applied_definition(value, scope) {
-            Some((function, rows)) => (Some(function), rows, None),
-            None => (None, reads(value, scope), Some(text(value, &names(scope)))),
-        },
-    };
-    let inner = function_inside(value, ty, scope, cx);
-    let probe = (!chain.is_empty() || key != RESULT).then(|| probe(chain, key, value));
-    EditorNode {
-        key: key.into(),
-        title: callee.clone().map_or(key.into(), |c| {
-            if key == RESULT {
-                c
-            } else {
-                format!("{key}: {c}")
+impl Builder<'_> {
+    /// The graph of the whole program: inputs, definitions, result.
+    fn program(&self, outline: &Outline) -> EditorGraph {
+        let mut graph = EditorGraph::default();
+        graph.nodes.extend(self.given_nodes());
+        let mut scope = Vec::new();
+        for (position, definition) in outline.definitions.iter().enumerate() {
+            let index = self.uses + position;
+            let written = Written {
+                key: definition.name.clone(),
+                name_span: Some(definition.name_span.clone()),
+                statement: definition.statement_span.clone(),
+                value: &definition.value,
+                type_of: self.top_type(index),
+            };
+            let mut node = self.node(&written, &scope);
+            node.probe = Some(Probe {
+                prefix: self.source[..definition.statement_span.end].to_owned(),
+                name: definition.name.clone(),
+            });
+            node.inner = self.top_function(definition, index, &scope);
+            if let Some(arrow) = node.inner.as_ref().and_then(arrow_of) {
+                node.ty = arrow;
             }
-        }),
-        callee,
-        inputs,
-        ty: shown,
-        kind: if inner.is_some() {
-            NodeKind::Function
-        } else {
-            kind
-        },
-        live: if inner.is_some() { Live::Nothing } else { live },
-        text,
-        inner,
-        span,
-        probe,
+            graph.nodes.push(node);
+            scope.push(Bound::Top {
+                name: definition.name.clone(),
+                index,
+            });
+        }
+        if let Some(provided) = &outline.provided {
+            let written = Written {
+                key: RESULT.into(),
+                name_span: None,
+                statement: provided.statement_span.clone(),
+                value: &provided.value,
+                type_of: self.top_type(self.chain.len()),
+            };
+            let mut node = self.node(&written, &scope);
+            node.probe =
+                Some(self.result_probe(outline, provided.statement_span.start, &provided.value));
+            graph.nodes.push(node);
+            graph.outputs.push(RESULT.into());
+        }
+        wire_up(&mut graph);
+        graph
+    }
+
+    /// The result's probe: the program before `provide`, its value defined under a free name.
+    fn result_probe(&self, outline: &Outline, provide: usize, value: &OutlineValue) -> Probe {
+        let taken = |name: &str| outline.definitions.iter().any(|d| d.name == name);
+        let name = (0..)
+            .map(|n| format!("{RESULT}_{n}"))
+            .find(|n| !taken(n))
+            .expect("a free name among infinitely many");
+        Probe {
+            prefix: format!(
+                "{}{name} = {};",
+                &self.source[..provide],
+                &self.source[value.span.clone()]
+            ),
+            name,
+        }
+    }
+
+    /// One node per input label, of the label's type.
+    fn given_nodes(&self) -> Vec<EditorNode> {
+        self.parsed
+            .givens
+            .iter()
+            .enumerate()
+            .map(|(position, given)| {
+                let label = given.label.clone().unwrap_or_else(|| position.to_string());
+                let type_of = evaluate(&given.type_of, &[]).unwrap_or_else(|_| nothing());
+                let (kind, role, live) = self.classify(&type_of);
+                EditorNode {
+                    key: format!("{GIVEN}{label}"),
+                    title: label,
+                    callee: None,
+                    inputs: Vec::new(),
+                    ty: print(&type_of),
+                    kind,
+                    role,
+                    live,
+                    text: None,
+                    inner: None,
+                    span: Some(given.span.clone()),
+                    statement: None,
+                    findings: Vec::new(),
+                    probe: None,
+                }
+            })
+            .collect()
+    }
+
+    /// The checked type of top-level value `index`, the provided one at `chain.len()`.
+    fn top_type(&self, index: usize) -> Term {
+        if !self.aligned {
+            return nothing();
+        }
+        let body = match index < self.chain.len() {
+            true => Program::Variable(0),
+            false => top_level(&self.parsed.program).1,
+        };
+        let upto = (index + 1).min(self.chain.len());
+        let parsed = Parsed {
+            program: self.prefix(upto, body),
+            ..self.parsed.clone()
+        };
+        let checked = evaluate_parsed(&parsed, Supply::Types).ok();
+        checked.and_then(|ran| ran.value).unwrap_or_else(nothing)
+    }
+
+    /// The first `count` top-level values around `body`.
+    fn prefix(&self, count: usize, body: Program) -> Program {
+        self.chain[..count]
+            .iter()
+            .rev()
+            .fold(body, |body, value| Program::Define {
+                value: value.clone(),
+                body: Arc::new(body),
+            })
+    }
+
+    /// `program` after the first `count` top-level values, run on unknowns of the inputs.
+    fn on_unknowns(&self, count: usize, program: Program) -> Option<Term> {
+        let parsed = Parsed {
+            program: self.prefix(count, program),
+            ..self.parsed.clone()
+        };
+        let mut identities = self.identities.borrow_mut();
+        let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut identities)).ok()?;
+        ran.value
+    }
+
+    /// A fresh unknown of `type_of`.
+    fn unknown_of(&self, type_of: &Term) -> Option<Term> {
+        unknowns(type_of, &mut self.identities.borrow_mut()).ok()
+    }
+
+    fn node(&self, written: &Written, scope: &[Bound]) -> EditorNode {
+        let (kind, role, live) = self.classify(&written.type_of);
+        let value = written.value;
+        let (callee, inputs, text) = match &value.call {
+            Some(call) => (Some(call.head.clone()), self.call_rows(call, scope), None),
+            None => (
+                None,
+                self.read_rows(value, scope),
+                Some(self.source[value.span.clone()].to_owned()),
+            ),
+        };
+        let title = match (&callee, written.key.as_str()) {
+            (Some(callee), RESULT) => callee.clone(),
+            (Some(callee), key) => format!("{key}: {callee}"),
+            (None, key) => key.to_owned(),
+        };
+        let within = |f: &&NodeFinding| {
+            f.span
+                .as_ref()
+                .is_some_and(|s| written.statement.contains(&s.start))
+        };
+        EditorNode {
+            key: written.key.clone(),
+            title,
+            callee,
+            inputs,
+            ty: print(&written.type_of),
+            kind,
+            role,
+            live,
+            text,
+            inner: None,
+            span: written.name_span.clone(),
+            statement: Some(written.statement.clone()),
+            findings: self.findings.iter().filter(within).cloned().collect(),
+            probe: None,
+        }
+    }
+
+    /// Kind, colour role and what can be shown live, from a type.
+    fn classify(&self, type_of: &Term) -> (NodeKind, Option<ColourRole>, Live) {
+        let kind = kind_of(type_of);
+        let role = match kind {
+            NodeKind::Track => {
+                opaque(type_of).and_then(|t| self.host.colour_role(&t.module, &t.name))
+            }
+            _ => None,
+        };
+        let live = match (kind, role) {
+            (NodeKind::Numbers { .. }, _) => Live::Frame,
+            (NodeKind::Track, Some(ColourRole::Signal)) => Live::Curve,
+            _ => Live::Nothing,
+        };
+        (kind, role, live)
+    }
+
+    /// A row per argument of an application.
+    fn call_rows(&self, call: &Call, scope: &[Bound]) -> Vec<InputRow> {
+        let parameters = self.parameters_of(call, scope);
+        call.arguments
+            .iter()
+            .enumerate()
+            .map(|(position, argument)| {
+                let (name, ty, control) = parameters.get(position).cloned().unwrap_or_else(|| {
+                    (
+                        format!("argument {}", position + 1),
+                        String::new(),
+                        Control::default(),
+                    )
+                });
+                InputRow {
+                    name,
+                    ty,
+                    control,
+                    feed: self.feed(&argument.form, &argument.span, scope),
+                    argument: Some(position),
+                }
+            })
+            .collect()
+    }
+
+    /// The parameters of what a call applies: a module constant's as declared; a function's
+    /// from its domain, applied to an unknown of it for the next, named as written when the
+    /// function is defined in the file.
+    fn parameters_of(&self, call: &Call, scope: &[Bound]) -> Vec<(String, String, Control)> {
+        let Some(function) = self.head_value(&call.head, scope) else {
+            return Vec::new();
+        };
+        if let Some(declared_parameters) = declared_parameters(&function) {
+            return declared_parameters
+                .iter()
+                .map(|p| (p.name.clone(), declared(&p.ty), p.control.clone()))
+                .collect();
+        }
+        let names = self.parameter_names(&call.head);
+        let mut parameters = Vec::new();
+        let mut function = function;
+        for position in 0..call.arguments.len() {
+            let Ok(domain) = dom(&function) else { break };
+            let name = names
+                .get(position)
+                .cloned()
+                .unwrap_or_else(|| format!("argument {}", position + 1));
+            parameters.push((name, print(&domain), Control::default()));
+            let Some(argument) = self.unknown_of(&domain) else {
+                break;
+            };
+            let Ok(next) = apply(&function, &argument) else {
+                break;
+            };
+            function = next;
+        }
+        parameters
+    }
+
+    /// The names of the parameters of a function the file defines at the top level.
+    fn parameter_names(&self, head: &str) -> Vec<String> {
+        let found = self.outline.definitions.iter().find(|d| d.name == head);
+        found
+            .and_then(|d| d.value.function.as_ref())
+            .map_or_else(Vec::new, |f| {
+                f.parameters.iter().map(|p| p.name.clone()).collect()
+            })
+    }
+
+    /// The value of a call's head: a top-level definition in scope, a member of one (`m.f`,
+    /// `m` a `use` or a definition), or a name of the core.
+    fn head_value(&self, head: &str, scope: &[Bound]) -> Option<Term> {
+        let (base, member) = match head.split_once('.') {
+            Some((base, member)) => (base, Some(member)),
+            None => (head, None),
+        };
+        let value = match self.top_index(base, scope) {
+            Some(index) => self.on_unknowns(index + 1, Program::Variable(0))?,
+            None if scope.iter().any(|b| b.name() == base) => return None,
+            None => core_environment().get(base)?.clone(),
+        };
+        match member {
+            Some(label) => get(&value, label).ok(),
+            None => Some(value),
+        }
+    }
+
+    /// The index among the top-level values of the name `name` read in `scope`: a definition,
+    /// or a `use` line.
+    fn top_index(&self, name: &str, scope: &[Bound]) -> Option<usize> {
+        match scope.iter().rev().find(|b| b.name() == name) {
+            Some(Bound::Top { index, .. }) => Some(*index),
+            Some(_) => None,
+            None => self.outline.uses.iter().position(|u| u.name == name),
+        }
+    }
+
+    fn feed(&self, form: &ArgumentForm, span: &Span, scope: &[Bound]) -> Feed {
+        match form {
+            ArgumentForm::Name(name) => match scope.iter().rev().find(|b| b.name() == name) {
+                Some(Bound::Top { name, .. } | Bound::Inner { name }) => Feed::Node(name.clone()),
+                Some(Bound::Parameter { position, .. }) => Feed::Parameter(*position),
+                None => Feed::Expression(name.clone()),
+            },
+            ArgumentForm::Knob(knob) => Feed::Knob {
+                value: knob.value,
+                span: knob.span.clone(),
+            },
+            ArgumentForm::Number(_) => Feed::Literal(self.source[span.clone()].to_owned()),
+            ArgumentForm::Hole => Feed::Missing,
+            ArgumentForm::Expression => Feed::Expression(shortened(&self.source[span.clone()])),
+        }
+    }
+
+    /// The rows of an expression: each definition and parameter it reads, each input written
+    /// in it, each knob in it.
+    fn read_rows(&self, value: &OutlineValue, scope: &[Bound]) -> Vec<InputRow> {
+        let mut rows = Vec::new();
+        for name in &value.reads {
+            let feed = match scope.iter().rev().find(|b| b.name() == name) {
+                Some(Bound::Top { name, .. } | Bound::Inner { name }) => Feed::Node(name.clone()),
+                Some(Bound::Parameter { position, .. }) => Feed::Parameter(*position),
+                None => continue,
+            };
+            rows.push(read_row(name.clone(), feed));
+        }
+        let givens = self.parsed.givens.iter().enumerate();
+        for (position, given) in givens.filter(|(_, g)| value.span.contains(&g.span.start)) {
+            let label = given.label.clone().unwrap_or_else(|| position.to_string());
+            rows.push(read_row(
+                label.clone(),
+                Feed::Node(format!("{GIVEN}{label}")),
+            ));
+        }
+        for knob in &value.knobs {
+            rows.push(InputRow {
+                name: "knob".into(),
+                ty: "Num".into(),
+                control: control_of(knob),
+                feed: Feed::Knob {
+                    value: knob.value,
+                    span: knob.span.clone(),
+                },
+                argument: None,
+            });
+        }
+        rows
+    }
+
+    /// The inner graph of a top-level function definition.
+    fn top_function(
+        &self,
+        definition: &OutlineDefinition,
+        index: usize,
+        scope: &[Bound],
+    ) -> Option<EditorGraph> {
+        let function = definition.value.function.as_ref()?;
+        let value = (self.aligned && index < self.chain.len()).then(|| self.chain[index].clone());
+        Some(self.inside(function, value.as_deref(), index, scope))
+    }
+
+    /// The inside of `function`, whose program is `program` when known, defined as top-level
+    /// value `index`: its parameters as boundaries, its definitions and its result as nodes.
+    fn inside(
+        &self,
+        function: &OutlineFunction,
+        program: Option<&Program>,
+        index: usize,
+        scope: &[Bound],
+    ) -> EditorGraph {
+        let lambdas = program.and_then(|p| lambdas(p, function.parameters.len()));
+        let mut scope = scope.to_vec();
+        for (position, parameter) in function.parameters.iter().enumerate() {
+            scope.push(Bound::Parameter {
+                name: parameter.name.clone(),
+                position,
+            });
+        }
+        let mut graph = EditorGraph::default();
+        let mut parameter_types = Vec::new();
+        for (position, definition) in function.definitions.iter().enumerate() {
+            let types = lambdas
+                .as_ref()
+                .map(|l| self.inner_types(l, Some(position), index));
+            let (type_of, domains) = types.unwrap_or_else(|| (nothing(), Vec::new()));
+            parameter_types = domains;
+            let written = Written {
+                key: definition.name.clone(),
+                name_span: Some(definition.name_span.clone()),
+                statement: definition.statement_span.clone(),
+                value: &definition.value,
+                type_of,
+            };
+            graph.nodes.push(self.node(&written, &scope));
+            scope.push(Bound::Inner {
+                name: definition.name.clone(),
+            });
+        }
+        let types = lambdas.as_ref().map(|l| self.inner_types(l, None, index));
+        let (type_of, domains) = types.unwrap_or_else(|| (nothing(), Vec::new()));
+        if !domains.is_empty() {
+            parameter_types = domains;
+        }
+        let written = Written {
+            key: RESULT.into(),
+            name_span: None,
+            statement: function.result.span.clone(),
+            value: &function.result,
+            type_of,
+        };
+        graph.nodes.push(self.node(&written, &scope));
+        graph.outputs.push(RESULT.into());
+        graph.parameters = function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(position, p)| {
+                let ty = parameter_types.get(position).map_or(String::new(), print);
+                (p.name.clone(), ty)
+            })
+            .collect();
+        wire_up(&mut graph);
+        graph
+    }
+
+    /// The checked type of inner definition `position` (the result for `None`) of the
+    /// function `lambdas` defined as top-level value `index`, and its parameters' types: the
+    /// function cut after that definition and returning it, run on unknowns, applied to an
+    /// unknown of each domain but the last, and its `cod`, the body one level up on the domain.
+    fn inner_types(
+        &self,
+        lambdas: &Lambdas,
+        position: Option<usize>,
+        index: usize,
+    ) -> (Term, Vec<Term>) {
+        let body = match position {
+            Some(position) => lambdas.definitions[..=position].iter().rev().fold(
+                Program::Variable(0),
+                |body, value| Program::Define {
+                    value: value.clone(),
+                    body: Arc::new(body),
+                },
+            ),
+            None => lambdas.body.clone(),
+        };
+        let cut = lambdas
+            .domains
+            .iter()
+            .rev()
+            .fold(body, |body, domain| Program::Lambda {
+                domain: domain.clone(),
+                body: Arc::new(body),
+            });
+        let mut domains = Vec::new();
+        let Some(mut function) = self.on_unknowns(index, cut) else {
+            return (nothing(), domains);
+        };
+        for _ in 1..lambdas.domains.len() {
+            let Some(next) = dom(&function).ok().and_then(|d| {
+                let argument = self.unknown_of(&d)?;
+                domains.push(d);
+                apply(&function, &argument).ok()
+            }) else {
+                return (nothing(), domains);
+            };
+            function = next;
+        }
+        domains.extend(dom(&function).ok());
+        (cod(&function).unwrap_or_else(|_| nothing()), domains)
     }
 }
 
-/// The program up to the definition `key` (whose value is `value`), returning it.
-fn probe(chain: &Chain, key: &str, value: &Term) -> Term {
-    let hint = Hint {
-        name: Some(key.into()),
-        span: None,
-    };
-    let body = Term::new(Lam(hint), Term::new(Param(0), ()));
-    let returning = Term::new(Apply::default(), (body, [value.clone()]));
-    chain.iter().rev().fold(returning, |body, (hint, value)| {
-        Term::new(
-            Apply::default(),
-            (Term::new(Lam(hint.clone()), body), [value.clone()]),
-        )
+/// A function's program taken apart: its lambdas' domains, outermost first, the definitions
+/// of the innermost body and the whole innermost body.
+struct Lambdas {
+    domains: Vec<Arc<Program>>,
+    definitions: Vec<Arc<Program>>,
+    body: Program,
+}
+
+/// `program` as `count` lambdas, places taken off.
+fn lambdas(program: &Program, count: usize) -> Option<Lambdas> {
+    let mut domains = Vec::new();
+    let mut at = without_place(program);
+    for _ in 0..count {
+        let Program::Lambda { domain, body } = at else {
+            return None;
+        };
+        domains.push(domain.clone());
+        at = without_place(body);
+    }
+    let body = at.clone();
+    let mut definitions = Vec::new();
+    while let Program::Define { value, body } = at {
+        definitions.push(value.clone());
+        at = body;
+    }
+    Some(Lambdas {
+        domains,
+        definitions,
+        body,
     })
 }
 
-/// An application of a function definition to all its arguments: the definition's name, and a
-/// row for the definition itself followed by one per parameter.
-fn applied_definition(value: &Term, scope: &[Bound]) -> Option<(String, Vec<InputRow>)> {
-    let mut arguments = Vec::new();
-    let mut head = value.clone();
-    while let Some((inner, argument)) = head
-        .get::<Apply>()
-        .map(|(_, (h, [x]))| (h.clone(), x.clone()))
-    {
-        arguments.insert(0, argument);
-        head = inner;
+fn without_place(program: &Program) -> &Program {
+    match program {
+        Program::At(_, inside) => without_place(inside),
+        other => other,
     }
-    let (Param(k), ()) = head.get::<Param>()?;
-    let Some(Bound::Definition {
-        name, parameters, ..
-    }) = bound(scope, *k)
-    else {
-        return None;
-    };
-    if parameters.is_empty() || parameters.len() != arguments.len() {
-        return None;
-    }
-    let function = InputRow {
-        name: name.clone(),
+}
+
+fn read_row(name: String, feed: Feed) -> InputRow {
+    InputRow {
+        name,
         ty: String::new(),
         control: Control::default(),
-        feed: Feed::Node(name.clone()),
+        feed,
         argument: None,
-    };
-    let rows = parameters.iter().zip(&arguments).enumerate().map(
-        |(index, ((parameter, ty), argument))| InputRow {
-            name: parameter.clone(),
-            ty: ty.clone(),
-            control: Control::default(),
-            feed: feed(argument, scope),
-            argument: Some(index),
-        },
-    );
-    Some((
-        name.clone(),
-        std::iter::once(function).chain(rows).collect(),
-    ))
+    }
 }
 
-/// The constant a value applies with all its arguments, if it is one application of one.
-fn call(value: &Term) -> Option<(Arc<Builtin>, Vec<Term>)> {
-    let mut arguments = Vec::new();
-    let mut head = value.clone();
-    while let Some((_, (inner, [argument]))) = head
-        .get::<Apply>()
-        .map(|(a, (h, [x]))| (a.clone(), (h.clone(), [x.clone()])))
-    {
-        arguments.insert(0, argument);
-        head = inner;
-    }
-    let builtin = constant_of(&head)?;
-    (arguments.len() == builtin.constant.parameters.len()
-        || Filtered::signal_at(&builtin).is_some()
-            && arguments.len() + 1 >= builtin.constant.parameters.len())
-    .then_some((builtin, arguments))
-}
-
-/// The module constant a term stands for: λs (typed or not) around its node.
-fn constant_of(term: &Term) -> Option<Arc<Builtin>> {
-    if let Some((_, function)) = term.get::<Poly>() {
-        return constant_of(function);
-    }
-    if let Some((_, (_, lam))) = term.get::<LamOf>() {
-        return constant_of(lam);
-    }
-    if let Some((_, body)) = term.get::<Lam>() {
-        return constant_of(body);
-    }
-    if let Some((prim, _)) = term.get::<Prim>() {
-        return Some(prim.builtin.clone());
-    }
-    term.get::<Filtered>().map(|(f, _)| f.filter.clone())
-}
-
-/// Plain arithmetic: an operator the source writes as a symbol (`+`, `-`, `*`, `/`), which
-/// folds into its node's text. Every other constant applied in full gets rows.
-fn is_arithmetic(builtin: &Builtin) -> bool {
-    INFIX.iter().any(|(name, _)| *name == builtin.name)
-}
-
-/// What feeds an argument row.
-fn feed(argument: &Term, scope: &[Bound]) -> Feed {
-    if let Some((Param(k), ())) = argument.get::<Param>() {
-        return match bound(scope, *k) {
-            Some(Bound::Definition { name, .. }) => Feed::Node(name.clone()),
-            Some(Bound::Parameter { index, .. }) => Feed::Parameter(*index),
-            None => Feed::Expression(argument.to_string()),
-        };
-    }
-    if let Some((knob, ())) = argument.get::<Knob>() {
-        return Feed::Knob {
-            value: knob.value,
-            span: knob.hint.span.clone(),
-        };
-    }
-    if argument.get::<crate::hole::Hole>().is_some() {
-        return Feed::Missing;
-    }
-    if let Some((Float(x), ())) = argument.get::<Float>() {
-        return Feed::Literal(format!("{x:?}"));
-    }
-    if let Some((Int(n), ())) = argument.get::<Int>() {
-        return Feed::Literal(n.to_string());
-    }
-    Feed::Expression(shortened(text(argument, &names(scope))))
-}
-
-/// The rows of an expression node: each definition or parameter it reads, each knob in it.
-fn reads(value: &Term, scope: &[Bound]) -> Vec<InputRow> {
-    let mut rows: Vec<InputRow> = Vec::new();
-    collect(value, 0, scope, &mut rows);
-    rows
-}
-
-fn collect(term: &Term, depth: i32, scope: &[Bound], rows: &mut Vec<InputRow>) {
-    if let Some((Param(k), ())) = term.get::<Param>() {
-        if *k >= depth {
-            let fed = feed(&Term::new(Param(*k - depth), ()), scope);
-            let name = match &fed {
-                Feed::Node(n) => n.clone(),
-                Feed::Parameter(i) => match bound(scope, *k - depth) {
-                    Some(Bound::Parameter { name, .. }) => name.clone(),
-                    _ => format!("parameter {i}"),
-                },
-                _ => return,
-            };
-            if !rows.iter().any(|r| r.feed == fed) {
-                rows.push(InputRow {
-                    name,
-                    ty: String::new(),
-                    control: Control::default(),
-                    feed: fed,
-                    argument: None,
-                });
-            }
+/// A knob's control, from its settings as written: `min`, `max`, `step`, `label`, `unit`.
+fn control_of(knob: &OutlineKnob) -> Control {
+    let mut control = Control::default();
+    for (name, setting) in &knob.settings {
+        match (name.as_str(), setting) {
+            ("min", Setting::Number(x)) => control.minimum = Some(*x as f32),
+            ("max", Setting::Number(x)) => control.maximum = Some(*x as f32),
+            ("step", Setting::Number(x)) => control.step = Some(*x as f32),
+            ("label", Setting::Text(t)) => control.label = Some(t.clone()),
+            ("unit", Setting::Text(t)) => control.unit = Some(t.clone()),
+            _ => {}
         }
-        return;
     }
-    if let Some((knob, ())) = term.get::<Knob>() {
-        rows.push(InputRow {
-            name: "knob".into(),
-            ty: "Num 1".into(),
-            control: knob.overrides.clone(),
-            feed: Feed::Knob {
-                value: knob.value,
-                span: knob.hint.span.clone(),
-            },
-            argument: None,
-        });
-        return;
-    }
-    let inner = depth + term.binders();
-    term.clone().map_children(&mut |child| {
-        collect(&child, inner, scope, rows);
-        child
-    });
-}
-
-/// A function definition's inside: its parameters as boundaries, its body's nodes.
-fn function_inside(value: &Term, ty: &Term, scope: &[Bound], cx: &Checker) -> Option<EditorGraph> {
-    let body = value.get::<Lam>().map(|(_, b)| b.clone()).or_else(|| {
-        value
-            .get::<LamOf>()
-            .and_then(|(_, (_, l))| l.get::<Lam>().map(|(_, b)| b.clone()))
-    })?;
-    let name = value
-        .get::<Lam>()
-        .map(|(l, _)| l.0.clone())
-        .or_else(|| value.get::<LamOf>().map(|(l, _)| l.0.clone()))
-        .and_then(|h| h.name)
-        .map_or("x".to_owned(), |n| n.to_string());
-    let parameter_ty = ty
-        .get::<Pi>()
-        .map_or(String::new(), |(_, (domain, _))| cx.show(domain));
-    let mut inner = EditorGraph {
-        parameters: vec![(name, parameter_ty)],
-        ..EditorGraph::default()
-    };
-    let mut scope: Vec<Bound> = scope.to_vec();
-    scope.push(Bound::Parameter {
-        index: 0,
-        name: inner.parameters[0].0.clone(),
-    });
-    inner_walk(&body, &mut scope, &mut inner);
-    Some(inner)
-}
-
-/// The definitions of a function's body, untyped (their types need the parameter's value).
-fn inner_walk(term: &Term, scope: &mut Vec<Bound>, graph: &mut EditorGraph) {
-    if let Some((lam, body, value)) = definition(term) {
-        let name = lam.name.as_deref().unwrap_or("_").to_owned();
-        graph.nodes.push(untyped_node(
-            &name,
-            &unannotated(&value),
-            lam.span.clone(),
-            scope,
-        ));
-        scope.push(Bound::Definition {
-            name,
-            pixel: false,
-            parameters: Vec::new(),
-        });
-        inner_walk(&body, scope, graph);
-        scope.pop();
-        return;
-    }
-    graph
-        .nodes
-        .push(untyped_node(RESULT, term, term.span(), scope));
-    graph.outputs.push(RESULT.into());
-    wire_up(graph);
-}
-
-fn untyped_node(
-    key: &str,
-    value: &Term,
-    span: Option<Range<usize>>,
-    scope: &[Bound],
-) -> EditorNode {
-    let (callee, inputs, text) = match call(value) {
-        Some((builtin, arguments)) if !is_arithmetic(&builtin) => {
-            let rows = builtin
-                .constant
-                .parameters
-                .iter()
-                .zip(&arguments)
-                .enumerate()
-                .map(|(index, (p, a))| InputRow {
-                    name: p.name.clone(),
-                    ty: short(&p.ty),
-                    control: p.control.clone(),
-                    feed: feed(a, scope),
-                    argument: Some(index),
-                })
-                .collect();
-            (Some(builtin.name.clone()), rows, None)
-        }
-        _ => (None, reads(value, scope), Some(text(value, &names(scope)))),
-    };
-    EditorNode {
-        key: key.into(),
-        title: key.into(),
-        callee,
-        inputs,
-        ty: String::new(),
-        kind: NodeKind::Number,
-        live: Live::Nothing,
-        text,
-        inner: None,
-        span,
-        probe: None,
-    }
+    control
 }
 
 /// The wires of a graph: from each node a row reads.
@@ -596,204 +875,88 @@ fn wire_up(graph: &mut EditorGraph) {
     graph.wires = wires;
 }
 
-/// The binding of de Bruijn index `k` in `scope` (innermost last).
-fn bound(scope: &[Bound], k: i32) -> Option<&Bound> {
-    let at = scope.len() as i32 - 1 - k;
-    usize::try_from(at).ok().and_then(|i| scope.get(i))
-}
-
-/// The names in scope, innermost last.
-fn names(scope: &[Bound]) -> Vec<String> {
-    scope
+/// The type of a function as an arrow from its inside: `(Num, Num) -> Num -> Num`, when every
+/// parameter and the result have a type.
+fn arrow_of(inside: &EditorGraph) -> Option<String> {
+    let result = inside.nodes.iter().find(|n| n.key == RESULT)?;
+    let parts: Vec<&str> = inside
+        .parameters
         .iter()
-        .map(|b| match b {
-            Bound::Definition { name, .. } => name.clone(),
-            Bound::Parameter { name, .. } => name.clone(),
-        })
-        .collect()
+        .map(|(_, ty)| ty.as_str())
+        .chain([result.ty.as_str()])
+        .collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let parenthesised = |ty: &str| match ty.contains(", ") || ty.contains("->") {
+        true => format!("({ty})"),
+        false => ty.to_owned(),
+    };
+    let (last, before) = parts.split_last()?;
+    let mut arrow: Vec<String> = before.iter().map(|p| parenthesised(p)).collect();
+    arrow.push((*last).to_owned());
+    Some(arrow.join(" -> "))
 }
 
-/// A node's kind, by its type and what it reads.
-fn kind_of(ty: &Term, value: &Term, scope: &[Bound], roles: TypeRoles) -> NodeKind {
-    if ty.get::<Pi>().is_some() {
-        return NodeKind::Signal;
-    }
-    if ty.get::<Tup>().is_some() {
-        return NodeKind::Record;
-    }
-    if let Some((named, _)) = ty.get::<crate::module_types::NamedType>() {
-        return match roles(&named.name) {
-            ColourRole::Signal => NodeKind::Signal,
-            _ => NodeKind::Track,
-        };
-    }
-    if reads_position(value, 0, scope) {
-        NodeKind::Field
-    } else {
-        NodeKind::Number
-    }
-}
-
-/// Whether a term reads a per-pixel given, itself or through a definition that does.
-fn reads_position(term: &Term, depth: i32, scope: &[Bound]) -> bool {
-    if let Some((given, ())) = term.get::<Given>() {
-        return matches!(given.role, Role::Pixel { .. });
-    }
-    if let Some((Param(k), ())) = term.get::<Param>() {
-        return *k >= depth
-            && matches!(
-                bound(scope, *k - depth),
-                Some(Bound::Definition { pixel: true, .. })
-            );
-    }
-    let inner = depth + term.binders();
-    let mut found = false;
-    term.clone().map_children(&mut |child| {
-        found = found || reads_position(&child, inner, scope);
-        child
-    });
-    found
-}
-
-/// A value as text with the names in scope: calls as `name a b`, operators kept as calls.
-pub fn text(term: &Term, scope: &[String]) -> String {
-    Text {
-        scope: scope.to_vec(),
-    }
-    .of(term, 0)
-}
-
-struct Text {
-    scope: Vec<String>,
-}
-
-impl Text {
-    fn of(&self, term: &Term, depth: usize) -> String {
-        if let Some((Param(k), ())) = term.get::<Param>() {
-            let at = self.scope.len() as i64 + depth as i64 - 1 - i64::from(*k);
-            return usize::try_from(at)
-                .ok()
-                .and_then(|i| self.scope.get(i))
-                .cloned()
-                .unwrap_or_else(|| format!("#{k}"));
-        }
-        if let Some((knob, ())) = term.get::<Knob>() {
-            return format!("knob {:?}", knob.value);
-        }
-        if let Some((given, ())) = term.get::<Given>() {
-            return given_text(given);
-        }
-        if let Some(builtin) = constant_of(term) {
-            return builtin.name.clone();
-        }
-        if let Some(infix) = self.infix(term, depth) {
-            return infix;
-        }
-        if let Some((field, [record])) = term.get::<crate::kernel::LabelProject>() {
-            return format!("{}.{}", self.of(record, depth), field.label);
-        }
-        if let Some((_, (tuple, [index]))) = term.get::<crate::kernel::Project>() {
-            return format!("{}.{}", self.of(tuple, depth), self.of(index, depth));
-        }
-        if let Some(name) = whole_given(term) {
-            return name;
-        }
-        if let Some((labelled, [contents])) = term.get::<crate::kernel::Labelled>() {
-            return format!("{}: {}", labelled.label, self.of(contents, depth));
-        }
-        if let Some((_, [contents])) = term.get::<crate::kernel::Boxed>() {
-            return format!("{{{}}}", self.of(contents, depth));
-        }
-        if let Some((_, (head, [argument]))) = term.get::<Apply>() {
-            let argument = self.of(argument, depth);
-            let argument = if argument.contains(' ') {
-                format!("({argument})")
-            } else {
-                argument
-            };
-            return format!("{} {argument}", self.of(head, depth));
-        }
-        if let Some((_, elements)) = term.get::<Tup>() {
-            let elements: Vec<String> = elements.iter().map(|e| self.of(e, depth)).collect();
-            return format!("({})", elements.join(", "));
-        }
-        term.to_string()
+/// What a value of `type_of` is, from the atoms of the type.
+pub fn kind_of(type_of: &Term) -> NodeKind {
+    let words = alternatives(type_of);
+    let word = match words.as_slice() {
+        [] => return NodeKind::Nothing,
+        [word] => word,
+        _ => return NodeKind::Sum,
+    };
+    let number =
+        |a: &Term| a.get::<BaseType<Number>>().is_some() || a.get::<Literal<Number>>().is_some();
+    let function = |a: &Term| {
+        a.get::<Closure>().is_some()
+            || a.get::<Builtin>().is_some()
+            || a.get::<FilterFunction>().is_some()
+            || a.get::<Iterate>().is_some()
+    };
+    let labelled = |a: &Term| {
+        a.get::<Boxed>()
+            .and_then(|(_, content)| content.first())
+            .is_some_and(|first| first.get::<Named>().is_some())
+    };
+    match word.as_slice() {
+        [] => NodeKind::Other,
+        atoms if atoms.iter().all(number) => NodeKind::Numbers { width: atoms.len() },
+        [atom] if function(atom) => NodeKind::Function,
+        [atom] if atom.get::<OpaqueType>().is_some() => NodeKind::Track,
+        atoms if atoms.iter().all(labelled) => NodeKind::Record,
+        _ => NodeKind::Other,
     }
 }
 
-/// The operators written as such in the source.
-const INFIX: [(&str, &str); 4] = [("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")];
-/// Longest text an expression row shows; a node shows its whole text.
-pub const MAX_TEXT: usize = 28;
-
-impl Text {
-    /// `a + b` for an operator applied to two arguments.
-    fn infix(&self, term: &Term, depth: usize) -> Option<String> {
-        let (_, (head, [right])) = term.get::<Apply>()?;
-        let (_, (head, [left])) = head.get::<Apply>()?;
-        let name = constant_of(head)?.name.clone();
-        let (_, symbol) = INFIX.iter().find(|(n, _)| *n == name)?;
-        let side = |t: &Term| {
-            let text = self.of(t, depth);
-            if text.contains(' ') {
-                format!("({text})")
-            } else {
-                text
-            }
-        };
-        Some(format!("{} {symbol} {}", side(left), side(right)))
-    }
+/// The base type a type of one atom is.
+fn opaque(type_of: &Term) -> Option<OpaqueType> {
+    let words = alternatives(type_of);
+    let [word] = words.as_slice() else {
+        return None;
+    };
+    let [atom] = word.as_slice() else {
+        return None;
+    };
+    atom.get::<OpaqueType>().map(|(t, ())| t.clone())
 }
 
-/// The name of a tuple of all the components of one given (`(p.x, p.y, p.z)` is `p`).
-fn whole_given(term: &Term) -> Option<String> {
-    let (_, elements) = term.get::<Tup>()?;
-    let names: Vec<String> = elements
-        .iter()
-        .map(|e| e.get::<Given>().map(|(g, _)| given_text(g)))
-        .collect::<Option<_>>()?;
-    (names.iter().all(|n| *n == names[0])).then(|| names[0].clone())
+/// A module's declared type, as the surface writes it.
+fn declared(ty: &Type) -> String {
+    match ty {
+        Type::Num(1) => "Num".into(),
+        Type::Num(width) => format!("({})", vec!["Num"; *width].join(", ")),
+        Type::Named(name) => name.clone(),
+        Type::Function { parameter, result } => {
+            format!("{} -> {}", declared(parameter), declared(result))
+        }
+    }
 }
 
 /// `text`, cut at `MAX_TEXT` characters.
-pub fn shortened(text: String) -> String {
+pub fn shortened(text: &str) -> String {
     match text.char_indices().nth(MAX_TEXT) {
         Some((at, _)) => format!("{} ..", &text[..at]),
-        None => text,
-    }
-}
-
-fn given_text(given: &Given) -> String {
-    match &given.role {
-        Role::Pixel { name, .. } | Role::Frame { name, .. } | Role::Track { name, .. } => {
-            name.to_string()
-        }
-        _ => "given".into(),
-    }
-}
-
-/// A module type, short.
-fn short(ty: &nagelfluh_module::Type) -> String {
-    use nagelfluh_module::{Type, Width};
-    let width = |w: &Width| match w {
-        Width::Literal(n) => n.to_string(),
-        Width::Variable(v) => v.clone(),
-    };
-    match ty {
-        Type::Nat => "Nat".into(),
-        Type::Bool => "Bool".into(),
-        Type::Num(w) => format!("Num {}", width(w)),
-        Type::Named { name, .. } => name.clone(),
-        Type::Function { parameter, result } => {
-            format!("{} -> {}", short(parameter), short(result))
-        }
-        Type::Record(fields) => {
-            let fields: Vec<String> = fields
-                .iter()
-                .map(|f| format!("{}: {}", f.label, short(&f.ty)))
-                .collect();
-            format!("({})", fields.join(", "))
-        }
-        Type::Boxed(inner) => format!("{{{}}}", short(inner)),
+        None => text.to_owned(),
     }
 }

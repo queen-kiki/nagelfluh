@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use nagelfluh_module::{Kind, Module};
+use nagelfluh_module::{ColourRole, Kind, Module};
 
 use crate::{
     builtin::{Unmapped, member},
@@ -188,6 +188,16 @@ impl Host {
         module
             .and_then(|m| self.native(m).ok())
             .map_or_else(Vec::new, |n| n.unmapped)
+    }
+
+    /// The colour role the native module `module` declares for its base type `name`: the
+    /// metadata of the type `OpaqueType { module, name }`, for an editor.
+    pub fn colour_role(&self, module: &str, name: &str) -> Option<ColourRole> {
+        let declarations = &self.natives.get(module)?.declarations;
+        let declared = declarations
+            .iter()
+            .find(|d| d.name == name && matches!(d.kind, Kind::Type))?;
+        Some(declared.colour)
     }
 
     /// The first module, by name, that provides `label`, among the native modules and the files

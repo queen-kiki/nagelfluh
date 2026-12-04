@@ -1,36 +1,85 @@
-//! The editor's graph of a program: nodes by definition, rows, feeds, wires, folding.
+//! The editor's graph of a program: nodes by definition and input, rows, feeds, wires, types,
+//! kinds from types, findings on nodes, probes; and the outline and uses it rests on, also of
+//! files that do not parse.
 
 use nagelfluh::{
-    editor::{Feed, Live, NodeKind, RESULT},
-    environment::Environment,
-    scene::{editor_graph, lower_probe},
+    editor::{EditorGraph, Feed, Live, NodeKind, RESULT, compile_probe, editor_graph, kind_of},
+    host::Host,
+    kernel::{FindingKind, num_type, opaque_type, sum, tuple},
+    modules::{scene, track},
+    parse::{ArgumentForm, outline, uses_of},
+    residual::Stage,
+    scene::{Source, sources_of},
 };
+use nagelfluh_module::ColourRole;
 
-const SOURCE: &str = "
-level = smooth (knob 0.2) bass t;
+const SOURCE: &str = "use track;
+in = given (p: (Num, Num, Num), t: Num);
+level = track.smooth (knob 0.2) track.bass in.t;
 size = 0.3 + 0.5 * level;
-box : Num 3 -> Num 1 = q => length (abs q - (size, size, size));
-box p - 0.01
+box = (q :: (Num, Num, Num)) => (d = abs q - (size, size, size); length d);
+provide box in.p - 0.01
 ";
 
-fn environment() -> Environment {
-    Environment::new(&["bass".to_owned()])
+fn host() -> Host {
+    Host::new().with_native(track::module(&["bass"]))
+}
+
+/// The modules the scenes use.
+fn scenes_host() -> Host {
+    Host::new()
+        .with_native(track::module(&[
+            "rms",
+            "onset_strength",
+            "mel_2",
+            "centroid",
+        ]))
+        .with_native(viz_data::module::module())
+        .with_native(viz_audio::module::module())
+        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+}
+
+fn scene_source(name: &str) -> String {
+    let path = format!("{}/scenes/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn scene_names() -> Vec<String> {
+    let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
+    let mut names: Vec<String> = scenes
+        .map(|e| e.unwrap().file_name().to_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn node<'g>(graph: &'g EditorGraph, key: &str) -> &'g nagelfluh::editor::EditorNode {
+    let found = graph.nodes.iter().find(|n| n.key == key);
+    found.unwrap_or_else(|| panic!("no node {key}"))
 }
 
 #[test]
-fn definitions_are_nodes_with_rows_wires_and_kinds() {
-    let graph = editor_graph(SOURCE, &environment()).unwrap();
+fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
+    let graph = editor_graph(SOURCE, &host()).unwrap();
     let keys: Vec<&str> = graph.nodes.iter().map(|n| n.key.as_str()).collect();
-    assert_eq!(keys, ["level", "size", "box", RESULT]);
-    let level = &graph.nodes[0];
-    assert_eq!(level.callee.as_deref(), Some("smooth"));
+    assert_eq!(
+        keys,
+        ["given p", "given t", "in", "level", "size", "box", RESULT]
+    );
+    let level = node(&graph, "level");
+    assert_eq!(level.callee.as_deref(), Some("track.smooth"));
     assert_eq!(level.inputs[0].name, "seconds");
     assert!(matches!(level.inputs[0].feed, Feed::Knob { value, .. } if value == 0.2));
-    assert_eq!(level.inputs[0].control.unit.as_deref(), Some("s"));
-    assert_eq!((level.kind, level.live), (NodeKind::Number, Live::Frame));
+    assert_eq!(level.inputs[2].feed, Feed::Expression("in.t".into()));
+    assert_eq!(level.ty, "Num");
+    assert_eq!(
+        (level.kind, level.live),
+        (NodeKind::Numbers { width: 1 }, Live::Frame)
+    );
     // Plain arithmetic is one node showing its text, with a row per definition it reads.
-    let size = &graph.nodes[1];
+    let size = node(&graph, "size");
     assert!(size.callee.is_none());
+    assert_eq!(size.text.as_deref(), Some("0.3 + 0.5 * level"));
     assert_eq!(size.inputs.len(), 1);
     assert_eq!(size.inputs[0].feed, Feed::Node("level".into()));
     assert!(
@@ -39,17 +88,294 @@ fn definitions_are_nodes_with_rows_wires_and_kinds() {
             .iter()
             .any(|w| w.from == "level" && w.to == "size")
     );
-    // A function definition opens; the result reads the position.
-    let inner = graph.nodes[2].inner.as_ref().unwrap();
-    assert_eq!(inner.parameters[0].0, "q");
-    assert_eq!(graph.nodes[3].kind, NodeKind::Field);
+    // An input is a node per label, read by the definition holding it.
+    assert_eq!(node(&graph, "given p").ty, "Num, Num, Num");
+    assert_eq!(node(&graph, "in").kind, NodeKind::Record);
+    assert_eq!(node(&graph, "in").ty, "p: (Num, Num, Num), t: Num");
+    assert!(
+        graph
+            .wires
+            .iter()
+            .any(|w| w.from == "given t" && w.to == "in")
+    );
+    // A function definition opens, its parameter a boundary; its type is an arrow.
+    let function = node(&graph, "box");
+    assert_eq!(function.kind, NodeKind::Function);
+    assert_eq!(function.ty, "(Num, Num, Num) -> Num");
+    let inner = function.inner.as_ref().unwrap();
+    assert_eq!(
+        inner.parameters,
+        [("q".to_owned(), "Num, Num, Num".to_owned())]
+    );
+    let inside = &inner.nodes[0];
+    assert_eq!(inside.ty, "Num, Num, Num");
+    assert!(inside.inputs.iter().any(|r| r.feed == Feed::Parameter(0)));
+    assert!(
+        inside
+            .inputs
+            .iter()
+            .any(|r| r.feed == Feed::Node("size".into()))
+    );
     assert_eq!(graph.outputs, [RESULT]);
 }
 
 #[test]
-fn a_node_probe_lowers_to_its_value() {
-    let graph = editor_graph(SOURCE, &environment()).unwrap();
-    let probe = graph.nodes[1].probe.clone().unwrap();
-    let residual = lower_probe(&probe, &environment()).unwrap();
-    assert_eq!(residual.program.nodes[residual.program.result].width, 1);
+fn an_application_of_a_function_has_a_row_per_argument_from_its_domain() {
+    let source = "in = given (p: (Num, Num, Num));
+sphere = (pos :: (Num, Num, Num)) => (r :: Num) => length pos - r;
+d = sphere in.p 0.5;
+provide d";
+    let graph = editor_graph(source, &Host::new()).unwrap();
+    let applied = node(&graph, "d");
+    assert_eq!(applied.callee.as_deref(), Some("sphere"));
+    let rows: Vec<(&str, &str)> = applied
+        .inputs
+        .iter()
+        .map(|r| (r.name.as_str(), r.ty.as_str()))
+        .collect();
+    assert_eq!(rows, [("pos", "Num, Num, Num"), ("r", "Num")]);
+    assert_eq!(applied.inputs[1].feed, Feed::Literal("0.5".into()));
+    assert_eq!(applied.inputs[1].argument, Some(1));
+    assert_eq!(node(&graph, "sphere").ty, "(Num, Num, Num) -> Num -> Num");
+}
+
+#[test]
+fn records_print_as_records() {
+    let graph = editor_graph("r = (z: 1.0, dr: 2.0);\nprovide r.z", &Host::new()).unwrap();
+    let record = node(&graph, "r");
+    assert_eq!(record.kind, NodeKind::Record);
+    assert!(record.ty.starts_with("z: "), "{}", record.ty);
+}
+
+#[test]
+fn the_kind_comes_from_the_type_and_a_modules_colour_role() {
+    let number = num_type(1);
+    let three = tuple(&[number.clone(), number.clone(), number.clone()]).unwrap();
+    assert_eq!(kind_of(&three), NodeKind::Numbers { width: 3 });
+    assert_eq!(kind_of(&sum(&[]).unwrap()), NodeKind::Nothing);
+    let either = sum(&[number.clone(), opaque_type("data", "Sound", 1)]).unwrap();
+    assert_eq!(kind_of(&either), NodeKind::Sum);
+    assert_eq!(kind_of(&opaque_type("data", "Sound", 1)), NodeKind::Track);
+    // A whole-track value takes the colour its module declares for its type.
+    let graph = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
+    let sound = node(&graph, "given sound");
+    assert_eq!(sound.kind, NodeKind::Track);
+    let declared = scenes_host().colour_role("data", "Sound");
+    assert!(declared.is_some());
+    assert_eq!(sound.role, declared);
+    assert_ne!(sound.role, Some(ColourRole::Number));
+}
+
+#[test]
+fn every_scene_has_a_graph_and_every_node_a_type() {
+    let host = scenes_host();
+    for name in scene_names() {
+        let source = scene_source(&name);
+        let graph = editor_graph(&source, &host).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(graph.errors.is_empty(), "{name}: {:?}", graph.errors);
+        let inner = graph.nodes.iter().filter_map(|n| n.inner.as_ref());
+        let all = graph.nodes.iter().chain(inner.flat_map(|g| &g.nodes));
+        for node in all {
+            assert!(!node.ty.is_empty(), "{name}: {} has no type", node.key);
+            assert_eq!(node.kind, kind_from_type(&node.ty), "{name}: {}", node.key);
+        }
+    }
+}
+
+/// The kind a type printed so has; a node's kind agrees with it whatever the node's name.
+fn kind_from_type(ty: &str) -> NodeKind {
+    match ty {
+        "!" => NodeKind::Nothing,
+        t if t.contains("->") || t.contains("=>") => NodeKind::Function,
+        t if t.split(", ").all(|p| p == "Num" || p.ends_with("@1")) => NodeKind::Numbers {
+            width: t.split(", ").count(),
+        },
+        t if t.contains(": ") => NodeKind::Record,
+        t if t.contains(" | ") => NodeKind::Sum,
+        _ => NodeKind::Track,
+    }
+}
+
+#[test]
+fn no_kind_is_decided_by_a_name() {
+    // The same program under other names gives the same kinds, roles and live views.
+    let host = scenes_host();
+    for name in scene_names() {
+        let source = scene_source(&name);
+        let graph = editor_graph(&source, &host).unwrap();
+        let renamed_source = renamed_definitions(&source, &graph);
+        let renamed = editor_graph(&renamed_source, &host).unwrap();
+        let shape = |g: &EditorGraph| -> Vec<_> {
+            g.nodes
+                .iter()
+                .map(|n| (n.kind, n.role, n.live, n.ty.clone()))
+                .collect()
+        };
+        assert_eq!(shape(&graph), shape(&renamed), "{name}");
+    }
+}
+
+/// `source` with every top-level definition renamed `n0`, `n1`, ..
+fn renamed_definitions(source: &str, graph: &EditorGraph) -> String {
+    let mut renamed = source.to_owned();
+    let definitions: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.statement.is_some() && n.key != RESULT && !n.key.starts_with("given "))
+        .map(|n| n.key.clone())
+        .collect();
+    for (position, name) in definitions.iter().enumerate() {
+        let mut spans = uses_of(&renamed, name);
+        spans.reverse();
+        for span in spans {
+            renamed.replace_range(span, &format!("zz{position}"));
+        }
+    }
+    renamed
+}
+
+#[test]
+fn a_probe_of_every_number_valued_node_of_kick_box_compiles() {
+    let host = scenes_host();
+    let graph = editor_graph(&scene_source("kick_box.nf"), &host).unwrap();
+    let sources = sources_of(&scene::module());
+    let mut probed = 0;
+    for node in &graph.nodes {
+        let NodeKind::Numbers { width } = node.kind else {
+            continue;
+        };
+        if node.probe.is_none() {
+            continue;
+        }
+        let compiled =
+            compile_probe(node, &sources, &host).unwrap_or_else(|e| panic!("{}: {e}", node.key));
+        assert_eq!(compiled.len(), width, "{}", node.key);
+        probed += 1;
+    }
+    assert!(probed >= 6, "{probed}");
+}
+
+#[test]
+fn a_probe_of_what_is_no_number_cannot_show() {
+    let graph = editor_graph(SOURCE, &host()).unwrap();
+    let sources = sources_of(&scene::module());
+    let error = compile_probe(node(&graph, "in"), &sources, &host()).unwrap_err();
+    assert!(matches!(
+        error,
+        nagelfluh::editor::ProbeError::CannotShow {
+            kind: NodeKind::Record,
+            ..
+        }
+    ));
+    let low_kick = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
+    let mut sources = sources;
+    sources.push(Source {
+        label: "sound".into(),
+        name: "sound".into(),
+        width: 1,
+        stage: Stage::Track,
+    });
+    let kick = compile_probe(node(&low_kick, "kick"), &sources, &scenes_host()).unwrap();
+    assert_eq!(kick.len(), 1);
+}
+
+#[test]
+fn findings_sit_on_the_nodes_they_fall_in() {
+    let source = "in = given (t: Num);\nok = in.t + 1.0;\nbad = in.missing;\nprovide ok";
+    let graph = editor_graph(source, &Host::new()).unwrap();
+    assert!(node(&graph, "ok").findings.is_empty());
+    let bad = node(&graph, "bad");
+    assert!(
+        bad.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::LabelMissing && f.span.is_some()),
+        "{:?}",
+        bad.findings
+    );
+    assert_eq!(bad.kind, NodeKind::Nothing);
+}
+
+#[test]
+fn a_program_with_holes_has_a_graph_and_a_hole_is_a_missing_row() {
+    let source = "r = knob 0.5;\nd = max _ r;\nprovide _";
+    let graph = editor_graph(source, &Host::new()).unwrap();
+    assert_eq!(graph.nodes.len(), 3);
+    assert_eq!(node(&graph, "d").inputs[0].feed, Feed::Missing);
+    assert_eq!(node(&graph, "d").inputs[1].feed, Feed::Node("r".into()));
+}
+
+const BROKEN: &str = "use track;
+a = 1.0;
+b = a + 2.0;
+c = (a, b;
+d = b * 3.0;
+e = sin d;
+provide e";
+
+#[test]
+fn the_outline_of_a_file_with_a_syntax_error_keeps_the_definitions_around_it() {
+    let found = outline(BROKEN);
+    assert!(!found.errors.is_empty());
+    let names: Vec<&str> = found.definitions.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["a", "b", "c", "d", "e"]);
+    assert_eq!(found.uses[0].name, "track");
+    let e = &found.definitions[4];
+    assert_eq!(&BROKEN[e.statement_span.clone()], "e = sin d;");
+    let call = e.value.call.as_ref().unwrap();
+    assert_eq!(call.head, "sin");
+    assert_eq!(call.arguments[0].form, ArgumentForm::Name("d".into()));
+    assert!(found.provided.is_some());
+    // `b` is read by `d`, and by `c`, whose value did not parse.
+    let uses: Vec<&str> = uses_of(BROKEN, "b")
+        .iter()
+        .map(|s| &BROKEN[s.clone()])
+        .collect();
+    assert_eq!(uses, ["b", "b"]);
+    let graph = editor_graph(BROKEN, &host()).unwrap();
+    assert!(!graph.errors.is_empty());
+    assert_eq!(node(&graph, "e").kind, NodeKind::Numbers { width: 1 });
+}
+
+#[test]
+fn a_line_that_is_no_definition_is_skipped() {
+    let source = "a = 1.0;\nthis is not one;\nb = a;\nprovide b";
+    let found = outline(source);
+    let names: Vec<&str> = found.definitions.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(found.errors.len(), 1);
+    assert_eq!(uses_of(source, "a").len(), 2);
+}
+
+#[test]
+fn the_outline_has_arguments_knobs_holes_and_the_provide() {
+    let source = "f = clamp (knob 0.3 (max: 1.0)) _ 2.0;\nprovide f";
+    let found = outline(source);
+    let call = found.definitions[0].value.call.as_ref().unwrap();
+    let written: Vec<&str> = call
+        .arguments
+        .iter()
+        .map(|a| &source[a.span.clone()])
+        .collect();
+    assert_eq!(written, ["(knob 0.3 (max: 1.0))", "_", "2.0"]);
+    assert!(matches!(call.arguments[0].form, ArgumentForm::Knob(_)));
+    assert_eq!(found.knobs.len(), 1);
+    assert_eq!(&source[found.knobs[0].span.clone()], "0.3");
+    assert_eq!(found.holes.len(), 1);
+    let provided = found.provided.unwrap();
+    assert_eq!(&source[provided.statement_span], "provide f");
+}
+
+#[test]
+fn uses_of_a_name_skip_parameters_labels_and_inner_definitions() {
+    let source = "size = 0.3;
+grow = (size :: Num) => size * 2.0;
+rec = (size: size, other: 1.0);
+inner = (x :: Num) => (size = x; size + 1.0);
+provide grow size - rec.size - inner size";
+    let uses: Vec<usize> = uses_of(source, "size").iter().map(|s| s.start).collect();
+    let lines: Vec<&str> = uses
+        .iter()
+        .map(|&at| source[..at].lines().last().unwrap_or(""))
+        .collect();
+    assert_eq!(uses.len(), 4, "{lines:?}");
 }

@@ -24,8 +24,8 @@ use nagelfluh_module::{
 
 use crate::{
     kernel::{
-        Filter, Finding, OpaqueType, Primitive, PrimitiveError, Term, builtin, filter_function,
-        opaque_type,
+        Builtin, Filter, FilterFunction, Finding, OpaqueType, Primitive, PrimitiveError, Term,
+        builtin, filter_function, opaque_type,
     },
     parse::SyntaxError,
 };
@@ -150,11 +150,30 @@ pub fn wgsl_of(primitive: &dyn Primitive) -> Option<&str> {
     module_constant(primitive)?.wgsl()
 }
 
-/// A constant with a filter realisation, as a kernel `Filter`.
+/// A constant with a filter realisation, as a kernel `Filter`, and its declaration.
 pub struct ModuleFilter {
     pub name: String,
     pub numbers: usize,
     pub run: FilterRun,
+    pub constant: Constant,
+}
+
+/// The module filter a filter is, when it is one.
+pub fn module_filter(filter: &dyn Filter) -> Option<&ModuleFilter> {
+    let any: &dyn std::any::Any = filter;
+    any.downcast_ref::<ModuleFilter>()
+}
+
+/// The declared parameters of a builtin or filter that holds no argument yet and is a module's
+/// constant: what an editor shows as its rows.
+pub fn declared_parameters(value: &Term) -> Option<&[nagelfluh_module::Parameter]> {
+    if let Some((builtin, held)) = value.get::<Builtin>() {
+        let constant = module_constant(builtin.primitive.as_ref()).filter(|_| held.is_empty())?;
+        return Some(&constant.constant.parameters);
+    }
+    let (function, held) = value.get::<FilterFunction>()?;
+    let filter = module_filter(function.filter.as_ref()).filter(|_| held.is_empty())?;
+    Some(&filter.constant.parameters)
 }
 
 impl std::fmt::Debug for ModuleFilter {
@@ -310,6 +329,7 @@ fn as_filter(name: &str, constant: &Constant) -> Result<Term, Unmapped> {
             name: name.to_owned(),
             numbers: numbers.len(),
             run,
+            constant: constant.clone(),
         }))),
         _ => Err(Unmapped::FilterShape),
     }

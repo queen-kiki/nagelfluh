@@ -1,56 +1,69 @@
-//! Edits of a program as rewrites of its text. Each is a pure function from a source and an edit
-//! to a new source, which changes only the bytes the edit concerns (comments, spacing and order
-//! stay), and which is checked before it is returned: an edit that would not type-check is an
-//! error, and the caller's file stays as it was.
-//! Over 300 lines: one rewrite per kind of edit, each a short function over the outline.
+//! Edits of a program as rewrites of its text. Each is a pure function from a source and an
+//! edit to a new source that changes only the bytes the edit concerns (comments, spacing and
+//! order stay), through the spans of `parse::outline`. The result is parsed before it is
+//! returned: an edit is refused when the new text has a syntax error the old one did not, or
+//! when the edit does not apply; one that leaves the program with new findings of the check is
+//! made, and the editor shows them. Knows the outline, the host's modules and the builtins'
+//! declarations. Over 300 lines: one rewrite per kind of edit, each a short function over the
+//! outline.
 
 use std::ops::Range;
 
 use nagelfluh_module::{Type, Value as ModuleValue};
 
 use crate::{
-    editor::RESULT,
-    environment::Environment,
-    hole::HOLE,
-    parse::{Call, Outline, outline},
-    scene::editor_graph,
+    builtin::{declared_parameters, module_constant},
+    editor::{RESULT, editor_graph},
+    host::Host,
+    kernel::{
+        Builtin, Closure, Identities, Term, alternatives, apply as applied, dom, get, unknowns,
+    },
+    parse::{
+        ArgumentForm, Call, Outline, OutlineDefinition, SyntaxError, core_environment, names_in,
+        outline, parse_file_recovering, print, uses_of,
+    },
 };
 
-/// One edit, naming definitions by name (`RESULT` for the result) and arguments by position.
+/// A hole, as written.
+pub const HOLE: &str = "_";
+/// The most parameters `Add` writes for a function that is no builtin.
+const MOST_PARAMETERS: usize = 16;
+
+/// One edit, naming top-level definitions by name (`RESULT` for the result) and arguments by
+/// position.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Sets a literal or a knob's literal to `value`.
     SetValue {
         definition: String,
         argument: usize,
-        value: f32,
+        value: f64,
     },
     /// A literal argument becomes a knob.
     ToKnob { definition: String, argument: usize },
     /// A knob argument becomes its literal.
     FromKnob { definition: String, argument: usize },
-    /// The argument becomes the name of `source`, which must be defined before.
+    /// The argument becomes the name of `source`, which is moved up when written after the
+    /// definition.
     Connect {
         definition: String,
         argument: usize,
         source: String,
     },
-    /// The argument becomes `previous` if given, else the parameter's default as a knob, else a
-    /// hole.
+    /// The argument becomes `previous` if given, else the parameter's default as a knob, else
+    /// a hole.
     Disconnect {
         definition: String,
         argument: usize,
         previous: Option<String>,
     },
-    /// A new definition applying `callee`: numbers as knobs at their defaults, an input of a
-    /// base type the one given or definition of that type, else a hole.
+    /// A new definition applying `callee`, a name of the core or a module's member `m.f`.
     Add { callee: String },
     /// Removes a definition; where it was read there is a hole.
     Delete { definition: String },
-    /// Renames a definition and every use of it.
+    /// Renames a definition and every use it reaches.
     Rename { from: String, to: String },
-    /// In the value of `definition`, every use of the definition `from` becomes `source`: a
-    /// cable dropped on a row of an expression node.
+    /// In the value of `definition`, every use of the definition `from` becomes `source`.
     Replace {
         definition: String,
         from: String,
@@ -60,11 +73,11 @@ pub enum Edit {
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum EditError {
-    #[error("{0}")]
-    Syntax(String),
+    #[error("{}", .0.first().map_or("syntax error".to_owned(), ToString::to_string))]
+    Syntax(Vec<SyntaxError>),
     #[error("no definition {0}")]
     NoDefinition(String),
-    #[error("{0} is not one call")]
+    #[error("{0} is not one application")]
     NotACall(String),
     #[error("{definition} has no argument {argument}")]
     NoArgument { definition: String, argument: usize },
@@ -76,15 +89,15 @@ pub enum EditError {
     DefinedLater { from: String, target: String },
     #[error("{0} is taken")]
     Taken(String),
-    #[error("no declaration {0}")]
+    #[error("{0} is not a name")]
+    NotAName(String),
+    #[error("no function {0}")]
     NoDeclaration(String),
-    #[error("{0}")]
-    Type(String),
 }
 
-/// The source after `edit`, checked; or why the edit cannot be made.
-pub fn apply(source: &str, edit: &Edit, environment: &Environment) -> Result<String, EditError> {
-    let outline = outline(source).map_err(syntax)?;
+/// The source after `edit`; or why the edit is not made.
+pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError> {
+    let outline = outline(source);
     let edited = match edit {
         Edit::SetValue {
             definition,
@@ -114,28 +127,33 @@ pub fn apply(source: &str, edit: &Edit, environment: &Environment) -> Result<Str
             definition,
             *argument,
             previous.as_deref(),
-            environment,
+            host,
         )?,
-        Edit::Add { callee } => add(source, &outline, callee, environment)?,
+        Edit::Add { callee } => add(source, &outline, callee, host)?,
         Edit::Delete { definition } => delete(source, &outline, definition)?,
-        Edit::Rename { from, to } => rename(source, &outline, from, to)?,
+        Edit::Rename { from, to } => rename(source, &outline, from, to, host)?,
         Edit::Replace {
             definition,
             from,
             source: with,
         } => replace(source, definition, from, with)?,
     };
-    editor_graph(&edited, environment).map_err(|e| EditError::Type(e.to_string()))?;
+    parses_as_before(source, &edited, host)?;
     Ok(edited)
 }
 
-/// The first of a source's syntax errors.
-fn syntax(errors: Vec<crate::parse::SyntaxError>) -> EditError {
-    EditError::Syntax(
-        errors
-            .first()
-            .map_or("syntax error".into(), |e| e.message.clone()),
-    )
+/// Refuses `edited` when it has a syntax error, or a name not bound, that `source` has not.
+fn parses_as_before(source: &str, edited: &str, host: &Host) -> Result<(), EditError> {
+    let errors = |text: &str| parse_file_recovering(text, &core_environment(), host).1;
+    let before: Vec<String> = errors(source).iter().map(ToString::to_string).collect();
+    let new: Vec<SyntaxError> = errors(edited)
+        .into_iter()
+        .filter(|e| !before.contains(&e.to_string()))
+        .collect();
+    match new.is_empty() {
+        true => Ok(()),
+        false => Err(EditError::Syntax(new)),
+    }
 }
 
 /// `source` with `span` replaced by `text`.
@@ -145,58 +163,52 @@ fn replaced(source: &str, span: Range<usize>, text: &str) -> String {
     edited
 }
 
-/// The call of a definition (or the result) and the span of its argument.
-fn argument_span(
-    outline: &Outline,
+fn definition_of<'o>(outline: &'o Outline, name: &str) -> Result<&'o OutlineDefinition, EditError> {
+    outline
+        .definitions
+        .iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| EditError::NoDefinition(name.into()))
+}
+
+/// The application a definition's value (or the result) is.
+fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditError> {
+    let value = match definition == RESULT {
+        true => outline.provided.as_ref().map(|p| &p.value),
+        false => Some(&definition_of(outline, definition)?.value),
+    };
+    let value = value.ok_or_else(|| EditError::NoDefinition(definition.into()))?;
+    value
+        .call
+        .as_ref()
+        .ok_or_else(|| EditError::NotACall(definition.into()))
+}
+
+fn argument_of<'o>(
+    outline: &'o Outline,
     definition: &str,
     argument: usize,
-) -> Result<Range<usize>, EditError> {
-    let call = call_of(outline, definition)?;
-    call.arguments
+) -> Result<&'o crate::parse::Argument, EditError> {
+    call_of(outline, definition)?
+        .arguments
         .get(argument)
-        .cloned()
         .ok_or(EditError::NoArgument {
             definition: definition.into(),
             argument,
         })
 }
 
-fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditError> {
-    let call = if definition == RESULT {
-        outline.result_call.as_ref()
-    } else {
-        let found = outline.definitions.iter().find(|d| d.name == definition);
-        found
-            .ok_or_else(|| EditError::NoDefinition(definition.into()))?
-            .call
-            .as_ref()
-    };
-    call.ok_or_else(|| EditError::NotACall(definition.into()))
-}
-
-/// The span of the number literal in an argument (`0.3`, or the `0.3` of `knob 0.3 (..)`), and
-/// whether it is a knob.
-fn literal_in(source: &str, span: &Range<usize>) -> Option<(Range<usize>, bool)> {
-    let text = &source[span.clone()];
-    let (offset, knob) = match text.strip_prefix("knob") {
-        Some(rest) => (
-            span.start + 4 + (rest.len() - rest.trim_start().len()),
-            true,
-        ),
-        None => (span.start, false),
-    };
-    let rest = &source[offset..span.end];
-    let length = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-        .unwrap_or(rest.len());
-    rest[..length].parse::<f32>().ok()?;
-    Some((offset..offset + length, knob))
-}
-
-/// A number as a literal of the same kind as `like` (whole when it has no point).
-fn literal_text(value: f32, like: &str) -> Result<String, EditError> {
-    crate::knob::literal(value, !like.contains('.'))
-        .ok_or_else(|| EditError::NotANumber(format!("{value}")))
+/// `value` as a literal the lexer reads back: whole when `like` is whole, `None` when it has no
+/// finite value.
+pub fn literal(value: f64, like: &str) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    let whole = !like.contains(['.', 'e', 'E']);
+    Some(match whole && value.fract() == 0.0 && value.abs() < 1e15 {
+        true => format!("{}", value as i64),
+        false => format!("{value:?}"),
+    })
 }
 
 fn set_value(
@@ -204,19 +216,40 @@ fn set_value(
     outline: &Outline,
     definition: &str,
     argument: usize,
-    value: f32,
+    value: f64,
 ) -> Result<String, EditError> {
-    let span = argument_span(outline, definition, argument)?;
-    let (literal, knob) = literal_in(source, &span)
-        .ok_or_else(|| EditError::NotANumber(source[span.clone()].into()))?;
-    let text = literal_text(value, &source[literal.clone()])?;
-    // A negative argument needs parentheses; after `knob` it does not.
-    let text = if value < 0.0 && !knob {
-        format!("({text})")
-    } else {
-        text
-    };
-    Ok(replaced(source, literal, &text))
+    let found = argument_of(outline, definition, argument)?;
+    let written = &source[found.span.clone()];
+    let not_a_number = || EditError::NotANumber(written.into());
+    match &found.form {
+        ArgumentForm::Knob(knob) => {
+            let text = literal(value, &source[knob.span.clone()]).ok_or_else(not_a_number)?;
+            Ok(replaced(source, knob.span.clone(), &text))
+        }
+        ArgumentForm::Number(_) => {
+            let text = literal(value, written).ok_or_else(not_a_number)?;
+            Ok(replaced(source, found.span.clone(), &parenthesised(text)))
+        }
+        _ if negative_literal(written).is_some() => {
+            let text = literal(value, written).ok_or_else(not_a_number)?;
+            Ok(replaced(source, found.span.clone(), &parenthesised(text)))
+        }
+        _ => Err(not_a_number()),
+    }
+}
+
+/// A negative literal argument is written in parentheses.
+fn parenthesised(text: String) -> String {
+    match text.starts_with('-') {
+        true => format!("({text})"),
+        false => text,
+    }
+}
+
+/// The number of `(-0.5)`, a negative literal as an argument is written.
+fn negative_literal(written: &str) -> Option<f64> {
+    let inside = written.strip_prefix("(-")?.strip_suffix(')')?;
+    inside.trim().parse::<f64>().ok().map(|x| -x)
 }
 
 fn to_knob(
@@ -225,12 +258,14 @@ fn to_knob(
     definition: &str,
     argument: usize,
 ) -> Result<String, EditError> {
-    let span = argument_span(outline, definition, argument)?;
-    match literal_in(source, &span) {
-        Some((literal, false)) if literal == span => {
-            Ok(replaced(source, span.start..span.start, "knob "))
-        }
-        _ => Err(EditError::NotANumber(source[span].into())),
+    let found = argument_of(outline, definition, argument)?;
+    match found.form {
+        ArgumentForm::Number(_) => Ok(replaced(
+            source,
+            found.span.start..found.span.start,
+            "knob ",
+        )),
+        _ => Err(EditError::NotANumber(source[found.span.clone()].into())),
     }
 }
 
@@ -240,21 +275,21 @@ fn from_knob(
     definition: &str,
     argument: usize,
 ) -> Result<String, EditError> {
-    let span = argument_span(outline, definition, argument)?;
-    match literal_in(source, &span) {
-        Some((literal, true)) => {
-            let text = source[literal].to_owned();
-            Ok(replaced(source, span, &text))
+    let found = argument_of(outline, definition, argument)?;
+    match &found.form {
+        ArgumentForm::Knob(knob) => {
+            let text = parenthesised(source[knob.span.clone()].to_owned());
+            Ok(replaced(source, found.span.clone(), &text))
         }
-        _ => Err(EditError::NotAKnob(source[span].into())),
+        _ => Err(EditError::NotAKnob(source[found.span.clone()].into())),
     }
 }
 
-/// The source with the definition `from` written before `target`: as it is when it already is,
-/// else its statement moved up to just before `target`'s. Refused when `from` reads a definition
-/// written from `target` on, which would then come after it.
+/// The source with the definition `from` written before `target`: as it is when it already
+/// is, else its statement moved up to just before `target`'s. Refused when `from` reads a
+/// definition written from `target` on, which would then come after it.
 fn defined_before(source: &str, from: &str, target: &str) -> Result<String, EditError> {
-    let outline = outline(source).map_err(syntax)?;
+    let outline = outline(source);
     let position = |name: &str| outline.definitions.iter().position(|d| d.name == name);
     let from_at = position(from).ok_or_else(|| EditError::NoDefinition(from.into()))?;
     let to_at = match position(target) {
@@ -263,8 +298,8 @@ fn defined_before(source: &str, from: &str, target: &str) -> Result<String, Edit
     };
     let moved = &outline.definitions[from_at];
     let reads_between = outline.definitions[to_at..from_at].iter().any(|d| {
-        let uses = crate::parse::uses_of(source, &d.name).unwrap_or_default();
-        uses.iter().any(|u| moved.value_span.contains(&u.start))
+        let uses = uses_of(source, &d.name);
+        uses.iter().any(|u| moved.value.span.contains(&u.start))
     });
     if from_at == to_at || reads_between {
         return Err(EditError::DefinedLater {
@@ -273,7 +308,8 @@ fn defined_before(source: &str, from: &str, target: &str) -> Result<String, Edit
         });
     }
     let statement = moved.statement_span.clone();
-    // The separator after the statement goes with it: its newline, or one space on a shared line.
+    // The separator after the statement goes with it: its newline, or one space on a shared
+    // line.
     let end = statement.end + usize::from(source[statement.end..].starts_with(['\n', ' ']));
     let text = format!("{}\n", &source[statement.clone()]);
     let at = outline.definitions[to_at].statement_span.start;
@@ -290,8 +326,8 @@ fn connect(
     from: &str,
 ) -> Result<String, EditError> {
     let source = defined_before(source, from, definition)?;
-    let outline = crate::parse::outline(&source).map_err(syntax)?;
-    let span = argument_span(&outline, definition, argument)?;
+    let outline = outline(&source);
+    let span = argument_of(&outline, definition, argument)?.span.clone();
     Ok(replaced(&source, span, from))
 }
 
@@ -301,173 +337,247 @@ fn disconnect(
     definition: &str,
     argument: usize,
     previous: Option<&str>,
-    environment: &Environment,
+    host: &Host,
 ) -> Result<String, EditError> {
-    let span = argument_span(outline, definition, argument)?;
+    let span = argument_of(outline, definition, argument)?.span.clone();
     let text = match previous {
         Some(text) => text.to_owned(),
         None => {
-            let call = call_of(outline, definition)?;
-            // A function definition's parameter has no declared default.
-            let Some(constant) = environment.constant(&call.head) else {
-                return Ok(replaced(source, span, HOLE));
-            };
-            let parameter =
-                constant
-                    .constant
-                    .parameters
-                    .get(argument)
-                    .ok_or(EditError::NoArgument {
-                        definition: definition.into(),
-                        argument,
-                    })?;
-            default_knob(&parameter.ty, parameter.control.default.as_ref())
+            let head = &call_of(outline, definition)?.head;
+            let parameters = callee_value(head, host)
+                .as_ref()
+                .and_then(defaults)
+                .unwrap_or_default();
+            parameters.get(argument).map_or_else(
+                || HOLE.to_owned(),
+                |(ty, default)| default_knob(ty, default.as_ref()),
+            )
         }
     };
     Ok(replaced(source, span, &text))
 }
 
-/// A parameter's default as a knob.
+/// The value of a name of the core or a module's member `m.f`.
+fn callee_value(callee: &str, host: &Host) -> Option<Term> {
+    match callee.split_once('.') {
+        Some((module, member)) => get(&host.module(module).ok()?, member).ok(),
+        None => core_environment().get(callee).cloned(),
+    }
+}
+
+/// The declared parameters of a module's constant or filter: each type and default.
+fn defaults(value: &Term) -> Option<Vec<(Type, Option<ModuleValue>)>> {
+    let parameters = declared_parameters(value)?;
+    Some(
+        parameters
+            .iter()
+            .map(|p| (p.ty.clone(), p.control.default.clone()))
+            .collect(),
+    )
+}
+
+/// A parameter's default as a knob; a hole without one.
 fn default_knob(ty: &Type, default: Option<&ModuleValue>) -> String {
-    let number = default.and_then(|d| d.numbers().map(|n| n[0]));
-    match (ty, number) {
-        (Type::Nat, Some(x)) => knob(x, true),
-        (Type::Num(_), Some(x)) => knob(x, false),
+    let number = default.and_then(|d| d.numbers().and_then(|n| n.first().copied()));
+    match (ty, number.and_then(|x| literal(x, "0.0"))) {
+        (Type::Num(1), Some(text)) => format!("knob {text}"),
         _ => HOLE.into(),
     }
 }
 
-/// A knob at `value`, written the way the lexer reads it back; a hole for a value with no
-/// literal.
-fn knob(value: f32, whole: bool) -> String {
-    crate::knob::literal(value, whole).map_or_else(|| HOLE.into(), |text| format!("knob {text}"))
-}
-
-/// What an input of base type `ty` is connected to when a node is added: the one given or
-/// definition of that type, if there is exactly one; else a hole. Conservative on purpose: two
-/// candidates, or none, leave the choice to the person.
-fn only_of_type(source: &str, ty: &str, environment: &Environment) -> String {
-    let givens = environment.givens_of_type(ty);
-    let definitions: Vec<String> = editor_graph(source, environment)
-        .map(|graph| {
-            graph
-                .nodes
-                .into_iter()
-                .filter(|node| node.ty == ty && node.key != RESULT)
-                .map(|node| node.key)
-                .collect()
-        })
-        .unwrap_or_default();
-    match (givens.as_slice(), definitions.as_slice()) {
-        ([one], []) | ([], [one]) => one.clone(),
-        _ => HOLE.into(),
-    }
-}
-
-fn add(
-    source: &str,
-    outline: &Outline,
-    callee: &str,
-    environment: &Environment,
-) -> Result<String, EditError> {
-    let constant = environment
-        .constant(callee)
-        .ok_or_else(|| EditError::NoDeclaration(callee.into()))?;
-    let mut arguments = Vec::new();
-    for parameter in &constant.constant.parameters {
-        let argument = match &parameter.ty {
-            Type::Named { name, .. } => only_of_type(source, name, environment),
-            ty => default_knob(ty, parameter.control.default.as_ref()),
-        };
-        let argument = if argument.contains(' ') {
-            format!("({argument})")
-        } else {
-            argument
-        };
-        arguments.push(argument);
-    }
-    let taken = |name: &str| {
-        outline.definitions.iter().any(|d| d.name == name)
-            || environment.lookup(name, 0..0).is_some()
+/// The argument `Add` writes for each parameter of `value`: a module constant's number with a
+/// default a knob at it, a value of a base type the one input or definition of that type if
+/// there is exactly one, else a hole; another function's a hole each.
+fn arguments_for(source: &str, value: &Term, host: &Host) -> Vec<String> {
+    let Some(parameters) = declared_parameters(value) else {
+        return vec![HOLE.to_owned(); arity(value)];
     };
-    let name = (1..)
-        .map(|n| format!("{callee}_{n}"))
-        .find(|n| !taken(n))
-        .expect("a free name");
-    let statement = format!("{name} = {callee} {};", arguments.join(" "));
-    Ok(match outline.definitions.last() {
-        Some(last) => replaced(
-            source,
-            last.statement_span.end..last.statement_span.end,
-            &format!("\n{statement}"),
-        ),
-        None => replaced(
-            source,
-            outline.result.start..outline.result.start,
-            &format!("{statement}\n"),
-        ),
-    })
-}
-
-/// The spans of every use of `name` as a name (not a field after a dot), in the whole source.
-fn uses(source: &str, name: &str) -> Vec<Range<usize>> {
-    let identifier = |c: char| c.is_alphanumeric() || c == '_';
-    source
-        .match_indices(name)
-        .map(|(at, _)| at..at + name.len())
-        .filter(|span| {
-            let before = source[..span.start].chars().next_back();
-            let after = source[span.end..].chars().next();
-            before.is_none_or(|c| !identifier(c) && c != '.')
-                && after.is_none_or(|c| !identifier(c))
-        })
-        .filter(|span| !in_comment(source, span.start))
+    let constant = value
+        .get::<Builtin>()
+        .and_then(|(builtin, _)| module_constant(builtin.primitive.as_ref()));
+    let type_atoms = constant.map_or_else(Vec::new, |c| c.parameter_types.clone());
+    parameters
+        .iter()
+        .enumerate()
+        .map(
+            |(index, parameter)| match type_atoms.get(index).cloned().flatten() {
+                Some(type_atom) => only_of_type(source, &print(&type_atom), host),
+                None => default_knob(&parameter.ty, parameter.control.default.as_ref()),
+            },
+        )
         .collect()
 }
 
-/// Whether `at` is inside a `//` comment.
-fn in_comment(source: &str, at: usize) -> bool {
-    let line_start = source[..at].rfind('\n').map_or(0, |i| i + 1);
-    source[line_start..at].contains("//")
+/// How many arguments a function takes one after another: applied to an unknown of its domain
+/// until it gives no function.
+fn arity(value: &Term) -> usize {
+    let mut identities = Identities::new();
+    let mut function = value.clone();
+    let mut count = 0;
+    while count < MOST_PARAMETERS && is_function(&function) {
+        let next = dom(&function)
+            .ok()
+            .and_then(|d| unknowns(&d, &mut identities).ok())
+            .and_then(|argument| applied(&function, &argument).ok());
+        count += 1;
+        match next {
+            Some(next) => function = next,
+            None => break,
+        }
+    }
+    count
+}
+
+fn is_function(value: &Term) -> bool {
+    let words = alternatives(value);
+    matches!(words.as_slice(), [word] if matches!(word.as_slice(), [atom] if atom.get::<Closure>().is_some() || atom.get::<Builtin>().is_some()))
+}
+
+/// What a parameter of the type printed `ty` is connected to when a node is added: the one
+/// input or definition of that type, if there is exactly one; else a hole. Conservative on
+/// purpose: two candidates, or none, leave the choice to the person.
+fn only_of_type(source: &str, ty: &str, host: &Host) -> String {
+    let Ok(graph) = editor_graph(source, host) else {
+        return HOLE.into();
+    };
+    let outline = outline(source);
+    let candidates: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.ty == ty && node.key != RESULT)
+        .filter_map(|node| match node.key.strip_prefix(crate::editor::GIVEN) {
+            None => Some(node.key.clone()),
+            Some(label) => {
+                let given = node.span.as_ref()?;
+                let holder = outline
+                    .definitions
+                    .iter()
+                    .find(|d| d.value.span.contains(&given.start))?;
+                Some(format!("{}.{label}", holder.name))
+            }
+        })
+        .collect();
+    match candidates.as_slice() {
+        [one] => one.clone(),
+        _ => HOLE.into(),
+    }
+}
+
+fn add(source: &str, outline: &Outline, callee: &str, host: &Host) -> Result<String, EditError> {
+    let value =
+        callee_value(callee, host).ok_or_else(|| EditError::NoDeclaration(callee.into()))?;
+    let arguments: Vec<String> = arguments_for(source, &value, host)
+        .into_iter()
+        .map(|a| match a.contains(' ') {
+            true => format!("({a})"),
+            false => a,
+        })
+        .collect();
+    let base = callee.rsplit('.').next().unwrap_or(callee);
+    let environment = core_environment();
+    let taken = |name: &str| {
+        outline.definitions.iter().any(|d| d.name == name)
+            || outline.uses.iter().any(|u| u.name == name)
+            || environment.contains_key(name)
+    };
+    let name = (1..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|n| !taken(n))
+        .expect("a free name among infinitely many");
+    let statement = match arguments.is_empty() {
+        true => format!("{name} = {callee};"),
+        false => format!("{name} = {callee} {};", arguments.join(" ")),
+    };
+    let added = match (outline.definitions.last(), &outline.provided) {
+        (Some(last), _) => {
+            let end = last.statement_span.end;
+            replaced(source, end..end, &format!("\n{statement}"))
+        }
+        (None, Some(provided)) => {
+            let start = provided.statement_span.start;
+            replaced(source, start..start, &format!("{statement}\n"))
+        }
+        (None, None) => format!("{source}{statement}\n"),
+    };
+    Ok(match callee.split_once('.') {
+        Some((module, _)) if !outline.uses.iter().any(|u| u.name == module) => {
+            with_use(&added, &crate::parse::outline(&added), module)
+        }
+        _ => added,
+    })
+}
+
+/// `source` with `use module;` after its other `use` lines, or else after its header comment.
+fn with_use(source: &str, outline: &Outline, module: &str) -> String {
+    match outline.uses.last() {
+        Some(last) => {
+            let end = last.statement_span.end;
+            replaced(source, end..end, &format!("\nuse {module};"))
+        }
+        None => {
+            let at = after_header(source);
+            replaced(source, at..at, &format!("use {module};\n"))
+        }
+    }
+}
+
+/// Where the file's header ends: after its leading comment lines and the blank lines after
+/// them.
+fn after_header(source: &str) -> usize {
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if !(trimmed.is_empty() || trimmed.starts_with("//")) {
+            break;
+        }
+        at += line.len();
+    }
+    at
 }
 
 fn delete(source: &str, outline: &Outline, definition: &str) -> Result<String, EditError> {
-    let found = outline
-        .definitions
-        .iter()
-        .find(|d| d.name == definition)
-        .ok_or_else(|| EditError::NoDefinition(definition.into()))?;
+    let found = definition_of(outline, definition)?;
     let statement = found.statement_span.clone();
     let end = statement.end + usize::from(source[statement.end..].starts_with('\n'));
-    // Every use of it becomes a hole, then the statement goes: one edit.
-    let uses = crate::parse::uses_of(source, definition).map_err(syntax)?;
+    let cut = statement.start..end;
+    // Every use of it becomes a hole and the statement goes, from the back, so spans stay.
+    let mut spans: Vec<(Range<usize>, &str)> = uses_of(source, definition)
+        .into_iter()
+        .filter(|span| !cut.contains(&span.start))
+        .map(|span| (span, HOLE))
+        .collect();
+    spans.push((cut, ""));
+    spans.sort_by_key(|(span, _)| span.start);
     let mut edited = source.to_owned();
-    let mut cut = Some(statement.start..end);
-    for span in uses.into_iter().rev() {
-        if let Some(statement) = cut.clone().filter(|s| s.start > span.start) {
-            edited.replace_range(statement, "");
-            cut = None;
-        }
-        if !(statement.start..end).contains(&span.start) {
-            edited.replace_range(span, HOLE);
-        }
-    }
-    if let Some(statement) = cut {
-        edited.replace_range(statement, "");
+    for (span, text) in spans.into_iter().rev() {
+        edited.replace_range(span, text);
     }
     Ok(edited)
 }
 
-fn rename(source: &str, outline: &Outline, from: &str, to: &str) -> Result<String, EditError> {
-    if !outline.definitions.iter().any(|d| d.name == from) {
-        return Err(EditError::NoDefinition(from.into()));
+fn rename(
+    source: &str,
+    outline: &Outline,
+    from: &str,
+    to: &str,
+    host: &Host,
+) -> Result<String, EditError> {
+    definition_of(outline, from)?;
+    let is_name = to
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && to.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if !is_name || to == HOLE {
+        return Err(EditError::NotAName(to.into()));
     }
-    if !uses(source, to).is_empty() {
+    let written = names_in(source).iter().any(|n| n == to);
+    let known = core_environment().contains_key(to) || host.names().iter().any(|n| n == to);
+    if written || known {
         return Err(EditError::Taken(to.into()));
     }
-    let spans = crate::parse::uses_of(source, from).map_err(syntax)?;
     let mut edited = source.to_owned();
-    for span in spans.into_iter().rev() {
+    for span in uses_of(source, from).into_iter().rev() {
         edited.replace_range(span, to);
     }
     Ok(edited)
@@ -475,20 +585,18 @@ fn rename(source: &str, outline: &Outline, from: &str, to: &str) -> Result<Strin
 
 fn replace(source: &str, definition: &str, from: &str, with: &str) -> Result<String, EditError> {
     let source = &defined_before(source, with, definition)?;
-    let outline = &crate::parse::outline(source).map_err(syntax)?;
+    let outline = &outline(source);
     let value = match definition == RESULT {
-        true => outline.result.clone(),
-        false => outline
-            .definitions
-            .iter()
-            .find(|d| d.name == definition)
-            .ok_or_else(|| EditError::NoDefinition(definition.into()))?
-            .value_span
-            .clone(),
+        true => outline.provided.as_ref().map(|p| p.value.span.clone()),
+        false => Some(definition_of(outline, definition)?.value.span.clone()),
     };
-    let spans = crate::parse::uses_of(source, from).map_err(syntax)?;
+    let value = value.ok_or_else(|| EditError::NoDefinition(definition.into()))?;
     let mut edited = source.to_owned();
-    for span in spans.into_iter().rev().filter(|s| value.contains(&s.start)) {
+    for span in uses_of(source, from)
+        .into_iter()
+        .rev()
+        .filter(|s| value.contains(&s.start))
+    {
         edited.replace_range(span, with);
     }
     Ok(edited)

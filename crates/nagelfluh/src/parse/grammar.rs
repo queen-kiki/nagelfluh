@@ -30,7 +30,7 @@
 
 use std::ops::Range;
 
-use chumsky::{input::ValueInput, prelude::*};
+use chumsky::{input::ValueInput, prelude::*, recovery::skip_until};
 
 use super::lex::Token;
 
@@ -49,19 +49,31 @@ pub const UNARY_BINDING: u8 = 3;
 
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
-/// `name = value;`.
+/// `name = value;`: the span of the name, of the value, and of the whole statement to its
+/// semicolon. A `use name;` is a statement whose value is `Ast::Use`.
 #[derive(Debug, Clone)]
 pub struct Statement<'s> {
     pub name: &'s str,
     pub span: Span,
     pub value: Ast<'s>,
+    pub value_span: Span,
+    pub whole: Span,
 }
 
-/// A file: its top-level statements, its `use` lines first, and what it provides.
+/// A file: its top-level statements, its `use` lines first, and what it provides, with the
+/// span of the provided term and of the whole `provide` to its semicolon.
 #[derive(Debug, Clone)]
 pub struct File<'s> {
     pub statements: Vec<Statement<'s>>,
-    pub provided: Option<Ast<'s>>,
+    pub provided: Option<Provided<'s>>,
+}
+
+/// `provide term;`.
+#[derive(Debug, Clone)]
+pub struct Provided<'s> {
+    pub term: Ast<'s>,
+    pub span: Span,
+    pub whole: Span,
 }
 
 /// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
@@ -166,31 +178,75 @@ where
     ))
 }
 
-/// A whole file, to the end of the input.
+/// A whole file, to the end of the input. It recovers from an error in a definition's value
+/// by skipping to the definition's semicolon, and from a line that is no definition by
+/// skipping to its semicolon, each an error and no statement; the definitions around it are
+/// parsed as usual (what an editor needs of a file being edited).
 pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, statement) = parsers();
+    let (term, _) = parsers();
     let name = select! { Token::Name(n) => n }.labelled("module name");
     let used = just(Token::Use)
         .ignore_then(name.map_with(|n, e| (n, span(e))))
         .then_ignore(just(Token::Semicolon))
-        .map(|(name, span)| Statement {
+        .map_with(|(name, span), e| Statement {
             name,
             span: span.clone(),
-            value: Ast::Use(name, span),
+            value: Ast::Use(name, span.clone()),
+            value_span: span,
+            whole: self::span(e),
+        });
+    let skipped = any()
+        .and_is(just(Token::Provide).not())
+        .and_is(just(Token::Semicolon).not())
+        .ignored();
+    let recovered_value = term
+        .clone()
+        .map_with(|t, e| (t, span(e)))
+        .recover_with(skip_until(
+            skipped.clone(),
+            just(Token::Semicolon).rewind().ignored(),
+            || (Ast::Nothing, 0..0),
+        ));
+    let statement = name
+        .map_with(|n, e| (n, span(e)))
+        .then_ignore(just(Token::Assign))
+        .then(recovered_value)
+        .then_ignore(just(Token::Semicolon))
+        .map_with(|((name, span), (value, value_span)), e| {
+            Some(Statement {
+                name,
+                span,
+                value,
+                value_span,
+                whole: self::span(e),
+            })
+        });
+    let junk = skipped
+        .repeated()
+        .at_least(1)
+        .then(just(Token::Semicolon))
+        .validate(|_, e, emitter| {
+            emitter.emit(Rich::custom(e.span(), "not a definition"));
+            None
         });
     let provided = just(Token::Provide)
-        .ignore_then(term)
-        .then_ignore(just(Token::Semicolon).or_not());
+        .ignore_then(term.map_with(|t, e| (t, span(e))))
+        .then_ignore(just(Token::Semicolon).or_not())
+        .map_with(|(term, span), e| Provided {
+            term,
+            span,
+            whole: self::span(e),
+        });
     used.repeated()
         .collect::<Vec<_>>()
-        .then(statement.repeated().collect::<Vec<_>>())
+        .then(choice((statement, junk)).repeated().collect::<Vec<_>>())
         .then(provided.or_not())
         .then_ignore(end())
         .map(|((mut statements, defined), provided)| {
-            statements.extend(defined);
+            statements.extend(defined.into_iter().flatten());
             File {
                 statements,
                 provided,
@@ -216,9 +272,15 @@ where
     let statement = name
         .map_with(|n, e| (n, span(e)))
         .then_ignore(just(Token::Assign))
-        .then(term.clone())
+        .then(term.clone().map_with(|t, e| (t, span(e))))
         .then_ignore(just(Token::Semicolon))
-        .map(|((name, span), value)| Statement { name, span, value })
+        .map_with(|((name, span), (value, value_span)), e| Statement {
+            name,
+            span,
+            value,
+            value_span,
+            whole: self::span(e),
+        })
         .labelled("definition")
         .boxed();
     let statements = statement.clone().repeated().collect::<Vec<_>>();

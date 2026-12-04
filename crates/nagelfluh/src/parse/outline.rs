@@ -1,0 +1,500 @@
+//! Where the parts of a file are written, from its syntax tree alone: what an editor rewrites
+//! and shows. Each `use`, each definition (its name, value and whole statement), each argument
+//! of an application, each knob, each hole, the `provide`; a function's parameters and its
+//! inside. `uses_of` finds every use a definition's name reaches. Neither resolves names or
+//! checks, so both work on a file that does not check; on a file that does not parse they see
+//! what the grammar's recovery keeps (`grammar::file_grammar`). Knows the syntax tree and the
+//! tokens; nothing of programs. Over 300 lines: one walk over the syntax tree for the outline
+//! and one for the uses share the spans' arithmetic.
+
+use chumsky::prelude::*;
+
+use super::{
+    SyntaxError,
+    grammar::{self, Ast, Setting, Span, Statement},
+    input,
+    lex::{self, Token},
+    syntax_errors,
+};
+
+/// The outline of a file. `errors` are its grammar's errors; what they skipped is not in it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Outline {
+    pub uses: Vec<OutlineUse>,
+    pub definitions: Vec<OutlineDefinition>,
+    pub provided: Option<OutlineProvide>,
+    pub holes: Vec<Span>,
+    pub knobs: Vec<OutlineKnob>,
+    pub errors: Vec<SyntaxError>,
+}
+
+/// `use name;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineUse {
+    pub name: String,
+    pub name_span: Span,
+    pub statement_span: Span,
+}
+
+/// `name = value;`: the name, the value and the statement from the name to its semicolon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineDefinition {
+    pub name: String,
+    pub name_span: Span,
+    pub statement_span: Span,
+    pub value: OutlineValue,
+}
+
+/// `provide value;`, the whole statement and its value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineProvide {
+    pub statement_span: Span,
+    pub value: OutlineValue,
+}
+
+/// A value as written: its span; the application it is, when it is one application of a name
+/// or a module's member; the function it is, when it is one; the names it reads that it does
+/// not bind itself, in order, once each; the knobs in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineValue {
+    pub span: Span,
+    pub call: Option<Call>,
+    pub function: Option<OutlineFunction>,
+    pub reads: Vec<String>,
+    pub knobs: Vec<OutlineKnob>,
+}
+
+/// A name, or a module's member `m.f`, applied to arguments written one after another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    /// As written: `clamp`, `sdf.box`.
+    pub head: String,
+    pub head_span: Span,
+    pub arguments: Vec<Argument>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Argument {
+    pub span: Span,
+    pub form: ArgumentForm,
+}
+
+/// What an argument is written as.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArgumentForm {
+    Name(String),
+    Knob(OutlineKnob),
+    Number(f64),
+    Hole,
+    /// Anything larger.
+    Expression,
+}
+
+/// `knob 0.3 (max: 1.0)`: its value, the span of the number, and the settings as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineKnob {
+    pub value: f64,
+    pub span: Span,
+    pub settings: Vec<(String, Setting)>,
+}
+
+/// A function: its parameters, outermost first, its definitions inside and its result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineFunction {
+    pub parameters: Vec<OutlineParameter>,
+    pub definitions: Vec<OutlineDefinition>,
+    pub result: Box<OutlineValue>,
+}
+
+/// A parameter and, when it has one, the span of its domain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineParameter {
+    pub name: String,
+    pub domain: Option<Span>,
+}
+
+/// The outline of `source`.
+pub fn outline(source: &str) -> Outline {
+    let (file, errors) = grammar::file_grammar()
+        .parse(input(source))
+        .into_output_errors();
+    let mut outline = Outline {
+        errors: syntax_errors(errors),
+        ..Outline::default()
+    };
+    let Some(file) = file else {
+        return outline;
+    };
+    let writer = Writer { source };
+    for statement in &file.statements {
+        match &statement.value {
+            Ast::Use(name, span) => outline.uses.push(OutlineUse {
+                name: (*name).to_owned(),
+                name_span: span.clone(),
+                statement_span: statement.whole.clone(),
+            }),
+            _ => outline.definitions.push(writer.definition(statement)),
+        }
+        collect_leaves(&statement.value, &mut outline.holes, &mut outline.knobs);
+    }
+    if let Some(provided) = &file.provided {
+        outline.provided = Some(OutlineProvide {
+            statement_span: provided.whole.clone(),
+            value: writer.value(&provided.term, provided.span.clone()),
+        });
+        collect_leaves(&provided.term, &mut outline.holes, &mut outline.knobs);
+    }
+    outline
+}
+
+/// Builds the outline's parts; knows the source for spans the tree does not keep.
+struct Writer<'a> {
+    source: &'a str,
+}
+
+impl Writer<'_> {
+    fn definition(&self, statement: &Statement) -> OutlineDefinition {
+        OutlineDefinition {
+            name: statement.name.to_owned(),
+            name_span: statement.span.clone(),
+            statement_span: statement.whole.clone(),
+            value: self.value(&statement.value, statement.value_span.clone()),
+        }
+    }
+
+    fn value(&self, ast: &Ast, span: Span) -> OutlineValue {
+        let mut knobs = Vec::new();
+        collect_leaves(ast, &mut Vec::new(), &mut knobs);
+        let mut reads = Vec::new();
+        free_names(ast, &mut Vec::new(), &mut reads);
+        OutlineValue {
+            call: self.call(ast),
+            function: self.function(ast, &span),
+            reads,
+            knobs,
+            span,
+        }
+    }
+
+    /// The call `ast` is: a name or `m.f` applied to arguments one after another. An argument's
+    /// span runs from the end of what is before it to the end of its application, trimmed.
+    fn call(&self, ast: &Ast) -> Option<Call> {
+        let mut applications = Vec::new();
+        let mut head = ast;
+        while let Ast::Apply(function, argument, span) = head {
+            applications.push((argument.as_ref(), span.end));
+            head = function;
+        }
+        if applications.is_empty() {
+            return None;
+        }
+        let head_span = match head {
+            Ast::Name(_, span) => span.clone(),
+            Ast::Get(inside, _, None, span) if matches!(**inside, Ast::Name(..)) => span.clone(),
+            _ => return None,
+        };
+        let mut before = head_span.end;
+        let mut arguments = Vec::new();
+        for (argument, end) in applications.into_iter().rev() {
+            let span = self.trimmed(before..end);
+            before = end;
+            arguments.push(Argument {
+                form: argument_form(argument),
+                span,
+            });
+        }
+        Some(Call {
+            head: self.source[head_span.clone()].to_owned(),
+            head_span,
+            arguments,
+        })
+    }
+
+    /// The function `ast` is: its lambdas' parameters, then the definitions of the innermost
+    /// body and its result, which is written after them.
+    fn function(&self, ast: &Ast, span: &Span) -> Option<OutlineFunction> {
+        let mut parameters = Vec::new();
+        let mut body = ast;
+        let mut lambda_span = span.clone();
+        while let Ast::Lambda {
+            parameter,
+            domain,
+            body: inside,
+            span,
+        } = body
+        {
+            parameters.push(OutlineParameter {
+                name: (*parameter).to_owned(),
+                domain: domain.as_deref().and_then(|d| self.domain_span(d, span)),
+            });
+            lambda_span = span.clone();
+            body = inside;
+        }
+        if parameters.is_empty() {
+            return None;
+        }
+        let mut definitions = Vec::new();
+        let mut result_start = self.after_fat_arrow(&lambda_span);
+        while let Ast::Define(statement, rest) = body {
+            definitions.push(self.definition(statement));
+            result_start = statement.whole.end;
+            body = rest;
+        }
+        let result_span = self.trimmed(result_start..lambda_span.end);
+        Some(OutlineFunction {
+            parameters,
+            definitions,
+            result: Box::new(self.value(body, result_span)),
+        })
+    }
+
+    /// The span of a lambda's domain: between its `::` and the `)` closing its binder.
+    fn domain_span(&self, _domain: &Ast, lambda: &Span) -> Option<Span> {
+        let tokens = self.tokens(lambda);
+        let colons = tokens.iter().position(|(t, _)| *t == Token::DoubleColon)?;
+        let mut depth = 0usize;
+        for (token, span) in &tokens[colons + 1..] {
+            match token {
+                Token::Open => depth += 1,
+                Token::Close if depth == 0 => {
+                    return Some(self.trimmed(tokens[colons].1.end..span.start));
+                }
+                Token::Close => depth -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Where the body of the lambda written at `lambda` starts: after its first `=>` outside
+    /// parentheses.
+    fn after_fat_arrow(&self, lambda: &Span) -> usize {
+        let mut depth = 0usize;
+        for (token, span) in self.tokens(lambda) {
+            match token {
+                Token::Open => depth += 1,
+                Token::Close => depth = depth.saturating_sub(1),
+                Token::FatArrow if depth == 0 => return span.end,
+                _ => {}
+            }
+        }
+        lambda.start
+    }
+
+    /// The tokens written in `span`, with spans in the whole source.
+    fn tokens(&self, span: &Span) -> Vec<(Token<'_>, Span)> {
+        lex::tokens(&self.source[span.clone()])
+            .map(|(token, at)| (token, span.start + at.start..span.start + at.end))
+            .collect()
+    }
+
+    /// `span` without the white space at its ends.
+    fn trimmed(&self, span: Span) -> Span {
+        let text = &self.source[span.clone()];
+        let start = span.start + (text.len() - text.trim_start().len());
+        let end = span.end - (text.len() - text.trim_end().len());
+        start..end.max(start)
+    }
+}
+
+fn argument_form(argument: &Ast) -> ArgumentForm {
+    match argument {
+        Ast::Name(name, _) => ArgumentForm::Name((*name).to_owned()),
+        Ast::Knob {
+            value,
+            span,
+            settings,
+        } => ArgumentForm::Knob(knob(*value, span, settings)),
+        Ast::Number(x) => ArgumentForm::Number(*x),
+        Ast::Hole(_) => ArgumentForm::Hole,
+        _ => ArgumentForm::Expression,
+    }
+}
+
+fn knob(value: f64, span: &Span, settings: &[(&str, Setting)]) -> OutlineKnob {
+    OutlineKnob {
+        value,
+        span: span.clone(),
+        settings: settings
+            .iter()
+            .map(|(name, setting)| ((*name).to_owned(), setting.clone()))
+            .collect(),
+    }
+}
+
+/// The parts of `ast`, each once.
+fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
+    match ast {
+        Ast::Number(_)
+        | Ast::Text(_)
+        | Ast::Name(..)
+        | Ast::Bare(_)
+        | Ast::Nothing
+        | Ast::Unit
+        | Ast::Boxed(None)
+        | Ast::Universe(_)
+        | Ast::Use(..)
+        | Ast::Hole(_)
+        | Ast::Knob { .. } => Vec::new(),
+        Ast::Boxed(Some(a))
+        | Ast::Lift(a)
+        | Ast::Given(a, _)
+        | Ast::Project(a, _, _)
+        | Ast::Get(a, _, _, _)
+        | Ast::Field(_, a, _) => vec![a],
+        Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
+        Ast::Arrow {
+            domain, codomain, ..
+        } => vec![domain, codomain],
+        Ast::Apply(a, b, _) | Ast::Ascribe(a, b, _) => vec![a, b],
+        Ast::Operator(_, _, parts) | Ast::Tuple(parts) | Ast::Sum(parts) => parts.iter().collect(),
+        Ast::Define(statement, body) => vec![&statement.value, body],
+    }
+}
+
+/// Every hole and knob in `ast`, in order.
+fn collect_leaves(ast: &Ast, holes: &mut Vec<Span>, knobs: &mut Vec<OutlineKnob>) {
+    match ast {
+        Ast::Hole(span) => holes.push(span.clone()),
+        Ast::Knob {
+            value,
+            span,
+            settings,
+        } => knobs.push(knob(*value, span, settings)),
+        _ => children(ast)
+            .into_iter()
+            .for_each(|c| collect_leaves(c, holes, knobs)),
+    }
+}
+
+/// The names `ast` reads that it does not bind, in order, each once; `bound` holds the names
+/// bound around the part being walked.
+fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String>) {
+    let under = |name: &'s str, inside: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<_>| {
+        bound.push(name);
+        free_names(inside, bound, into);
+        bound.pop();
+    };
+    match ast {
+        Ast::Name(name, _) => {
+            if !bound.contains(name) && !into.iter().any(|n| n == name) {
+                into.push((*name).to_owned());
+            }
+        }
+        Ast::Lambda {
+            parameter,
+            domain,
+            body,
+            ..
+        } => {
+            if let Some(domain) = domain {
+                free_names(domain, bound, into);
+            }
+            under(parameter, body, bound, into);
+        }
+        Ast::Arrow {
+            parameter,
+            domain,
+            codomain,
+            ..
+        } => {
+            free_names(domain, bound, into);
+            under(parameter.unwrap_or(""), codomain, bound, into);
+        }
+        Ast::Define(statement, body) => {
+            free_names(&statement.value, bound, into);
+            under(statement.name, body, bound, into);
+        }
+        _ => children(ast)
+            .into_iter()
+            .for_each(|c| free_names(c, bound, into)),
+    }
+}
+
+/// Where the top-level definition `name` is written, its name, and every use it reaches, in
+/// order: not a parameter, an inner definition or a later definition of the same name, nor a
+/// label or a lookup after a dot. Empty when no top-level definition has that name. Works on
+/// what the grammar's recovery keeps of a file that does not parse.
+pub fn uses_of(source: &str, name: &str) -> Vec<Span> {
+    let (file, _) = grammar::file_grammar()
+        .parse(input(source))
+        .into_output_errors();
+    let Some(file) = file else {
+        return Vec::new();
+    };
+    let mut uses = Vec::new();
+    let mut found = false;
+    for statement in &file.statements {
+        if found {
+            reached(&statement.value, name, &mut uses);
+            if statement.name == name {
+                return uses;
+            }
+        } else if statement.name == name && !matches!(statement.value, Ast::Use(..)) {
+            found = true;
+            uses.push(statement.span.clone());
+        }
+    }
+    if let (true, Some(provided)) = (found, &file.provided) {
+        reached(&provided.term, name, &mut uses);
+    }
+    uses
+}
+
+/// The uses of `name` in `ast` that are not hidden by a binder of the same name inside it.
+fn reached(ast: &Ast, name: &str, into: &mut Vec<Span>) {
+    match ast {
+        Ast::Name(found, span) if *found == name => into.push(span.clone()),
+        Ast::Lambda {
+            parameter,
+            domain,
+            body,
+            ..
+        } => {
+            if let Some(domain) = domain {
+                reached(domain, name, into);
+            }
+            if *parameter != name {
+                reached(body, name, into);
+            }
+        }
+        Ast::Arrow {
+            parameter,
+            domain,
+            codomain,
+            ..
+        } => {
+            reached(domain, name, into);
+            if *parameter != Some(name) {
+                reached(codomain, name, into);
+            }
+        }
+        Ast::Define(statement, body) => {
+            reached(&statement.value, name, into);
+            if statement.name != name {
+                reached(body, name, into);
+            }
+        }
+        _ => children(ast)
+            .into_iter()
+            .for_each(|c| reached(c, name, into)),
+    }
+}
+
+/// Every name written in `source` as a name, as the lexer reads it: definitions, uses,
+/// parameters and names read; not a label (`l: e`) nor a member or label after a dot.
+pub fn names_in(source: &str) -> Vec<String> {
+    let tokens: Vec<Token> = lex::tokens(source).map(|(token, _)| token).collect();
+    let mut names = Vec::new();
+    for (position, token) in tokens.iter().enumerate() {
+        let Token::Name(name) = token else {
+            continue;
+        };
+        let after_dot = position > 0 && tokens[position - 1] == Token::Dot;
+        let label = tokens.get(position + 1) == Some(&Token::Colon);
+        if !after_dot && !label {
+            names.push((*name).to_owned());
+        }
+    }
+    names
+}

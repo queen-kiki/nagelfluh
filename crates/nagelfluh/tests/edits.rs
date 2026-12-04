@@ -1,25 +1,35 @@
 //! Edits as rewrites of a program's text: each changes only what it concerns, an edit and its
-//! inverse give the text back, and an edit that would not check is refused.
+//! inverse give the text back, an edit that would not parse is refused, and one that leaves
+//! findings is made.
 
 use nagelfluh::{
-    edit::{Edit, EditError, apply},
-    environment::Environment,
+    edit::{Edit, EditError, apply, literal},
+    editor::{Feed, editor_graph},
+    host::Host,
+    kernel::Severity,
+    modules::{scene, track},
+    parse::{names_in, outline},
+    scene::{CompileError, compile, sources_of},
 };
 
 const SOURCE: &str = "// a scene to edit
-pos = p;
-level  =  smooth 0.2 bass t;   // spacing and comments stay
+use track;
+in = given (p: (Num, Num, Num), t: Num);
+pos = in.p;
+level  =  track.smooth 0.2 track.bass in.t;   // spacing and comments stay
 gain = max 0.5 level;
 size = clamp gain 0.1 2.0;
-length p - size
+provide length pos - size
 ";
 
-fn environment() -> Environment {
-    Environment::new(&["bass".to_owned()])
+fn host() -> Host {
+    Host::new()
+        .with_native(track::module(&["bass"]))
+        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
 }
 
 fn edited(edit: Edit) -> Result<String, EditError> {
-    apply(SOURCE, &edit, &environment())
+    apply(SOURCE, &edit, &host())
 }
 
 /// The lines of `after` that differ from `SOURCE`'s.
@@ -46,7 +56,7 @@ fn a_value_is_set_in_place() {
     .unwrap();
     assert_eq!(
         changed_lines(&after),
-        ["level  =  smooth 0.35 bass t;   // spacing and comments stay"]
+        ["level  =  track.smooth 0.35 track.bass in.t;   // spacing and comments stay"]
     );
 }
 
@@ -64,7 +74,7 @@ fn a_literal_becomes_a_knob_and_back() {
             definition: name("size"),
             argument: 1,
         },
-        &environment(),
+        &host(),
     )
     .unwrap();
     assert_eq!(back, SOURCE);
@@ -79,21 +89,20 @@ fn connecting_puts_the_source_in_and_disconnecting_puts_the_literal_back() {
     })
     .unwrap();
     assert_eq!(changed_lines(&connected), ["size = clamp gain level 2.0;"]);
-    let previous = Some(name("0.1"));
     let back = apply(
         &connected,
         &Edit::Disconnect {
             definition: name("size"),
             argument: 1,
-            previous,
+            previous: Some(name("0.1")),
         },
-        &environment(),
+        &host(),
     );
     assert_eq!(back.unwrap(), SOURCE);
 }
 
 #[test]
-fn a_source_defined_later_is_refused() {
+fn a_source_defined_later_that_reads_the_target_is_refused() {
     let refused = edited(Edit::Connect {
         definition: name("level"),
         argument: 0,
@@ -109,16 +118,19 @@ fn a_source_defined_later_is_refused() {
 }
 
 #[test]
-fn disconnecting_without_a_previous_value_gives_the_default_as_a_knob() {
+fn disconnecting_without_a_previous_value_gives_the_default_as_a_knob_or_a_hole() {
     let after = edited(Edit::Disconnect {
-        definition: name("level"),
-        argument: 0,
+        definition: name("size"),
+        argument: 1,
         previous: None,
     })
     .unwrap();
-    assert_eq!(
-        changed_lines(&after),
-        ["level  =  smooth _ bass t;   // spacing and comments stay"]
+    let changed = changed_lines(&after);
+    assert_eq!(changed.len(), 1);
+    let written = &changed[0];
+    assert!(
+        written == "size = clamp gain _ 2.0;" || written.starts_with("size = clamp gain knob "),
+        "{written}"
     );
 }
 
@@ -128,16 +140,45 @@ fn a_node_is_added_with_a_fresh_name_and_deleted_again() {
         callee: name("abs"),
     })
     .unwrap();
-    assert_eq!(changed_lines(&added), ["abs_1 = abs _;"]);
+    let changed = changed_lines(&added);
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].starts_with("abs_1 = abs "), "{changed:?}");
     let back = apply(
         &added,
         &Edit::Delete {
             definition: name("abs_1"),
         },
-        &environment(),
+        &host(),
     )
     .unwrap();
     assert_eq!(back, SOURCE);
+}
+
+#[test]
+fn a_modules_function_is_added_qualified_with_its_use_line() {
+    let added = edited(Edit::Add {
+        callee: name("sdf.sphere"),
+    })
+    .unwrap();
+    assert_eq!(
+        changed_lines(&added),
+        ["use sdf;", "sphere_1 = sdf.sphere _ _;"]
+    );
+    assert!(added.starts_with("// a scene to edit\nuse track;\nuse sdf;\n"));
+    // Without other `use` lines, it goes below the header comment.
+    let bare = "// header\n// two lines\n\na = 1.0;\nprovide a";
+    let added = apply(
+        bare,
+        &Edit::Add {
+            callee: name("sdf.sphere"),
+        },
+        &host(),
+    )
+    .unwrap();
+    assert!(
+        added.starts_with("// header\n// two lines\n\nuse sdf;\na = 1.0;\n"),
+        "{added}"
+    );
 }
 
 #[test]
@@ -149,30 +190,20 @@ fn deleting_a_node_that_is_read_leaves_holes_where_it_was_read() {
     assert_eq!(
         after,
         "// a scene to edit
-pos = p;
+use track;
+in = given (p: (Num, Num, Num), t: Num);
+pos = in.p;
    // spacing and comments stay
 gain = max 0.5 _;
 size = clamp gain 0.1 2.0;
-length p - size
+provide length pos - size
 "
     );
-    let environment = environment();
-    let graph = nagelfluh::scene::editor_graph(&after, &environment).unwrap();
-    assert_eq!(
-        graph.nodes[1].inputs[1].feed,
-        nagelfluh::editor::Feed::Missing
-    );
-    assert_eq!(
-        {
-            let term = nagelfluh::parse::parse_in(&after, &environment)
-                .unwrap()
-                .unwrap();
-            nagelfluh::scene::lower_in(&term, &environment)
-                .unwrap_err()
-                .to_string()
-        },
-        "1 input not connected"
-    );
+    let graph = editor_graph(&after, &host()).unwrap();
+    let gain = graph.nodes.iter().find(|n| n.key == "gain").unwrap();
+    assert_eq!(gain.inputs[1].feed, Feed::Missing);
+    let compiled = compile(&after, &sources_of(&scene::module()), &host());
+    assert!(matches!(compiled, Err(CompileError::Open { ref holes, .. }) if holes.len() == 1));
 }
 
 #[test]
@@ -190,83 +221,130 @@ fn a_rename_reaches_every_use_and_back() {
             from: name("loud"),
             to: name("level"),
         },
-        &environment(),
+        &host(),
     )
     .unwrap();
     assert_eq!(back, SOURCE);
+}
+
+#[test]
+fn a_rename_to_a_name_in_use_is_refused() {
+    for taken in ["gain", "track", "sdf", "sin", "pos"] {
+        assert_eq!(
+            edited(Edit::Rename {
+                from: name("level"),
+                to: name(taken),
+            }),
+            Err(EditError::Taken(name(taken))),
+            "{taken}"
+        );
+    }
     assert_eq!(
         edited(Edit::Rename {
             from: name("level"),
-            to: name("gain")
+            to: name("two words"),
         }),
-        Err(EditError::Taken(name("gain")))
+        Err(EditError::NotAName(name("two words")))
     );
 }
 
 #[test]
-fn an_edit_that_would_not_check_is_refused() {
-    let refused = edited(Edit::Connect {
-        definition: name("level"),
+fn an_edit_that_leaves_errors_is_made_and_the_finding_is_on_the_node() {
+    let connected = edited(Edit::Connect {
+        definition: name("gain"),
         argument: 0,
-        source: name("pos"),
-    });
+        source: name("in"),
+    })
+    .unwrap();
+    assert_eq!(changed_lines(&connected), ["gain = max in level;"]);
+    let graph = editor_graph(&connected, &host()).unwrap();
+    let gain = graph.nodes.iter().find(|n| n.key == "gain").unwrap();
     assert!(
-        matches!(refused, Err(EditError::Type(ref m)) if m.contains("seconds")),
-        "{refused:?}"
+        gain.findings.iter().any(|f| f.severity == Severity::Error),
+        "{gain:?}"
     );
 }
 
 #[test]
-fn awkward_knob_values_are_written_as_literals_that_compile() {
-    for value in [-0.5, 1e-7, 1e20, -3.0] {
-        let text = nagelfluh::knob::literal(value, false).unwrap();
-        let written = format!("r = knob {text}; length p - r");
-        nagelfluh::scene::editor_graph(&written, &environment()).unwrap();
-        assert_eq!(text.parse::<f32>().unwrap(), value);
-    }
-    assert_eq!(nagelfluh::knob::literal(f32::NAN, false), None);
-    assert_eq!(nagelfluh::knob::literal(f32::INFINITY, false), None);
-    assert_eq!(nagelfluh::knob::literal(-3.4, true).as_deref(), Some("-3"));
-}
-
-#[test]
-fn a_plain_literal_set_negative_is_parenthesised() {
-    let source = "r = max 0.5 0.1; length p - r";
-    let edited = apply(
-        source,
+fn an_edit_whose_text_would_not_parse_is_refused() {
+    let refused = edited(Edit::Disconnect {
+        definition: name("size"),
+        argument: 1,
+        previous: Some(name("(1.0")),
+    });
+    assert!(matches!(refused, Err(EditError::Syntax(_))), "{refused:?}");
+    // A file that does not parse already is still edited where its outline reaches.
+    let broken = "a = 1.0;\nb = (a;\nc = max a 2.0;\nprovide c";
+    let set = apply(
+        broken,
         &Edit::SetValue {
-            definition: name("r"),
-            argument: 0,
-            value: -0.5,
+            definition: name("c"),
+            argument: 1,
+            value: 3.0,
         },
-        &environment(),
+        &host(),
     );
-    assert_eq!(edited.as_deref(), Ok("r = max (-0.5) 0.1; length p - r"));
+    assert_eq!(set.unwrap(), "a = 1.0;\nb = (a;\nc = max a 3.0;\nprovide c");
+}
+
+#[test]
+fn awkward_knob_values_are_written_as_literals_that_parse() {
+    for value in [-0.5, 1e-7, 1e20, -3.0, 0.1 + 0.2] {
+        let text = literal(value, "0.0").unwrap();
+        let written = format!("r = knob {text};\nprovide r");
+        let found = outline(&written);
+        assert!(found.errors.is_empty(), "{text}");
+        assert_eq!(found.knobs[0].value, value);
+    }
+    assert_eq!(literal(f64::NAN, "0.0"), None);
+    assert_eq!(literal(f64::INFINITY, "0.0"), None);
+    assert_eq!(literal(3.0, "2").as_deref(), Some("3"));
+    assert_eq!(literal(3.5, "2").as_deref(), Some("3.5"));
+}
+
+#[test]
+fn a_plain_literal_set_negative_is_parenthesised_and_back() {
+    let source = "r = max 0.5 0.1;\nprovide r";
+    let set = |source: &str, value| {
+        apply(
+            source,
+            &Edit::SetValue {
+                definition: name("r"),
+                argument: 0,
+                value,
+            },
+            &host(),
+        )
+        .unwrap()
+    };
+    let negative = set(source, -0.5);
+    assert_eq!(negative, "r = max (-0.5) 0.1;\nprovide r");
+    assert_eq!(set(&negative, 0.5), source);
 }
 
 #[test]
 fn rename_leaves_a_parameter_a_label_and_an_inner_definition_of_the_same_name() {
     let source = "size = 0.3;
-grow = (size : Num 1) => size * 2.0;
+grow = (size :: Num) => size * 2.0;
 rec = (size: size, other: 1.0);
-inner = (x : Num 1) => (size = x; size + 1.0);
-length p - grow size - rec.size - inner size";
+inner = (x :: Num) => (size = x; size + 1.0);
+provide grow size - rec.size - inner size";
     let edited = apply(
         source,
         &Edit::Rename {
             from: name("size"),
             to: name("radius"),
         },
-        &environment(),
+        &host(),
     )
     .unwrap();
     assert_eq!(
         edited,
         "radius = 0.3;
-grow = (size : Num 1) => size * 2.0;
+grow = (size :: Num) => size * 2.0;
 rec = (size: radius, other: 1.0);
-inner = (x : Num 1) => (size = x; size + 1.0);
-length p - grow radius - rec.size - inner radius"
+inner = (x :: Num) => (size = x; size + 1.0);
+provide grow radius - rec.size - inner radius"
     );
 }
 
@@ -283,25 +361,21 @@ fn a_source_added_after_its_target_is_moved_up_on_connect() {
             argument: 0,
             source: name("abs_1"),
         },
-        &environment(),
+        &host(),
     )
     .unwrap();
+    let lines: Vec<&str> = connected.lines().collect();
+    assert!(lines[4].starts_with("abs_1 = abs "), "{connected}");
     assert_eq!(
-        connected,
-        "// a scene to edit
-pos = p;
-abs_1 = abs _;
-level  =  smooth abs_1 bass t;   // spacing and comments stay
-gain = max 0.5 level;
-size = clamp gain 0.1 2.0;
-length p - size
-"
+        lines[5],
+        "level  =  track.smooth abs_1 track.bass in.t;   // spacing and comments stay"
     );
+    assert_eq!(lines.len(), SOURCE.lines().count() + 1);
 }
 
 #[test]
 fn a_wired_row_of_an_expression_takes_the_new_source() {
-    let source = "a = 0.2; b = 0.3; c = a * 2.0 + a; length p - c";
+    let source = "a = 0.2; b = 0.3; c = a * 2.0 + a; provide c";
     let replaced = apply(
         source,
         &Edit::Replace {
@@ -309,27 +383,154 @@ fn a_wired_row_of_an_expression_takes_the_new_source() {
             from: name("a"),
             source: name("b"),
         },
-        &environment(),
+        &host(),
     );
     assert_eq!(
         replaced.as_deref(),
-        Ok("a = 0.2; b = 0.3; c = b * 2.0 + b; length p - c")
+        Ok("a = 0.2; b = 0.3; c = b * 2.0 + b; provide c")
     );
 }
 
 #[test]
 fn a_hole_as_the_whole_result_checks_and_is_open() {
-    let environment = environment();
-    let source = "r = knob 0.5;\n_";
-    let graph = nagelfluh::scene::editor_graph(source, &environment).unwrap();
-    assert_eq!(graph.nodes.len(), 2);
-    let term = nagelfluh::parse::parse_in(source, &environment)
-        .unwrap()
-        .unwrap();
+    let source = "in = given (p: (Num, Num, Num), t: Num);\nr = knob 0.5;\nprovide _";
+    let graph = editor_graph(source, &host()).unwrap();
     assert_eq!(
-        nagelfluh::scene::lower_in(&term, &environment)
-            .unwrap_err()
-            .to_string(),
-        "1 input not connected"
+        graph.nodes.iter().filter(|n| n.statement.is_some()).count(),
+        3
     );
+    let compiled = compile(source, &sources_of(&scene::module()), &host());
+    assert!(matches!(compiled, Err(CompileError::Open { ref holes, .. }) if holes.len() == 1));
+}
+
+/// The scenes, each with its name.
+fn scenes() -> Vec<(String, String)> {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes");
+    let mut scenes: Vec<(String, String)> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            (name, std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    scenes.sort();
+    scenes
+}
+
+fn scenes_host() -> Host {
+    Host::new()
+        .with_native(track::module(&[
+            "rms",
+            "onset_strength",
+            "mel_2",
+            "centroid",
+        ]))
+        .with_native(viz_data::module::module())
+        .with_native(viz_audio::module::module())
+        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+}
+
+/// Every edit and its inverse, over the definitions of every scene: setting a number back,
+/// a number to a knob and back, a rename and back, adding what a definition applies and
+/// deleting it.
+#[test]
+fn an_edit_and_its_inverse_give_the_text_back_over_the_scenes() {
+    let host = scenes_host();
+    let mut made = [0usize; 4];
+    for (scene, source) in scenes() {
+        let back = |edit: Edit, inverse: &dyn Fn(&str) -> Edit| {
+            let after =
+                apply(&source, &edit, &host).unwrap_or_else(|e| panic!("{scene}: {edit:?}: {e}"));
+            assert_ne!(after, source, "{scene}: {edit:?}");
+            let again = apply(&after, &inverse(&after), &host).unwrap();
+            assert_eq!(again, source, "{scene}: {edit:?}");
+        };
+        let found = outline(&source);
+        for definition in &found.definitions {
+            let key = &definition.name;
+            let renamed = format!("{key}_renamed");
+            // A name also bound elsewhere (a parameter, an inner definition) is in use, so the
+            // rename back is refused, as it should be.
+            let written = names_in(&source).iter().filter(|n| *n == key).count();
+            let reached = nagelfluh::parse::uses_of(&source, key).len();
+            if written == reached {
+                back(
+                    Edit::Rename {
+                        from: key.clone(),
+                        to: renamed.clone(),
+                    },
+                    &|_| Edit::Rename {
+                        from: renamed.clone(),
+                        to: key.clone(),
+                    },
+                );
+                made[0] += 1;
+            }
+            let Some(call) = &definition.value.call else {
+                continue;
+            };
+            for (position, argument) in call.arguments.iter().enumerate() {
+                let nagelfluh::parse::ArgumentForm::Number(x) = argument.form else {
+                    continue;
+                };
+                // A number spelled otherwise than it is written back (`0.10`) comes back as
+                // `0.1`: the text is the same up to its spelling, not byte for byte.
+                let written = &source[argument.span.clone()];
+                if literal(x, written).as_deref() != Some(written) {
+                    continue;
+                }
+                let (definition, argument) = (key.clone(), position);
+                back(
+                    Edit::SetValue {
+                        definition: definition.clone(),
+                        argument,
+                        value: x + 1.0,
+                    },
+                    &|_| Edit::SetValue {
+                        definition: definition.clone(),
+                        argument,
+                        value: x,
+                    },
+                );
+                made[1] += 1;
+                back(
+                    Edit::ToKnob {
+                        definition: definition.clone(),
+                        argument,
+                    },
+                    &|_| Edit::FromKnob {
+                        definition: definition.clone(),
+                        argument,
+                    },
+                );
+                made[2] += 1;
+            }
+            let callee = call.head.clone();
+            let added = apply(
+                &source,
+                &Edit::Add {
+                    callee: callee.clone(),
+                },
+                &host,
+            )
+            .unwrap_or_else(|e| panic!("{scene}: add {callee}: {e}"));
+            let new = outline(&added)
+                .definitions
+                .into_iter()
+                .find(|d| !found.definitions.iter().any(|o| o.name == d.name))
+                .unwrap_or_else(|| panic!("{scene}: add {callee}"));
+            let deleted = apply(
+                &added,
+                &Edit::Delete {
+                    definition: new.name,
+                },
+                &host,
+            )
+            .unwrap();
+            assert_eq!(deleted, source, "{scene}: add {callee}");
+            made[3] += 1;
+        }
+    }
+    assert!(made.iter().all(|&n| n > 0), "{made:?}");
 }

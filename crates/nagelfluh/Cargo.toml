@@ -90,6 +90,14 @@ name = "tracks"
 path = "tests/tracks.rs"
 
 [[test]]
+name = "editor"
+path = "tests/editor.rs"
+
+[[test]]
+name = "edits"
+path = "tests/edits.rs"
+
+[[test]]
 name = "instances"
 path = "tests/instances.rs"
 

@@ -3,11 +3,13 @@
 //! (`grammar.rs`, which holds the grammar), `resolve.rs` turns names into de Bruijn indices
 //! and the environment's values. `print.rs` writes values so they read back where that is
 //! possible; `supply.rs` runs a parsed program on values, types or unknowns of its givens;
-//! `render.rs` renders errors and findings with ariadne, the one place that makes text of them.
+//! `render.rs` renders errors and findings with ariadne, the one place that makes text of them;
+//! `outline.rs` gives the spans an editor rewrites, from the syntax tree alone.
 //! Knows the kernel; the kernel knows nothing of it.
 
 mod grammar;
 mod lex;
+mod outline;
 mod print;
 mod render;
 mod resolve;
@@ -28,7 +30,11 @@ use crate::{
     modules::arithmetic,
 };
 
-pub use grammar::Span;
+pub use grammar::{Setting, Span};
+pub use outline::{
+    Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob,
+    OutlineParameter, OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of,
+};
 pub use print::print;
 pub use render::{message, render_errors, render_findings};
 pub use supply::{Supply, SupplyError, evaluate_parsed, unknowns_of_givens};
@@ -186,12 +192,49 @@ pub fn parse_file(
         });
         return Err(errors);
     };
-    let ast = grammar::definitions(file.statements, provided);
+    let ast = grammar::definitions(file.statements, provided.term);
     match resolved(&ast, environment, Some(host)) {
         Ok(parsed) if errors.is_empty() => Ok(parsed),
         Ok(_) => Err(errors),
         Err(more) => Err(errors.into_iter().chain(more).collect()),
     }
+}
+
+/// `parse_file` going on past its errors, for an editor: the program as far as the grammar's
+/// recovery keeps it, a name not bound, a value that did not parse and a missing `provide`
+/// each `!`, and every error. `None` when the grammar keeps nothing of the file.
+pub fn parse_file_recovering(
+    source: &str,
+    environment: &Environment,
+    host: &Host,
+) -> (Option<Parsed>, Vec<SyntaxError>) {
+    let (file, errors) = grammar::file_grammar()
+        .parse(input(source))
+        .into_output_errors();
+    let mut errors = syntax_errors(errors);
+    let Some(file) = file else {
+        return (None, errors);
+    };
+    errors.extend(defined_twice(&file.statements));
+    let provided = match file.provided {
+        Some(provided) => provided.term,
+        None => {
+            errors.push(SyntaxError::NoProvide {
+                span: source.len()..source.len(),
+            });
+            grammar::Ast::Nothing
+        }
+    };
+    let ast = grammar::definitions(file.statements, provided);
+    let resolved = resolve::resolve(&ast, environment, Some(host));
+    errors.extend(resolved.errors);
+    let parsed = Parsed {
+        program: resolved.program,
+        givens: resolved.givens,
+        places: resolved.places,
+        holes: resolved.holes,
+    };
+    (Some(parsed), errors)
 }
 
 /// A line at a prompt: one definition, or a term.

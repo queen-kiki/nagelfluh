@@ -205,8 +205,8 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-The editor (`edit.rs`, `editor.rs`, `environment.rs`, `module_types.rs`) is kept in `src/` but
-is not compiled.
+`environment.rs` and `module_types.rs`, of the old kernel, are kept in `src/` but are not
+compiled.
 
 ## Modules
 
@@ -331,6 +331,58 @@ parsed program with its givens supplied as values, types (a check) or unknowns. 
 value so it parses back where it can, a computed unknown with the operators where it has one and,
 when it occurs more than once, as `$1` after the root; `render_errors` and `render_findings` render with ariadne.
 
+`parse::outline(source)` gives the spans an editor works on, from the syntax tree alone: each
+`use`, each definition's name, value and whole statement, each argument of an application (a
+name or `m.f` applied to arguments one after another), each knob and hole, the `provide`, a
+function's parameters and inside. `parse::uses_of(source, name)` gives the top-level definition
+`name` and every use it reaches: not a parameter, an inner definition or a later definition of
+the name, nor a label or a lookup after a dot. Neither resolves names, so both work on a file
+that does not check. On a file that does not parse they see what the grammar recovers: a
+definition whose value does not parse is kept with its value skipped to its `;`, a line that is
+no definition is skipped to its `;`; an error after `provide` keeps nothing.
+`parse_file_recovering` gives the program of such a file, every error and `!` in their places.
+
+## The editor's graph
+
+`editor::editor_graph(source, host)` gives the program as plain data for a node editor: one
+node per definition, one per input label (`given p`) and one for the result (`RESULT`), keyed
+by name. A node's `ty` is the checked type of its definition, the program up to it run one level
+up, printed; a function definition's is an arrow from its inside, `(Num, Num, Num) -> Num`. Its
+`kind` comes from that type's atoms (`kind_of`): numbers (with their count), a function, a
+record, a whole-track value (a base type), a sum, `!`; a whole-track value takes the colour role
+its module declares for its type (`Host::colour_role`). A number or tuple of numbers can show a
+value per frame, a whole-track value whose role is `Signal` a curve. A value that is one
+application has a row per argument, each with its parameter's name, type and control (a
+builtin's or a module filter's from the module's declaration, another function's from its
+domain, applied to an unknown of it for the next), and its feed: another node, a knob, a
+literal, the enclosing function's parameter, an expression as text, or a hole (`Missing`). Any
+other value is one node showing its text, with a row per definition, parameter, input and knob
+it reads. A function definition carries its inside as an inner graph with its parameters as
+boundaries, each inner node typed by its `cod` once the outer parameters are applied to
+unknowns. The check's findings are on the nodes whose statements they fall in, with their kind,
+severity and span; `errors` are the parser's. A node's `probe` is the source up to its
+definition providing it; `compile_probe` compiles it, one program for a number, one per number
+of a tuple of numbers, `ProbeError::CannotShow` for anything else. The graph exists for a
+program with findings, with holes, and with errors the parser recovers from.
+
+## Edits
+
+`edit::apply(source, edit, host)` rewrites the text for one edit through the outline; bytes
+outside the edit stay as they were (comments, spacing, order). A refused edit returns why
+(`EditError`) and no text: when it does not apply, or when the new text has a syntax error or an
+unbound name the old one did not. An edit that leaves new findings of the check is made; the
+editor shows them on the node.
+
+| edit | rewrite |
+|---|---|
+| `SetValue` | the literal, or the number of a knob; a negative literal argument as `(-0.5)` |
+| `ToKnob`, `FromKnob` | `0.3` to `knob 0.3` and back |
+| `Connect` | the argument becomes the source's name; a source written after the target moves up to just before it, refused when it reads something written between |
+| `Replace` | in a value, every use of one definition becomes the source |
+| `Disconnect` | the argument becomes the text given, else the parameter's declared default as a knob, else a hole |
+| `Add` | `f_N = callee ..;` after the last definition, a module's member written `m.f` with `use m;` added after the `use` lines or else below the header comment; a declared number with a default a knob at it, a value of a base type the one input or definition of that type if there is exactly one, else a hole |
+| `Delete` | the statement; where it was read there is a hole |
+| `Rename` | the definition and every use it reaches; refused when the new name is written as a name anywhere, is a core name or a module's |
 
 ## Architecture
 
@@ -342,7 +394,9 @@ kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tu
 builtin/  a module's declarations as values: Primitives, Filters, opaque types
 host      where modules come from, their cache by content
 modules/  the arithmetic module and its table, the scene's inputs, a track (features, filters)
-parse/    surface syntax to programs, values to text, errors and findings rendered
+parse/    surface syntax to programs, values to text, errors and findings rendered, the outline
+editor, edit
+          the editor's graph of a program, edits as rewrites of its text
 value, residual/, eval, handles, wgsl, scene
           the seam, the residual program, CPU evaluation, whole-track values and their memo,
           WGSL, compile

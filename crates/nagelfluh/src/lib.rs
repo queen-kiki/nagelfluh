@@ -1,6 +1,8 @@
 //! nagelfluh: a small language whose terms denote sets of flat tuples of atoms.
 
 pub mod builtin;
+pub mod edit;
+pub mod editor;
 pub mod eval;
 mod handles;
 pub mod host;
