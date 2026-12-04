@@ -8,7 +8,7 @@ use std::{collections::HashMap, fmt::Write, ops::Range};
 
 use crate::{
     eval::Values,
-    given::Role,
+    given::{Role, component_name},
     residual::{Node, NodeId, Op, Program, Residual, Stage, wgsl_type},
 };
 
@@ -23,6 +23,8 @@ pub struct Uniform {
     pub node: NodeId,
     /// Offset in the uniform buffer, by WGSL's layout rules.
     pub offset_bytes: usize,
+    /// Where in the source the node was written, as far as it is known.
+    pub span: Option<Range<usize>>,
 }
 
 /// The emitted text and what it expects.
@@ -83,7 +85,8 @@ pub fn emit(
     emitter.block(None)?;
     let result = emitter.expr(program.result)?;
     let text = format!(
-        "{}\nfn {function}(p: vec3<f32>, u: {uniform_struct}) -> f32 {{\n{}    return {result};\n}}\n",
+        "{}{}\nfn {function}(p: vec3<f32>, u: {uniform_struct}) -> f32 {{\n{}    return {result};\n}}\n",
+        helpers(program),
         declaration(uniform_struct, &uniforms),
         emitter.body,
     );
@@ -92,6 +95,20 @@ pub fn emit(
         uniforms,
         size_bytes,
     })
+}
+
+/// The WGSL helpers of the builtins the pixel stage uses, each once.
+fn helpers(program: &Program) -> String {
+    let mut helpers: Vec<&str> = Vec::new();
+    for node in program.nodes.iter().filter(|n| n.stage == Stage::Pixel) {
+        if let Op::Builtin(builtin) = &node.op
+            && let Some(helper) = builtin.wgsl_helper()
+            && !helpers.contains(&helper)
+        {
+            helpers.push(helper);
+        }
+    }
+    helpers.iter().map(|h| format!("{h}\n")).collect()
 }
 
 /// The frame-stage nodes the pixel stage reads, with their offsets, and the buffer size.
@@ -126,6 +143,7 @@ fn layout(program: &Program) -> (Vec<Uniform>, usize) {
                 width,
                 node,
                 offset_bytes: offset,
+                span: program.nodes[node].span.clone(),
             };
             offset += 4 * width;
             uniform
@@ -182,7 +200,15 @@ impl Emitter<'_> {
             Op::Tuple if node.width > 4 || self.reads_state(node) => return Ok(()),
             Op::Tuple => self.vector(node.width, &node.children)?,
             Op::Builtin(builtin) => {
-                let mut text = builtin.wgsl.to_string();
+                let Some(template) = builtin.wgsl() else {
+                    let what = builtin.name.clone();
+                    return Err(EmitError::NotPerPixel {
+                        what,
+                        node: id,
+                        span: node.span.clone(),
+                    });
+                };
+                let mut text = template.to_string();
                 for (k, &child) in node.children.iter().enumerate() {
                     let mut argument = self.expr(child)?;
                     if builtin.is_componentwise()
@@ -197,7 +223,7 @@ impl Emitter<'_> {
             }
             Op::Component(_) if self.reads_state(node) => return Ok(()),
             Op::Component(i) => format!("{}.{}", self.expr(node.children[0])?, AXES[*i]),
-            Op::Constant(_) | Op::Sample(_) | Op::Filtered(_) => {
+            Op::Constant(_) | Op::Sample(_) | Op::Filtered(_) | Op::Handle(_) => {
                 let what = format!("{:?}", node.op);
                 return Err(EmitError::NotPerPixel {
                     what,
@@ -251,7 +277,15 @@ impl Emitter<'_> {
             Stage::Pixel => {}
         }
         Ok(match &node.op {
-            Op::Given(Role::Position(axis)) => format!("p.{}", AXES[*axis]),
+            Op::Given(Role::Pixel {
+                wgsl,
+                component,
+                width,
+                ..
+            }) => match width {
+                1 => wgsl.to_string(),
+                _ => format!("{wgsl}.{}", component_name(*component)),
+            },
             Op::Given(Role::LoopState {
                 loop_index,
                 component,

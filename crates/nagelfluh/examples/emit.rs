@@ -8,7 +8,7 @@ use std::{error::Error, time::Instant};
 use nagelfluh::{
     environment::Environment,
     parse::parse_in,
-    residual::lower_scene,
+    scene::lower,
     scene::{CompileError, Track},
     wgsl::emit,
 };
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .and_then(|t| t.ok_or(CompileError::Empty))
         .map_err(|e| e.render(&source))?;
     let parsed = Instant::now();
-    let residual = lower_scene(&term).map_err(|e| CompileError::from(e).render(&source))?;
+    let residual = lower(&term).map_err(|e| e.render(&source))?;
     let lowered = Instant::now();
     let shader = emit(&residual, "distance_to_scene", "Scene")?;
     let emitted = Instant::now();

@@ -1,13 +1,16 @@
-//! A scene from source text: parse in an environment of the track's features, lower to a
-//! residual program, and run its frame stage. The one entry point for a caller.
+//! A scene from source text: parse in an environment of the track's features, check that it is a
+//! distance (`Num 1`), evaluate, lower to a residual program, and run its frame stage. The one entry point for a caller.
 
 use std::ops::Range;
 
 use crate::{
     environment::Environment,
-    eval::{self, Features, Inputs, Tables, Values},
+    eval::{self, Features, Givens, Inputs, Tables, TabulateError, TrackGivens, TrackMemo, Values},
+    kernel::{Checker, Term, TypeError, num_type},
+    modules::scene,
     parse::{SyntaxError, parse_in, render},
     residual::{LowerError, Residual, Stage, lower_scene},
+    value::{Value, session},
 };
 
 /// What a scene may read of the track: the names of its features, each a scalar function of
@@ -24,6 +27,8 @@ pub enum CompileError {
     Syntax(Vec<SyntaxError>),
     #[error("empty scene")]
     Empty,
+    #[error(transparent)]
+    Type(#[from] TypeError),
     #[error(transparent)]
     Lower(#[from] LowerError),
 }
@@ -43,6 +48,7 @@ impl CompileError {
     fn span(&self) -> Option<Range<usize>> {
         match self {
             CompileError::Lower(error) => error.span(),
+            CompileError::Type(error) => error.span.clone(),
             _ => None,
         }
     }
@@ -64,24 +70,63 @@ pub fn compile(source: &str, track: &Track) -> Result<Residual, CompileError> {
     let term = parse_in(source, &environment)
         .map_err(CompileError::Syntax)?
         .ok_or(CompileError::Empty)?;
-    Ok(lower_scene(&term)?)
+    lower_in(&term, &environment)
+}
+
+/// Checks a parsed scene against `Num 1`, evaluates it and lowers its value, in one evaluation
+/// session, with the standard modules.
+pub fn lower(term: &Term) -> Result<Residual, CompileError> {
+    lower_in(term, &Environment::new(&[]))
+}
+
+/// As `lower`, with the names of `environment`; its `add` adds variable widths.
+pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
+    session(|| {
+        let mut checker = match environment.lookup("add", 0..0) {
+            Some(add) => Checker::with_nat_add(add),
+            None => Checker::new(),
+        };
+        let ty = checker.infer(term)?;
+        checker.convert(&ty, &num_type(1)).map_err(|_| TypeError {
+            message: format!("a distance is a Num 1, found {}", checker.show(&ty)),
+            span: term.span(),
+        })?;
+        Ok(lower_scene(&Value::evaluate(term))?)
+    })
 }
 
 impl Residual {
     /// Tabulates the signals over the track, once per edit.
-    pub fn tabulate(&self, track: &Track, features: Features) -> Tables {
-        eval::tabulate(self, track.duration_seconds, features)
+    pub fn tabulate(&self, track: &Track, features: Features) -> Result<Tables, TabulateError> {
+        self.tabulate_with(track, features, &|_| None, &mut TrackMemo::default())
     }
 
-    /// The frame stage at time `time`: every node up to `Stage::Frame`.
-    pub fn frame(&self, time: f32, features: Features, tables: &Tables) -> Values {
+    /// Tabulates the signals and computes the whole-track values, the track givens supplied by
+    /// the host, through `memo`, which the host keeps across edits.
+    pub fn tabulate_with(
+        &self,
+        track: &Track,
+        features: Features,
+        givens: TrackGivens,
+        memo: &mut TrackMemo,
+    ) -> Result<Tables, TabulateError> {
+        eval::tabulate(self, track.duration_seconds, features, givens, memo)
+    }
+
+    /// The frame stage with the givens' values: every node up to `Stage::Frame`.
+    pub fn frame_with(&self, givens: Givens, features: Features, tables: &Tables) -> Values {
         let inputs = Inputs {
-            position: [0.0; 3],
-            time,
+            givens,
+            time: 0.0,
             features,
             tables,
         };
         eval::evaluate(&self.program, &inputs, Stage::Frame)
+    }
+
+    /// The frame stage at time `time`, the givens being the module `scene`'s.
+    pub fn frame(&self, time: f32, features: Features, tables: &Tables) -> Values {
+        self.frame_with(&scene::givens([0.0; 3], time), features, tables)
     }
 
     /// The distance at `position` and `time`, every stage on the CPU.
@@ -92,8 +137,9 @@ impl Residual {
         features: Features,
         tables: &Tables,
     ) -> f32 {
+        let givens = scene::givens(position, time);
         let inputs = Inputs {
-            position,
+            givens: &givens,
             time,
             features,
             tables,

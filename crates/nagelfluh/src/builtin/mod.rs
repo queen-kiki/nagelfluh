@@ -1,41 +1,35 @@
-//! Arithmetic builtins: one symbol, `Prim`, over an open registry of `Builtin` entries.
-//!
-//! A `Prim` node fires when its children are numbers (folding), distributes over tuples when it
-//! acts component by component, and stays stuck otherwise. The same entry evaluates on the CPU,
-//! spells itself in WGSL and states its typing, so adding a builtin is one entry in `table.rs`.
-//! Knows the kernel, not the residual program or WGSL emission.
+//! The constants of modules, as the kernel computes with them: one symbol, `Prim`, over any
+//! module's `Constant`. A `Prim` node fires when its children are numbers (folding, with the
+//! constant's fold or frame realisation), distributes over tuples when the constant is
+//! component-wise, and stays stuck otherwise. Its typing is the constant's: the computed rule, or
+//! its declared parameter and result types. Knows the kernel and the glue crate, no module.
 
-mod table;
+use std::{
+    fmt::{self, Debug, Formatter},
+    ops::Range,
+    sync::Arc,
+};
 
-use std::fmt::{self, Formatter};
+use nagelfluh_module::{Constant, Type, Value, Width};
 
-use crate::kernel::{Float, Hint, Int, Lam, Param, Symbol, Term, Tup};
+use crate::{
+    kernel::{
+        AppliedTyping, Checker, Float, Hint, Int, Lam, LamOf, Param, Poly, Symbol, Term, Tup,
+        TypeError,
+    },
+    module_types::Bridge,
+};
 
-pub use table::STANDARD;
-
-/// How a builtin computes and what it takes. Closed: the typing and folding of each shape are
-/// spelled out here, and every builtin has one of them.
-#[derive(Clone, Copy, Debug)]
-pub enum Kind {
-    /// Component by component; a scalar argument is used for every component.
-    Map1(fn(f32) -> f32),
-    Map2(fn(f32, f32) -> f32),
-    Map3(fn(f32, f32, f32) -> f32),
-    /// A vector to a scalar.
-    Reduce1(fn(&[f32]) -> f32),
-    /// Two vectors of the same size to a scalar.
-    Reduce2(fn(&[f32], &[f32]) -> f32),
-    /// A vector to a vector of the same size.
-    Vector1(fn(&[f32]) -> Vec<f32>),
+/// A module's constant with its name, as the kernel uses it.
+pub struct Builtin {
+    pub name: String,
+    pub constant: Constant,
 }
 
-/// One builtin: its name in the source, how it computes, and its WGSL spelling, a template in
-/// which `{0}`, `{1}`, `{2}` stand for the arguments.
-#[derive(Debug)]
-pub struct Builtin {
-    pub name: &'static str,
-    pub kind: Kind,
-    pub wgsl: &'static str,
+impl Debug for Builtin {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.name)
+    }
 }
 
 /// Why the arguments of a builtin do not fit it.
@@ -44,71 +38,118 @@ pub struct Mismatch {
     pub widths: Vec<usize>,
 }
 
-/// Vectors have two to four components, as in WGSL.
-pub const VECTOR_WIDTHS: std::ops::RangeInclusive<usize> = 2..=4;
-
 impl Builtin {
+    pub fn new(name: &str, constant: Constant) -> Arc<Builtin> {
+        Arc::new(Builtin {
+            name: name.to_owned(),
+            constant,
+        })
+    }
+
     pub fn arity(&self) -> usize {
-        match self.kind {
-            Kind::Map1(_) | Kind::Reduce1(_) | Kind::Vector1(_) => 1,
-            Kind::Map2(_) | Kind::Reduce2(_) => 2,
-            Kind::Map3(_) => 3,
-        }
+        self.constant.parameters.len()
     }
 
     pub fn is_componentwise(&self) -> bool {
-        matches!(self.kind, Kind::Map1(_) | Kind::Map2(_) | Kind::Map3(_))
+        self.constant.componentwise
+    }
+
+    /// The WGSL expression, `{0}`, `{1}`, .. for the arguments, if it has one.
+    pub fn wgsl(&self) -> Option<&str> {
+        self.constant
+            .realisations
+            .pixel
+            .as_ref()
+            .map(|w| w.expression.as_str())
+    }
+
+    /// WGSL it needs emitted once before the scene's function.
+    pub fn wgsl_helper(&self) -> Option<&str> {
+        self.constant
+            .realisations
+            .pixel
+            .as_ref()
+            .and_then(|w| w.helper.as_deref())
+    }
+
+    /// The result type for argument types: the computed rule, or the declared types.
+    pub fn result_type(&self, types: &[Type]) -> Result<Type, String> {
+        if let Some(typing) = &self.constant.typing {
+            return typing(types).map_err(|e| e.expected);
+        }
+        let declared = self.constant.parameters.iter().map(|p| &p.ty);
+        if types.len() == self.arity() && declared.zip(types).all(|(d, t)| d == t) {
+            return Ok(self.constant.result.clone());
+        }
+        Err(format!("{} takes other arguments", self.name))
     }
 
     /// The number of components of the result, given those of the arguments.
     pub fn result_width(&self, widths: &[usize]) -> Result<usize, Mismatch> {
-        let mismatch = || Mismatch {
-            widths: widths.to_vec(),
-        };
-        if widths.len() != self.arity() {
-            return Err(mismatch());
-        }
-        match self.kind {
-            Kind::Map1(_) | Kind::Map2(_) | Kind::Map3(_) => {
-                let width = widths.iter().copied().max().unwrap_or(1);
-                let fits = widths.iter().all(|&w| w == 1 || w == width);
-                fits.then_some(width).ok_or_else(mismatch)
-            }
-            Kind::Reduce1(_) => VECTOR_WIDTHS
-                .contains(&widths[0])
-                .then_some(1)
-                .ok_or_else(mismatch),
-            Kind::Reduce2(_) => (VECTOR_WIDTHS.contains(&widths[0]) && widths[0] == widths[1])
-                .then_some(1)
-                .ok_or_else(mismatch),
-            Kind::Vector1(_) => VECTOR_WIDTHS
-                .contains(&widths[0])
-                .then_some(widths[0])
-                .ok_or_else(mismatch),
+        let types: Vec<Type> = widths.iter().map(|&w| Type::num(w as u32)).collect();
+        match self.result_type(&types) {
+            Ok(Type::Num(Width::Literal(w))) => Ok(w as usize),
+            Ok(Type::Nat | Type::Bool) => Ok(1),
+            _ => Err(Mismatch {
+                widths: widths.to_vec(),
+            }),
         }
     }
 
-    /// Computes the builtin on numbers. The one evaluation used for folding and on the CPU.
+    /// Computes the builtin on numbers, with its frame realisation (or its fold): the one
+    /// evaluation used for folding and on the CPU.
     pub fn apply(&self, arguments: &[&[f32]]) -> Result<Vec<f32>, Mismatch> {
-        let widths: Vec<usize> = arguments.iter().map(|a| a.len()).collect();
-        let width = self.result_width(&widths)?;
-        // A scalar argument repeats for every component.
-        let at = |a: usize, i: usize| arguments[a][if arguments[a].len() == 1 { 0 } else { i }];
-        Ok(match self.kind {
-            Kind::Map1(f) => (0..width).map(|i| f(at(0, i))).collect(),
-            Kind::Map2(f) => (0..width).map(|i| f(at(0, i), at(1, i))).collect(),
-            Kind::Map3(f) => (0..width)
-                .map(|i| f(at(0, i), at(1, i), at(2, i)))
-                .collect(),
-            Kind::Reduce1(f) => vec![f(arguments[0])],
-            Kind::Reduce2(f) => vec![f(arguments[0], arguments[1])],
-            Kind::Vector1(f) => f(arguments[0]),
-        })
+        let mismatch = || Mismatch {
+            widths: arguments.iter().map(|a| a.len()).collect(),
+        };
+        let realisations = &self.constant.realisations;
+        let compute = realisations
+            .frame
+            .as_ref()
+            .or(realisations.fold.as_ref())
+            .ok_or_else(mismatch)?;
+        let values: Vec<Value> = arguments
+            .iter()
+            .map(|a| Value::Number(a.to_vec()))
+            .collect();
+        match compute(&values).map_err(|_| mismatch())? {
+            Value::Number(result) => Ok(result),
+            Value::Nat(n) => Ok(vec![n as f32]),
+            Value::Bool(b) => Ok(vec![if b { 1.0 } else { 0.0 }]),
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// Computes the builtin on module values (numbers and handles) with its frame realisation.
+    pub fn apply_values(&self, arguments: &[Value]) -> Result<Vec<f32>, Mismatch> {
+        let mismatch = || Mismatch { widths: vec![] };
+        let compute = self
+            .constant
+            .realisations
+            .frame
+            .as_ref()
+            .ok_or_else(mismatch)?;
+        match compute(arguments).map_err(|_| mismatch())? {
+            Value::Number(result) => Ok(result),
+            Value::Nat(n) => Ok(vec![n as f32]),
+            Value::Bool(b) => Ok(vec![if b { 1.0 } else { 0.0 }]),
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// The kernel types of the declared parameters, when each has one.
+    fn declared_domains(&self) -> Option<Vec<Term>> {
+        let bridge = Bridge::default();
+        self.constant
+            .parameters
+            .iter()
+            .map(|p| bridge.to_kernel(&p.ty))
+            .collect()
     }
 
     /// The builtin as a closed term: λs around a `Prim` node, so it applies one argument at a
-    /// time like any function.
-    pub fn term(&'static self, hint: Hint) -> Term {
+    /// time like any function, typed by its applications (`Poly`).
+    pub fn term(self: &Arc<Self>, hint: Hint) -> Term {
         let arity = self.arity();
         let params = (0..arity)
             .rev()
@@ -116,45 +157,68 @@ impl Builtin {
             .collect();
         let node = Term::new(
             Prim {
-                builtin: self,
+                builtin: self.clone(),
                 hint: hint.clone(),
             },
             params,
         );
-        (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body))
+        if self.constant.typing.is_none()
+            && let Some(domains) = self.declared_domains()
+        {
+            // Declared types: a curried function of those types, which applies partly too.
+            return domains.into_iter().rev().fold(node, |body, domain| {
+                Term::new(
+                    LamOf(hint.clone()),
+                    (domain, Term::new(Lam(hint.clone()), body)),
+                )
+            });
+        }
+        let function = (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body));
+        Poly::term(Arc::new(Typing(self.clone())), function, hint)
     }
 }
 
-/// The builtins a source can name. Open: a caller may add its own.
-#[derive(Clone, Debug)]
-pub struct Builtins(Vec<&'static Builtin>);
+/// A builtin's typing: the argument types through the bridge to the constant's rule, and back.
+#[derive(Debug)]
+struct Typing(Arc<Builtin>);
 
-impl Builtins {
-    pub fn standard() -> Self {
-        Builtins(STANDARD.iter().collect())
+impl AppliedTyping for Typing {
+    fn name(&self) -> &str {
+        &self.0.name
     }
 
-    pub fn with(mut self, builtin: &'static Builtin) -> Self {
-        self.0.push(builtin);
-        self
+    fn arity(&self) -> usize {
+        self.0.arity()
     }
 
-    /// The only lookup by name. A later entry shadows an earlier one.
-    pub fn get(&self, name: &str) -> Option<&'static Builtin> {
-        self.0.iter().rev().find(|b| b.name == name).copied()
+    fn infer(&self, arguments: &[Term], cx: &mut Checker) -> Result<Term, TypeError> {
+        let mut bridge = Bridge::default();
+        let mut types = Vec::new();
+        for argument in arguments {
+            let ty = cx.infer(argument)?;
+            let module_type = bridge.to_module(&ty, cx);
+            types.push(module_type.ok_or_else(|| cx.mismatch(&"a number", &cx.show(&ty)))?);
+        }
+        let result = self
+            .0
+            .result_type(&types)
+            .map_err(|message| cx.error(message))?;
+        bridge
+            .to_kernel(&result)
+            .ok_or_else(|| cx.error(format!("{}: result type unknown", self.0.name)))
     }
 }
 
 /// A builtin applied to its arguments.
 #[derive(Clone, Debug)]
 pub struct Prim {
-    pub builtin: &'static Builtin,
+    pub builtin: Arc<Builtin>,
     pub hint: Hint,
 }
 
 impl PartialEq for Prim {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.builtin, other.builtin)
+        self.builtin.name == other.builtin.name
     }
 }
 
@@ -169,7 +233,12 @@ impl Symbol for Prim {
         let children: Vec<Term> = children.into_iter().map(Term::whnf).collect();
         if let Some(values) = children.iter().map(numbers).collect::<Option<Vec<_>>>() {
             let arguments: Vec<&[f32]> = values.iter().map(Vec::as_slice).collect();
+            let whole = matches!(
+                self.builtin.result_type(&shapes(&children, &values)),
+                Ok(Type::Nat)
+            );
             return match self.builtin.apply(&arguments) {
+                Ok(result) if whole => Ok(Term::new(Int(result[0] as i64), ())),
                 Ok(result) => Ok(number_term(&result)),
                 Err(_) => Err(children),
             };
@@ -180,6 +249,15 @@ impl Symbol for Prim {
             return Ok(spread);
         }
         Err(children)
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
+    }
+
+    /// The constant's typing on the arguments' types.
+    fn infer(&self, children: &Vec<Term>, cx: &mut Checker) -> Result<Term, TypeError> {
+        Typing(self.builtin.clone()).infer(children, cx)
     }
 
     fn display(&self, children: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {
@@ -245,4 +323,19 @@ fn number_term(values: &[f32]) -> Term {
         [x] => float(x),
         _ => Term::new(Tup, values.iter().map(float).collect()),
     }
+}
+
+/// The module types of number arguments: `Nat` for an integer literal, `Num n` otherwise.
+fn shapes(children: &[Term], values: &[Vec<f32>]) -> Vec<Type> {
+    children
+        .iter()
+        .zip(values)
+        .map(|(c, v)| {
+            if c.get::<Int>().is_some() {
+                Type::Nat
+            } else {
+                Type::num(v.len() as u32)
+            }
+        })
+        .collect()
 }

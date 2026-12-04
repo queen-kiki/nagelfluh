@@ -1,86 +1,73 @@
 //! Signals: functions of time that need the past. A feature is sampled by `Sample`; a filter
-//! over a signal is a `Filtered` node, tabulated over the whole track once per edit and looked
-//! up per frame. Filters are an open set: a `Filter` in its own file, listed in `Filters`.
+//! over a signal is a `Filtered` node over a module's constant with a `track` realisation,
+//! tabulated over the whole track once per edit and read per frame.
 //! Knows the kernel, not the residual program.
 
-mod envelope;
-mod smooth;
-
 use std::{
-    fmt::{self, Debug, Formatter},
+    fmt::{self, Formatter},
+    ops::Range,
     sync::Arc,
 };
 
-use crate::kernel::{Hint, Lam, Param, Symbol, Term};
+use nagelfluh_module::Type;
 
-pub use envelope::Envelope;
-pub use smooth::Smooth;
+use crate::{
+    builtin::Builtin,
+    kernel::{Checker, Hint, Lam, LamOf, Param, Pi, Symbol, Term, TypeError, num_type},
+    module_types::Bridge,
+};
 
-/// A causal filter run over a signal sampled at a fixed step.
-pub trait Filter: Debug + Send + Sync {
-    fn name(&self) -> &'static str;
-
-    /// Names of the parameters, which come before the signal: `smooth seconds signal`.
-    fn parameters(&self) -> &'static [&'static str];
-
-    /// The filtered signal, one value per input sample.
-    fn run(&self, parameters: &[f32], input: &[f32], step_seconds: f32) -> Vec<f32>;
+/// `Num 1 -> Num 1`: a signal, a function of time in seconds. A term; checking evaluates it.
+pub fn signal_type() -> Term {
+    let codomain = Term::new(Lam::default(), num_type(1));
+    Term::new(Pi::default(), (num_type(1), codomain))
 }
 
-/// The filters a source can name.
-#[derive(Clone, Debug)]
-pub struct Filters(Vec<&'static dyn Filter>);
-
-impl Filters {
-    pub fn standard() -> Self {
-        Filters(vec![&Smooth, &Envelope])
-    }
-
-    pub fn with(mut self, filter: &'static dyn Filter) -> Self {
-        self.0.push(filter);
-        self
-    }
-
-    /// The only lookup by name. A later entry shadows an earlier one.
-    pub fn get(&self, name: &str) -> Option<&'static dyn Filter> {
-        self.0.iter().rev().find(|f| f.name() == name).copied()
-    }
+/// `(x : domain) => body`, written by the library.
+fn typed_lam(domain: Term, body: Term, hint: &Hint) -> Term {
+    Term::new(
+        LamOf(hint.clone()),
+        (domain, Term::new(Lam(hint.clone()), body)),
+    )
 }
 
-/// A filter applied to its parameters, a signal and a time. Children: the parameters, then
-/// the signal (a function of time), then the time at which the filtered signal is read.
-/// Always stuck.
+/// A filter applied to its parameters, its signal and a time. Children: the constant's
+/// parameters in order (one of them the signal, a function of time), then the time at which the
+/// filtered signal is read. Always stuck.
 #[derive(Clone, Debug)]
 pub struct Filtered {
-    pub filter: &'static dyn Filter,
+    pub filter: Arc<Builtin>,
     pub hint: Hint,
 }
 
 impl PartialEq for Filtered {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::addr_eq(self.filter, other.filter)
-    }
-}
-
-impl Symbol for Filtered {
-    type Children = Vec<Term>;
-
-    fn display(&self, children: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}(", self.filter.name())?;
-        for (i, c) in children.iter().enumerate() {
-            if i > 0 {
-                write!(f, ", ")?;
-            }
-            write!(f, "{c}")?;
-        }
-        write!(f, ")")
+        self.filter.name == other.filter.name
     }
 }
 
 impl Filtered {
-    /// The filter as a closed term: its parameters, the signal and the time, one at a time.
-    pub fn term(filter: &'static dyn Filter, hint: Hint) -> Term {
-        let arity = filter.parameters().len() + 2;
+    /// The position of the signal among the filter's parameters: the one of function type.
+    pub fn signal_at(filter: &Builtin) -> Option<usize> {
+        filter
+            .constant
+            .parameters
+            .iter()
+            .position(|p| matches!(p.ty, Type::Function { .. }))
+    }
+
+    /// The kernel types of the parameters, then the time's.
+    fn domains(filter: &Builtin) -> Vec<Term> {
+        let bridge = Bridge::default();
+        let parameters = filter.constant.parameters.iter();
+        let declared = parameters.map(|p| bridge.to_kernel(&p.ty).unwrap_or_else(|| num_type(1)));
+        declared.chain([num_type(1)]).collect()
+    }
+
+    /// The filter as a closed term: its parameters and the time, one at a time.
+    pub fn term(filter: Arc<Builtin>, hint: Hint) -> Term {
+        let domains = Filtered::domains(&filter);
+        let arity = domains.len();
         let params = (0..arity)
             .rev()
             .map(|k| Term::new(Param(k as i32), ()))
@@ -92,7 +79,37 @@ impl Filtered {
             },
             params,
         );
-        (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body))
+        domains
+            .into_iter()
+            .rev()
+            .fold(node, |body, domain| typed_lam(domain, body, &hint))
+    }
+}
+
+impl Symbol for Filtered {
+    type Children = Vec<Term>;
+
+    /// The declared parameter types, then a `Num 1` time; the result is `Num 1`.
+    fn infer(&self, children: &Vec<Term>, cx: &mut Checker) -> Result<Term, TypeError> {
+        for (child, domain) in children.iter().zip(Filtered::domains(&self.filter)) {
+            cx.check(child, &domain)?;
+        }
+        Ok(num_type(1))
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
+    }
+
+    fn display(&self, children: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}(", self.filter.name)?;
+        for (i, c) in children.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{c}")?;
+        }
+        write!(f, ")")
     }
 }
 
@@ -112,6 +129,15 @@ impl PartialEq for Sample {
 impl Symbol for Sample {
     type Children = Term;
 
+    fn infer(&self, time: &Term, cx: &mut Checker) -> Result<Term, TypeError> {
+        cx.check(time, &num_type(1))?;
+        Ok(num_type(1))
+    }
+
+    fn span(&self) -> Option<Range<usize>> {
+        self.hint.span.clone()
+    }
+
     fn display(&self, time: &Term, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}({time})", self.feature)
     }
@@ -127,6 +153,6 @@ impl Sample {
             },
             Term::new(Param(0), ()),
         );
-        Term::new(Lam(hint), node)
+        typed_lam(num_type(1), node, &hint)
     }
 }

@@ -7,7 +7,7 @@ mod lower;
 
 use std::{ops::Range, sync::Arc};
 
-use crate::{builtin::Builtin, given::Role, signal::Filter};
+use crate::{builtin::Builtin, given::Role};
 
 pub use error::LowerError;
 pub use lower::{lower_scene, lower_value};
@@ -35,7 +35,7 @@ pub enum Stage {
 pub enum Op {
     Constant(f32),
     Given(Role),
-    Builtin(&'static Builtin),
+    Builtin(Arc<Builtin>),
     /// The components of the children, in order.
     Tuple,
     /// One component of the child.
@@ -47,6 +47,9 @@ pub enum Op {
     Sample(Arc<str>),
     /// `signals[i]` read at the time given by the child.
     Filtered(usize),
+    /// The whole-track value `tracks[i]`, a handle. No components; a builtin with a frame
+    /// realisation reads it.
+    Handle(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -79,17 +82,52 @@ pub struct Program {
 /// A filter over a signal, the signal being a program of the signal time and the features.
 #[derive(Clone, Debug)]
 pub struct Signal {
-    pub filter: &'static dyn Filter,
+    /// A module's constant with a `track` realisation.
+    pub filter: Arc<Builtin>,
+    /// Where among the filter's parameters the signal goes; `parameters` are the others.
+    pub signal_at: usize,
     pub parameters: Vec<f32>,
     pub program: Program,
 }
 
-/// A scene: the program of the distance and the signals it reads. A signal's program reads
-/// only signals before it.
+/// A whole-track value: a host's track given (`audio`), or a module constant's `track`
+/// realisation applied to numbers and earlier whole-track values. Computed once per edit.
+#[derive(Clone, Debug)]
+pub enum TrackSource {
+    Given {
+        name: Arc<str>,
+        ty: Arc<str>,
+    },
+    Apply {
+        constant: Arc<Builtin>,
+        arguments: Vec<TrackArgument>,
+        ty: Arc<str>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackArgument {
+    Number(Vec<f32>),
+    /// `tracks[i]`, which comes before.
+    Track(usize),
+}
+
+impl TrackSource {
+    /// The name of the base type of the value.
+    pub fn ty(&self) -> &str {
+        match self {
+            TrackSource::Given { ty, .. } | TrackSource::Apply { ty, .. } => ty,
+        }
+    }
+}
+
+/// A scene: the program of the distance, the signals it reads and the whole-track values. A
+/// signal's program reads only signals before it; a track value only track values before it.
 #[derive(Clone, Debug)]
 pub struct Residual {
     pub program: Program,
     pub signals: Vec<Signal>,
+    pub tracks: Vec<TrackSource>,
 }
 
 impl Node {

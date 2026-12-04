@@ -3,8 +3,8 @@
 use nagelfluh::{
     eval::Tables,
     given::Role,
-    residual::{LowerError, Op, Residual, Stage},
-    scene::{CompileError, Track, compile},
+    residual::{Op, Residual, Stage},
+    scene::{Track, compile},
 };
 
 /// Distances computed in f32 agree with the formula to this much.
@@ -27,7 +27,7 @@ fn scene(src: &str) -> Residual {
 }
 
 fn distance(residual: &Residual, position: [f32; 3], time: f32) -> f32 {
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     residual.distance(position, time, &features, &tables)
 }
 
@@ -139,33 +139,26 @@ fn shared_nodes_are_one_node() {
 
 #[test]
 fn errors_point_at_the_source() {
-    let lower = |src: &str| match compile(src, &track()) {
-        Err(CompileError::Lower(e)) => (e.clone(), e.span().map(|s| src[s].to_string())),
-        other => panic!("{src}: {other:?}"),
+    let failing = |src: &str| match compile(src, &track()) {
+        Err(error) => {
+            let (span, message) = error.located().remove(0);
+            (message, span.map(|s| src[s].to_string()))
+        }
+        Ok(_) => panic!("{src} compiled"),
     };
-    let (error, at) = lower("f = x => x; length p - f");
-    assert!(matches!(error, LowerError::Function { .. }), "{error}");
+    let (message, at) = failing("f = x => x; length p - f");
+    assert_eq!(message, "type of x unknown; write (x : type) =>");
     assert_eq!(at.as_deref(), Some("x"));
-    let (error, at) = lower("dot p (1.0, 2.0)");
-    assert!(
-        matches!(error, LowerError::Mismatch { builtin: "dot", .. }),
-        "{error}"
-    );
+    let (message, at) = failing("dot p (1.0, 2.0)");
+    assert_eq!(message, "dot takes no numbers of sizes 3, 2");
     assert_eq!(at.as_deref(), Some("dot"));
-    // Application carries no hint in the kernel, so a head with none has no place.
-    let (error, _) = lower("1.0 2.0");
-    assert!(matches!(error, LowerError::NotAFunction { .. }), "{error}");
-    let (error, at) = lower("bass p.0");
-    assert!(
-        matches!(error, LowerError::TimeOfPosition { .. }),
-        "{error}"
-    );
+    let (message, _) = failing("1.0 2.0");
+    assert_eq!(message, "expected a function, found Num 1");
+    let (message, at) = failing("bass p.0");
+    assert_eq!(message, "bass read at a time that depends on p");
     assert_eq!(at.as_deref(), Some("bass"));
-    let (error, _) = lower("p");
-    assert!(
-        matches!(error, LowerError::NotADistance { width: 3, .. }),
-        "{error}"
-    );
+    let (message, _) = failing("p");
+    assert_eq!(message, "a distance is a Num 1, found Num 3");
 }
 
 #[test]
@@ -174,6 +167,7 @@ fn frame_stage_runs_without_a_position() {
     let tables = Tables {
         step_seconds: 1.0,
         values: vec![],
+        handles: vec![],
     };
     let values = residual.frame(1.0, &features, &tables);
     let add = residual
@@ -196,8 +190,10 @@ fn frame_stage_runs_without_a_position() {
 fn describe(node: &nagelfluh::residual::Node) -> String {
     match &node.op {
         Op::Builtin(b) => b.name.to_string(),
-        Op::Given(Role::Position(axis)) => format!("p.{}", ["x", "y", "z"][*axis]),
-        Op::Given(Role::Time) => "t".into(),
+        Op::Given(Role::Pixel {
+            name, component, ..
+        }) => format!("{name}.{}", ["x", "y", "z"][*component]),
+        Op::Given(Role::Frame { name, .. }) => name.to_string(),
         Op::Sample(name) => name.to_string(),
         Op::Constant(x) => x.to_string(),
         other => format!("{other:?}"),

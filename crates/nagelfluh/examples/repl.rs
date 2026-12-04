@@ -1,8 +1,8 @@
-//! nagelfluh
+//! nagelfluh: reads a term, checks it, prints its normal form and its type.
 
 use std::error::Error;
 
-use nagelfluh::parse;
+use nagelfluh::{kernel::Checker, parse};
 use rustyline::{DefaultEditor, error::ReadlineError};
 
 const HISTORY_FILE: &str = ".nagelfluh_history";
@@ -19,7 +19,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 rl.add_history_entry(line.as_str())?;
 
                 match parse::parse(&line) {
-                    Ok(Some(term)) => println!("{}", term.reduce()),
+                    Ok(Some(term)) => match Checker::new().infer(&term) {
+                        Ok(ty) => println!("{} : {}", term.reduce(), Checker::new().show(&ty)),
+                        Err(error) => eprintln!("{error}"),
+                    },
                     Ok(None) => {}
 
                     Err(report) => eprint!("{report}"),

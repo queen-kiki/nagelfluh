@@ -55,7 +55,7 @@ const SCENES: [&str; 5] = [
     "b = (1.0, 0.5, 0.25); q = abs p - b; length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0",
     "length p - (1.0 + 0.2 * sin t + 0.1 * smooth 0.1 bass t)",
     "n = normalize p; dot n (0.0, 1.0, 0.0) + (max (n * 2.0) 0.5).1",
-    "(iterate (floor (3.0 + bass t)) (z => abs z * 1.5 - (0.5, 0.5, 0.5)) p).0",
+    "(iterate (count (3.0 + bass t)) (z => abs z * 1.5 - (0.5, 0.5, 0.5)) p).0",
 ];
 
 #[test]
@@ -89,7 +89,7 @@ fn frame_nodes_become_uniforms() {
     assert!(shader.text.contains("u.u0"));
     assert!(!shader.text.contains("sin("));
 
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     let time = 1.0;
     let frame = residual.frame(time, &features, &tables);
     let words = shader.pack(&frame);
@@ -109,7 +109,7 @@ fn a_loop_with_a_frame_count_has_a_named_bound() {
         "{text}"
     );
     // bass t = 0.5 + t, so at t = 0.6 the count is floor(4.1) = 4.
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     let mut want = [0.9_f32, -0.3, 0.2];
     for _ in 0..4 {
         want = want.map(|z| z.abs() * 1.5 - 0.5);

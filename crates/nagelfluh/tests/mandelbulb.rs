@@ -1,8 +1,8 @@
-//! The mandelbulb of `scenes/mandelbulb.nf` against a direct Rust implementation of the same
-//! distance estimator.
+//! The mandelbulb of `tests/fixtures/mandelbulb.nf` against a direct Rust implementation of the
+//! same distance estimator. The fixture is a copy of the scene, so the scene can change.
 //!
-//! Its count of 8 is above `MAX_UNROLL`, so the iterate lowers to a loop. One test replaces the
-//! count by 1, which unrolls.
+//! The literal count of 8 unrolls. The tests also replace it by 1, and by a count that is not
+//! known at checking, which lowers to a loop.
 
 use nagelfluh::{
     residual::{Op, Residual},
@@ -14,7 +14,7 @@ use nagelfluh::{
 /// order, so they agree to this much, relative to the distance.
 const MANDELBULB_TOLERANCE: f32 = 1e-4;
 
-const SOURCE: &str = include_str!("../scenes/mandelbulb.nf");
+const SOURCE: &str = include_str!("fixtures/mandelbulb.nf");
 const LITERAL_COUNT: &str = "iterations = 8;";
 
 /// A constant band level in dB, so its smoothing is the same constant: halfway between -70 and
@@ -72,7 +72,7 @@ const POINTS: [[f32; 3]; 5] = [
 ];
 
 fn agrees(residual: &Residual, iterations: usize) {
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     for point in POINTS {
         let got = residual.distance(point, 0.5, &features, &tables);
         let want = reference(point, iterations);
@@ -115,8 +115,23 @@ fn one_unrolled_step_agrees_and_validates() {
 }
 
 #[test]
-fn eight_steps_as_a_loop_agree_and_validate() {
+fn eight_unrolled_steps_agree_and_validate() {
     let residual = with_count("8");
+    assert!(
+        residual
+            .program
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.op, Op::Iterate(_)))
+    );
+    agrees(&residual, 8);
+    validate(&residual);
+}
+
+#[test]
+fn eight_steps_as_a_loop_agree_and_validate() {
+    // `0.0 * t` is not folded, so the count is a frame-stage value and the iterate a loop.
+    let residual = with_count("count (8.0 + 0.0 * t)");
     assert!(
         residual
             .program
@@ -133,7 +148,7 @@ fn eight_steps_as_a_loop_agree_and_validate() {
 fn power_follows_the_smoothed_feature() {
     let residual = with_count("1");
     let rising = |_: &str, time: f32| if time < 0.5 { -70.0 } else { -30.0 };
-    let tables = residual.tabulate(&track(), &rising);
+    let tables = residual.tabulate(&track(), &rising).unwrap();
     let early = residual.distance(POINTS[2], 0.4, &rising, &tables);
     let late = residual.distance(POINTS[2], 1.0, &rising, &tables);
     assert_ne!(early, late);
