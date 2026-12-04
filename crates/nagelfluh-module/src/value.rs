@@ -13,6 +13,11 @@ pub enum Value {
     Bool(bool),
     /// Atoms in order, each with its label if it has one; a bare box has none.
     Record(Vec<(Option<String>, Value)>),
+    /// A signal (a function of time) sampled over the whole track every `step_seconds`, from 0.
+    Signal {
+        step_seconds: f32,
+        values: Vec<f32>,
+    },
     /// A whole-track value or a GPU value, opaque to the language.
     Handle(Handle),
 }
@@ -58,6 +63,13 @@ impl Value {
                 label.hash(state);
                 value.identity(state);
             }),
+            Value::Signal {
+                step_seconds,
+                values,
+            } => {
+                step_seconds.to_bits().hash(state);
+                values.iter().for_each(|x| x.to_bits().hash(state));
+            }
             Value::Handle(handle) => handle.id().hash(state),
         }
     }

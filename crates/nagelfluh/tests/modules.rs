@@ -132,3 +132,46 @@ fn a_host_module_may_not_redeclare_a_standard_name() {
         Err(LoadError::Twice { .. })
     ));
 }
+
+#[test]
+fn a_host_given_is_read_per_frame_by_name() {
+    use nagelfluh::{eval::Tables, scene::lower_in};
+    use nagelfluh_module::{Given, GivenStage};
+    let speed = Declaration {
+        name: "speed".into(),
+        kind: Kind::Given(Given {
+            ty: Type::num(1),
+            stage: GivenStage::Frame,
+        }),
+        tooltip: None,
+        colour: ColourRole::Number,
+    };
+    let module = Module {
+        name: "car".into(),
+        requires: vec![],
+        declarations: vec![speed],
+    };
+    let environment = Environment::with_modules(vec![module], &[]).unwrap();
+    let term = parse_in("length p - speed * 2.0", &environment)
+        .unwrap()
+        .unwrap();
+    let residual = lower_in(&term, &environment).unwrap();
+    let tables = Tables {
+        step_seconds: 1.0,
+        values: vec![],
+    };
+    let givens = |name: &str, _: usize| if name == "speed" { 3.0 } else { 0.0 };
+    let frame = residual.frame_with(&givens, &|_, _| 0.0, &tables);
+    assert!(frame.iter().any(|v| v.as_slice() == [6.0]), "{frame:?}");
+}
+
+#[test]
+fn a_tuple_of_a_variable_width_adds_widths_with_the_declared_add() {
+    use nagelfluh::scene::{Track, compile};
+    let src = "f : (n : Nat) -> Num n -> Num (n + 1) = n => x => (x, 1.0); length (f 3 p) - 1.0";
+    let track = Track {
+        features: vec![],
+        duration_seconds: 1.0,
+    };
+    compile(src, &track).unwrap_or_else(|e| panic!("{}", e.render(src)));
+}

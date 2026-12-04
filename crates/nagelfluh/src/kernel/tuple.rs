@@ -115,6 +115,9 @@ impl Symbol for Tup {
                 "label {label} twice makes a sum; sums are not built"
             )));
         }
+        if let Some(width) = variable_width(&atoms, cx) {
+            return Ok(Term::new(NumType, [width]));
+        }
         Ok(row_type(atoms))
     }
 
@@ -218,4 +221,20 @@ fn row_type(atoms: Vec<Term>) -> Term {
         1 => merged.remove(0),
         _ => Term::new(Tup, merged),
     }
+}
+
+/// The width of a tuple of numbers some of whose widths are variables: their sum through the
+/// checker's `+`. `None` when an atom is not a number, all widths are literals, or the checker
+/// cannot add.
+fn variable_width(atoms: &[Term], cx: &Checker) -> Option<Term> {
+    let widths: Vec<Term> = atoms
+        .iter()
+        .map(|a| a.get::<NumType>().map(|(_, [w])| w.clone()))
+        .collect::<Option<_>>()?;
+    if widths.iter().all(|w| literal_width(w).is_some()) {
+        return None;
+    }
+    let mut widths = widths.into_iter();
+    let first = widths.next()?;
+    widths.try_fold(first, |sum, w| cx.nat_add(&sum, &w))
 }

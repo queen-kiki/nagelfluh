@@ -27,7 +27,7 @@ fn scene(src: &str) -> Residual {
 }
 
 fn distance(residual: &Residual, position: [f32; 3], time: f32) -> f32 {
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     residual.distance(position, time, &features, &tables)
 }
 
@@ -189,8 +189,10 @@ fn frame_stage_runs_without_a_position() {
 fn describe(node: &nagelfluh::residual::Node) -> String {
     match &node.op {
         Op::Builtin(b) => b.name.to_string(),
-        Op::Given(Role::Position(axis)) => format!("p.{}", ["x", "y", "z"][*axis]),
-        Op::Given(Role::Time) => "t".into(),
+        Op::Given(Role::Pixel {
+            name, component, ..
+        }) => format!("{name}.{}", ["x", "y", "z"][*component]),
+        Op::Given(Role::Frame { name, .. }) => name.to_string(),
         Op::Sample(name) => name.to_string(),
         Op::Constant(x) => x.to_string(),
         other => format!("{other:?}"),

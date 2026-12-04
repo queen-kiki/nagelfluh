@@ -2,6 +2,8 @@
 //! run time, every stage in tests. Also the tabulation of signals over a track.
 //! Knows the residual program, not WGSL.
 
+use nagelfluh_module::Value;
+
 use crate::{
     given::Role,
     residual::{NodeId, Op, Program, Residual, Stage},
@@ -37,31 +39,44 @@ impl Tables {
 /// What the givens are worth.
 #[derive(Clone, Copy)]
 pub struct Inputs<'a> {
-    pub position: [f32; 3],
-    /// The frame time, or the signal time in a signal's program.
+    /// The value of a declared given's component, by the given's name.
+    pub givens: Givens<'a>,
+    /// The signal time in a signal's program.
     pub time: f32,
     pub features: Features<'a>,
     pub tables: &'a Tables,
 }
 
+/// A declared given's component at the moment computed, by name and component.
+pub type Givens<'a> = &'a dyn Fn(&str, usize) -> f32;
+
+/// A filter's `track` realisation that failed.
+pub type TabulateError = nagelfluh_module::RealisationError;
+
 /// The value of every node computed, one entry per component; empty for nodes not computed.
 pub type Values = Vec<Vec<f32>>;
 
 /// Tabulates every signal over a track of `duration_seconds`, in order, so a signal can read
-/// those before it.
-pub fn tabulate(residual: &Residual, duration_seconds: f32, features: Features) -> Tables {
+/// those before it: samples the signal's program, then runs the filter's `track` realisation.
+pub fn tabulate(
+    residual: &Residual,
+    duration_seconds: f32,
+    features: Features,
+) -> Result<Tables, TabulateError> {
     let step_seconds = 1.0 / TABLE_RATE;
     let samples = (duration_seconds * TABLE_RATE).ceil() as usize + 1;
     let mut tables = Tables {
         step_seconds,
         values: Vec::new(),
     };
+    let no_givens = |_: &str, _: usize| 0.0;
     for signal in &residual.signals {
         let input: Vec<f32> = (0..samples)
             .map(|k| {
+                let time = k as f32 * step_seconds;
                 let inputs = Inputs {
-                    position: [0.0; 3],
-                    time: k as f32 * step_seconds,
+                    givens: &no_givens,
+                    time,
                     features,
                     tables: &tables,
                 };
@@ -69,10 +84,34 @@ pub fn tabulate(residual: &Residual, duration_seconds: f32, features: Features) 
                 values[signal.program.result][0]
             })
             .collect();
-        let filtered = signal.filter.run(&signal.parameters, &input, step_seconds);
-        tables.values.push(filtered);
+        let mut arguments: Vec<Value> = signal
+            .parameters
+            .iter()
+            .map(|&x| Value::scalar(x))
+            .collect();
+        arguments.insert(
+            signal.signal_at,
+            Value::Signal {
+                step_seconds,
+                values: input,
+            },
+        );
+        let track = signal.filter.constant.realisations.track.as_ref();
+        let compute = track.ok_or_else(|| TabulateError::Failed {
+            declaration: signal.filter.name.clone(),
+            message: "no track realisation".into(),
+        })?;
+        match (compute.compute)(&arguments)? {
+            Value::Signal { values, .. } => tables.values.push(values),
+            _ => {
+                return Err(TabulateError::Failed {
+                    declaration: signal.filter.name.clone(),
+                    message: "result is not a signal".into(),
+                });
+            }
+        }
     }
-    tables
+    Ok(tables)
 }
 
 /// Computes every node up to stage `last`, outside loop bodies in order and inside them as
@@ -111,7 +150,7 @@ impl Evaluation<'_, '_> {
         let child = |i: usize| &self.values[node.children[i]];
         let value = match &node.op {
             Op::Constant(x) => vec![*x],
-            Op::Given(role) => self.given(*role, id),
+            Op::Given(role) => self.given(role, id),
             // Arguments fit: the lowering checked their sizes.
             Op::Builtin(builtin) => {
                 let arguments: Vec<&[f32]> = node
@@ -134,10 +173,17 @@ impl Evaluation<'_, '_> {
         self.values[id] = value;
     }
 
-    fn given(&self, role: Role, id: NodeId) -> Vec<f32> {
+    fn given(&self, role: &Role, id: NodeId) -> Vec<f32> {
         match role {
-            Role::Position(axis) => vec![self.inputs.position[axis]],
-            Role::Time | Role::SignalTime => vec![self.inputs.time],
+            Role::Pixel {
+                name, component, ..
+            }
+            | Role::Frame {
+                name, component, ..
+            } => {
+                vec![(self.inputs.givens)(name, *component)]
+            }
+            Role::SignalTime => vec![self.inputs.time],
             // Set by the loop before each pass over its body.
             Role::LoopState { .. } => self.values[id].clone(),
         }

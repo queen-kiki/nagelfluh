@@ -123,10 +123,11 @@ kernel/       Term, Symbol (rule, typing, span), Intro/Elim, the type formers, C
               strict evaluator and read-back, sharing-aware printing, Hint
 builtin/      Prim over any module's constant: fold, distribute, apply, its typing through the bridge
 module_types  between module types (glue crate, data) and kernel types; NamedType for base types
-modules/      this crate's own modules: arithmetic and vectors (arithmetic_table.rs), track types
-given.rs      Given: p.x, p.y, p.z, t, signal time, loop state
+modules/      this crate's own modules: scene (p, t), arithmetic and vectors (arithmetic_table.rs),
+              filters (smooth, envelope), track types
+given.rs      Given: a declared given's component (per pixel or per frame), signal time, loop state
 iterate.rs    Iterate: unrolling, its typing
-signal/       Filter (open set: smooth.rs, envelope.rs), Filtered, Sample
+signal/       Filtered (a module constant with a track realisation, read at a time), Sample
 environment   free names to closed terms: the core, then the loaded modules' declarations
 parse.rs      logos, chumsky, resolution of names, ariadne
 value.rs      the seam: a value as a number, tuple, closure or neutral, with its span
@@ -141,8 +142,10 @@ kernel, `value` knows the symbols, `residual` knows values only (through `value.
 `wgsl` know `residual`. No GPU, no UI, no other
 crate of the workspace.
 
-Extension points: a module (`Environment::with_modules`), and `Filters::with` (a filter). The
-givens `p` and `t`, `iterate` and the filters are not modules yet.
+Extension point: a module (`Environment::with_modules`). Everything a program names beyond the
+core of the calculus (its types, `iterate`, `if`, `unbox`) and the track's features is a module's
+declaration: the givens `p` and `t` (module `scene`), arithmetic and vectors (`arithmetic`), the
+filters (`filters`), the track types (`track`).
 
 ### The value seam
 

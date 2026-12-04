@@ -1,4 +1,4 @@
-//! Signals tabulated per track, and the two open registries taking a new member.
+//! Signals tabulated per track, and a filter from a host module.
 
 use nagelfluh::{
     environment::Environment,
@@ -6,8 +6,12 @@ use nagelfluh::{
     parse::parse_in,
     scene::lower,
     scene::{Track, compile},
-    signal::Filter,
 };
+use nagelfluh_module::{
+    ColourRole, Constant, Control, Declaration, Kind, Module, Parameter, Realisations,
+    TrackComputation, Type,
+};
+use std::sync::Arc;
 
 /// Relative to the height of the step: float rounding over a table.
 const SAMPLE_TOLERANCE: f32 = 0.01;
@@ -30,7 +34,7 @@ fn step(_: &str, time: f32) -> f32 {
 /// The value of a frame-only scene at `time`.
 fn value_at(src: &str, time: f32) -> f32 {
     let residual = compile(src, &track()).unwrap_or_else(|e| panic!("{}", e.render(src)));
-    let tables = residual.tabulate(&track(), &step);
+    let tables = residual.tabulate(&track(), &step).unwrap();
     residual.distance([0.0; 3], time, &step, &tables)
 }
 
@@ -62,7 +66,7 @@ fn an_envelope_rises_with_its_attack_and_falls_with_its_release() {
         }
     };
     let residual = compile("envelope 0.01 1.0 bass t", &track()).unwrap();
-    let tables = residual.tabulate(&track(), &pulse);
+    let tables = residual.tabulate(&track(), &pulse).unwrap();
     let after = residual.distance([0.0; 3], STEP_TIME + 0.1 + 1.0, &pulse, &tables);
     assert!(
         (after - (-1.0_f32).exp()).abs() < 2.0 * SAMPLE_TOLERANCE,
@@ -81,7 +85,7 @@ fn a_signal_may_be_any_function_of_time_and_filters_nest() {
 #[test]
 fn tables_are_sampled_at_the_table_rate() {
     let residual = compile("smooth 0.1 bass t", &track()).unwrap();
-    let tables = residual.tabulate(&track(), &step);
+    let tables = residual.tabulate(&track(), &step).unwrap();
     assert_eq!(tables.values[0].len(), (3.0 * TABLE_RATE) as usize + 1);
 }
 
@@ -90,30 +94,43 @@ fn a_signal_must_not_read_the_frame_time() {
     assert!(compile("smooth 0.1 (s => bass t) t", &track()).is_err());
 }
 
-/// Passes the signal through.
-#[derive(Debug)]
-struct Hold;
-
-impl Filter for Hold {
-    fn name(&self) -> &'static str {
-        "hold"
-    }
-
-    fn parameters(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    fn run(&self, _: &[f32], input: &[f32], _: f32) -> Vec<f32> {
-        input.to_vec()
+/// A module with the filter `hold`, which passes its signal through.
+fn hold() -> Module {
+    let signal = Type::function(Type::num(1), Type::num(1));
+    let constant = Constant {
+        parameters: vec![Parameter {
+            name: "signal".into(),
+            ty: signal.clone(),
+            control: Control::default(),
+        }],
+        result: signal,
+        typing: None,
+        componentwise: false,
+        realisations: Realisations {
+            track: Some(TrackComputation {
+                compute: Arc::new(|a| Ok(a[0].clone())),
+            }),
+            ..Realisations::default()
+        },
+    };
+    let declaration = Declaration {
+        name: "hold".into(),
+        kind: Kind::Constant(constant),
+        tooltip: None,
+        colour: ColourRole::Signal,
+    };
+    Module {
+        name: "holding".into(),
+        requires: vec![],
+        declarations: vec![declaration],
     }
 }
 
 #[test]
-fn a_new_filter_is_tabulated() {
-    let mut environment = Environment::new(&["bass".into()]);
-    environment.filters = environment.filters.with(&Hold);
+fn a_host_filter_is_tabulated() {
+    let environment = Environment::with_modules(vec![hold()], &["bass".into()]).unwrap();
     let residual = lower(&parse_in("hold bass t", &environment).unwrap().unwrap()).unwrap();
-    let tables = residual.tabulate(&track(), &step);
+    let tables = residual.tabulate(&track(), &step).unwrap();
     assert_eq!(
         residual.distance([0.0; 3], STEP_TIME + 0.2, &step, &tables),
         1.0

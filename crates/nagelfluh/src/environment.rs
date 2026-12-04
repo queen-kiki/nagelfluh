@@ -1,11 +1,12 @@
-//! The names a source can use without binding them: the types, the givens `p` and `t`, the
-//! features of the track, `iterate`, the filters and the builtins. Each name stands for a closed
+//! The names a source can use without binding them: the core of the calculus (its types,
+//! `iterate`, `if`, `unbox`), the features of the track, and every declaration of the loaded
+//! modules: givens, constants (filters among them), base types. Each name stands for a closed
 //! term.
 //! Knows the symbols, not the syntax.
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use nagelfluh_module::{Kind, LoadError, Module, load};
+use nagelfluh_module::{GivenStage, Kind, LoadError, Module, Type, Width, load};
 
 use crate::{
     builtin::Builtin,
@@ -17,30 +18,35 @@ use crate::{
     },
     module_types::NamedType,
     modules,
-    signal::{Filtered, Filters, Sample},
+    signal::{Filtered, Sample},
 };
 
-/// The position, a tuple of three floats.
-pub const POSITION: &str = "p";
-/// The time of the frame in seconds.
-pub const TIME: &str = "t";
 pub const ITERATE: &str = "iterate";
 
 /// What the free names of a source resolve to: the core of the calculus, then the declarations
 /// of the loaded modules.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Environment {
     /// The constants of the loaded modules by name.
     constants: HashMap<String, Arc<Builtin>>,
     /// The base types of the loaded modules by name, with how many widths each takes.
     types: HashMap<String, usize>,
-    pub filters: Filters,
+    /// The givens of the loaded modules by name: how they are read, as a term.
+    givens: HashMap<String, Arc<dyn Fn(Hint) -> Term + Send + Sync>>,
     /// Names of the features of the track, each a function of time in seconds.
     pub features: Vec<String>,
 }
 
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<&String> = self.constants.keys().chain(self.givens.keys()).collect();
+        names.sort();
+        write!(f, "Environment {names:?}")
+    }
+}
+
 impl Environment {
-    /// The standard modules, the standard filters and the given features.
+    /// The standard modules and the given features.
     pub fn new(features: &[String]) -> Self {
         Environment::with_modules(Vec::new(), features).expect("the standard modules load together")
     }
@@ -50,6 +56,7 @@ impl Environment {
         let loaded = load(modules::standard().into_iter().chain(modules).collect())?;
         let mut constants = HashMap::new();
         let mut types = HashMap::new();
+        let mut givens: HashMap<String, Arc<dyn Fn(Hint) -> Term + Send + Sync>> = HashMap::new();
         for declaration in loaded.modules.iter().flat_map(|m| &m.declarations) {
             match &declaration.kind {
                 Kind::Constant(constant) => {
@@ -59,13 +66,20 @@ impl Environment {
                 Kind::TypeFormer(former) => {
                     types.insert(declaration.name.clone(), former.widths);
                 }
-                Kind::Given(_) | Kind::Definition { .. } => {}
+                Kind::Given(given) => {
+                    let name: Arc<str> = declaration.name.as_str().into();
+                    givens.insert(
+                        declaration.name.clone(),
+                        given_term(name, &given.ty, &given.stage),
+                    );
+                }
+                Kind::Definition { .. } => {}
             }
         }
         Ok(Environment {
             constants,
             types,
-            filters: Filters::standard(),
+            givens,
             features: features.to_vec(),
         })
     }
@@ -73,11 +87,8 @@ impl Environment {
     /// The term a free name stands for, written at `span`.
     pub fn lookup(&self, name: &str, span: Range<usize>) -> Option<Term> {
         let hint = Hint::new(name, span);
-        match name {
-            POSITION => return Some(Given::position(hint)),
-            TIME => return Some(Given::term(Role::Time, hint)),
-            ITERATE => return Some(Iterate::term(hint)),
-            _ => {}
+        if name == ITERATE {
+            return Some(Iterate::term(hint));
         }
         if let Some(term) = type_name(name, hint.clone()) {
             return Some(term);
@@ -85,10 +96,13 @@ impl Environment {
         if self.features.iter().any(|f| f == name) {
             return Some(Sample::term(name, hint));
         }
-        if let Some(filter) = self.filters.get(name) {
-            return Some(Filtered::term(filter, hint));
+        if let Some(given) = self.givens.get(name) {
+            return Some(given(hint));
         }
         if let Some(builtin) = self.constants.get(name) {
+            if builtin.constant.realisations.track.is_some() {
+                return Some(Filtered::term(builtin.clone(), hint));
+            }
             return Some(builtin.term(hint));
         }
         self.types
@@ -130,4 +144,34 @@ fn base_type(name: &str, widths: usize, hint: Hint) -> Term {
         .collect();
     let body = Term::new(NamedType { name: name.into() }, parameters);
     (0..widths).fold(body, |body, _| family(body, hint.clone()))
+}
+
+/// How a declared given of type `Num n` is read: one given per component, in the stage its
+/// declaration states.
+fn given_term(
+    name: Arc<str>,
+    ty: &Type,
+    stage: &GivenStage,
+) -> Arc<dyn Fn(Hint) -> Term + Send + Sync> {
+    let width = match ty {
+        Type::Num(Width::Literal(n)) => *n as usize,
+        _ => 1,
+    };
+    let stage = stage.clone();
+    Arc::new(move |hint| {
+        let role = |component| match &stage {
+            GivenStage::Pixel { wgsl } => Role::Pixel {
+                name: name.clone(),
+                component,
+                width,
+                wgsl: wgsl.as_str().into(),
+            },
+            GivenStage::Frame | GivenStage::Track => Role::Frame {
+                name: name.clone(),
+                component,
+                width,
+            },
+        };
+        Given::declared(width, role, hint)
+    })
 }

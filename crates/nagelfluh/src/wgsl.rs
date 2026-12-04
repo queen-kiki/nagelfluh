@@ -8,7 +8,7 @@ use std::{collections::HashMap, fmt::Write, ops::Range};
 
 use crate::{
     eval::Values,
-    given::Role,
+    given::{Role, component_name},
     residual::{Node, NodeId, Op, Program, Residual, Stage, wgsl_type},
 };
 
@@ -274,7 +274,15 @@ impl Emitter<'_> {
             Stage::Pixel => {}
         }
         Ok(match &node.op {
-            Op::Given(Role::Position(axis)) => format!("p.{}", AXES[*axis]),
+            Op::Given(Role::Pixel {
+                wgsl,
+                component,
+                width,
+                ..
+            }) => match width {
+                1 => wgsl.to_string(),
+                _ => format!("{wgsl}.{}", component_name(*component)),
+            },
             Op::Given(Role::LoopState {
                 loop_index,
                 component,

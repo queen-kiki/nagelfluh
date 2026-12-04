@@ -40,8 +40,8 @@ pub enum LowerError {
     },
     #[error("{filter} parameter {parameter} is not a number: {term}")]
     Parameter {
-        filter: &'static str,
-        parameter: &'static str,
+        filter: String,
+        parameter: String,
         term: String,
         span: Option<Range<usize>>,
     },

@@ -9,7 +9,7 @@ use super::{Loop, LowerError, Node, NodeId, Op, Program, Residual, Signal, Stage
 use crate::{
     builtin::Builtin,
     given::Role,
-    signal::Filter,
+    signal::Filtered,
     value::{Neutral, Value, View},
 };
 
@@ -63,7 +63,7 @@ enum Key {
 fn key(op: &Op) -> Key {
     match op {
         Op::Constant(x) => Key::Constant(x.to_bits()),
-        Op::Given(role) => Key::Given(*role),
+        Op::Given(role) => Key::Given(role.clone()),
         Op::Builtin(b) => Key::Builtin(b.name.clone()),
         Op::Tuple => Key::Tuple,
         Op::Component(i) => Key::Component(*i),
@@ -207,9 +207,9 @@ impl<'s> Lowering<'s> {
     }
 
     fn lower_given(&mut self, role: Role, name: &str, span: &Span) -> Result<NodeId, LowerError> {
-        let stage = match (self.mode, role) {
-            (Mode::Scene, Role::Position(_)) => Stage::Pixel,
-            (Mode::Scene, Role::Time) => Stage::Frame,
+        let stage = match (self.mode, &role) {
+            (Mode::Scene, Role::Pixel { .. }) => Stage::Pixel,
+            (Mode::Scene, Role::Frame { .. }) => Stage::Frame,
             (Mode::Signal, Role::SignalTime) => Stage::Track,
             (_, Role::LoopState { .. }) => Stage::Pixel,
             _ => {
@@ -468,33 +468,44 @@ impl<'s> Lowering<'s> {
         Ok(self.push(Op::Sample(feature), vec![time], 1, stage, span))
     }
 
-    /// A filter read: its signal becomes a program of the signal time, tabulated per track.
+    /// A filter read: its signal becomes a program of the signal time, tabulated per track by
+    /// the filter's `track` realisation; its other parameters must be numbers.
     fn lower_filtered(
         &mut self,
-        filter: &'static dyn Filter,
+        filter: Arc<Builtin>,
         children: &[Value],
         span: &Span,
     ) -> Result<NodeId, LowerError> {
-        let names = filter.parameters();
-        let parameters = names
-            .iter()
-            .zip(children)
-            .map(|(&parameter, value)| match value.view() {
-                View::Number(x) => Ok(x),
-                _ => Err(LowerError::Parameter {
-                    filter: filter.name(),
-                    parameter,
+        let Some(signal_at) = Filtered::signal_at(&filter) else {
+            return Err(LowerError::NotAValue {
+                term: format!("{} without a signal", filter.name),
+                span: span.clone(),
+            });
+        };
+        let (time, arguments) = children
+            .split_last()
+            .expect("a filter is applied to its time");
+        let mut parameters = Vec::new();
+        let declared = filter.constant.parameters.iter();
+        for (index, (declared, value)) in declared.zip(arguments).enumerate() {
+            if index == signal_at {
+                continue;
+            }
+            let View::Number(x) = value.view() else {
+                return Err(LowerError::Parameter {
+                    filter: filter.name.clone(),
+                    parameter: declared.name.clone(),
                     term: value.describe(),
                     span: span.clone(),
-                }),
-            })
-            .collect::<Result<Vec<f32>, _>>()?;
-        let (signal, time) = (&children[names.len()], &children[names.len() + 1]);
-
-        let program = self.lower_signal(filter.name(), signal, span)?;
+                });
+            };
+            parameters.push(x);
+        }
+        let program = self.lower_signal(&filter.name, &arguments[signal_at], span)?;
         let signal = Signal {
-            filter,
+            filter: filter.clone(),
             parameters,
+            signal_at,
             program,
         };
         let index = match self.signals.iter().position(|s| same_signal(s, &signal)) {
@@ -504,14 +515,14 @@ impl<'s> Lowering<'s> {
                 self.signals.len() - 1
             }
         };
-        let time = self.lower_time(time, filter.name(), span)?;
+        let time = self.lower_time(time, &filter.name, span)?;
         let stage = self.nodes[time].stage.max(Stage::Track);
         Ok(self.push(Op::Filtered(index), vec![time], 1, stage, span))
     }
 
     fn lower_signal(
         &mut self,
-        filter: &'static str,
+        filter: &str,
         signal: &Value,
         span: &Span,
     ) -> Result<Program, LowerError> {
@@ -534,7 +545,8 @@ impl<'s> Lowering<'s> {
 /// Two signals are the same when their filters, parameters and programs are.
 fn same_signal(a: &Signal, b: &Signal) -> bool {
     let same_node = |x: &Node, y: &Node| key(&x.op) == key(&y.op) && x.children == y.children;
-    std::ptr::addr_eq(a.filter, b.filter)
+    a.filter.name == b.filter.name
+        && a.signal_at == b.signal_at
         && a.parameters == b.parameters
         && a.program.result == b.program.result
         && a.program.nodes.len() == b.program.nodes.len()

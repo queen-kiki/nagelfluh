@@ -12,7 +12,7 @@ use crate::{
     given::{Given, Role},
     iterate::Iterate,
     kernel::{self, Apply, Closure, Project, Term, Tup},
-    signal::{Filter, Filtered, Sample},
+    signal::{Filtered, Sample},
 };
 
 pub use crate::kernel::session;
@@ -53,7 +53,7 @@ pub enum Neutral {
     /// A feature read at a time.
     Sample(Arc<str>, Value),
     /// A filter applied to its parameters, a signal and a time, in that order.
-    Filtered(&'static dyn Filter, Vec<Value>),
+    Filtered(Arc<Builtin>, Vec<Value>),
     /// An application whose head is not a function; the head as printed.
     Applied(String),
     /// Anything else, as printed: a string, a value that did not terminate.
@@ -127,7 +127,7 @@ impl Value {
         let term = &self.0;
         let values = |terms: &[Term]| terms.iter().cloned().map(Value).collect();
         if let Some((given, ())) = term.get::<Given>() {
-            return Neutral::Given(given.role);
+            return Neutral::Given(given.role.clone());
         }
         if let Some((prim, arguments)) = term.get::<Prim>() {
             return Neutral::Builtin(prim.builtin.clone(), values(arguments));
@@ -150,7 +150,7 @@ impl Value {
             return Neutral::Sample(sample.feature.clone(), Value(time.clone()));
         }
         if let Some((filtered, children)) = term.get::<Filtered>() {
-            return Neutral::Filtered(filtered.filter, values(children));
+            return Neutral::Filtered(filtered.filter.clone(), values(children));
         }
         if let Some((_, (head, _))) = term.get::<Apply>() {
             return Neutral::Applied(head.to_string());

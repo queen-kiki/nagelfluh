@@ -89,7 +89,7 @@ fn frame_nodes_become_uniforms() {
     assert!(shader.text.contains("u.u0"));
     assert!(!shader.text.contains("sin("));
 
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     let time = 1.0;
     let frame = residual.frame(time, &features, &tables);
     let words = shader.pack(&frame);
@@ -109,7 +109,7 @@ fn a_loop_with_a_frame_count_has_a_named_bound() {
         "{text}"
     );
     // bass t = 0.5 + t, so at t = 0.6 the count is floor(4.1) = 4.
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     let mut want = [0.9_f32, -0.3, 0.2];
     for _ in 0..4 {
         want = want.map(|z| z.abs() * 1.5 - 0.5);

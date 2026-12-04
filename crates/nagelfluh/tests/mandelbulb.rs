@@ -72,7 +72,7 @@ const POINTS: [[f32; 3]; 5] = [
 ];
 
 fn agrees(residual: &Residual, iterations: usize) {
-    let tables = residual.tabulate(&track(), &features);
+    let tables = residual.tabulate(&track(), &features).unwrap();
     for point in POINTS {
         let got = residual.distance(point, 0.5, &features, &tables);
         let want = reference(point, iterations);
@@ -148,7 +148,7 @@ fn eight_steps_as_a_loop_agree_and_validate() {
 fn power_follows_the_smoothed_feature() {
     let residual = with_count("1");
     let rising = |_: &str, time: f32| if time < 0.5 { -70.0 } else { -30.0 };
-    let tables = residual.tabulate(&track(), &rising);
+    let tables = residual.tabulate(&track(), &rising).unwrap();
     let early = residual.distance(POINTS[2], 0.4, &rising, &tables);
     let late = residual.distance(POINTS[2], 1.0, &rising, &tables);
     assert_ne!(early, late);

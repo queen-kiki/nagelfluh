@@ -7,7 +7,7 @@ mod lower;
 
 use std::{ops::Range, sync::Arc};
 
-use crate::{builtin::Builtin, given::Role, signal::Filter};
+use crate::{builtin::Builtin, given::Role};
 
 pub use error::LowerError;
 pub use lower::{lower_scene, lower_value};
@@ -79,7 +79,10 @@ pub struct Program {
 /// A filter over a signal, the signal being a program of the signal time and the features.
 #[derive(Clone, Debug)]
 pub struct Signal {
-    pub filter: &'static dyn Filter,
+    /// A module's constant with a `track` realisation.
+    pub filter: Arc<Builtin>,
+    /// Where among the filter's parameters the signal goes; `parameters` are the others.
+    pub signal_at: usize,
     pub parameters: Vec<f32>,
     pub program: Program,
 }

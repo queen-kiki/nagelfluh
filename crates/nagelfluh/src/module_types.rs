@@ -10,8 +10,8 @@ use std::{
 use nagelfluh_module::{Field, Type, Width};
 
 use crate::kernel::{
-    BoolType, Boxed, Checker, Closure, Hint, Int, Labelled, NatType, NumType, Pi, Symbol, Term,
-    Tup, TypeError, literal_width, nat_type, type_sort,
+    BoolType, Boxed, Checker, Hint, Int, Labelled, Lam, NatType, NumType, Pi, Symbol, Term, Tup,
+    TypeError, literal_width, nat_type, type_sort,
 };
 
 /// A base type declared by a module: its name, and its width arguments (`Curve 4`).
@@ -125,11 +125,9 @@ impl Bridge {
                     widths,
                 )
             }
+            // The codomain as a λ: a term to check and a type to compare alike.
             Type::Function { parameter, result } => {
-                let codomain = Term::new(
-                    Closure(Hint::default()),
-                    (self.to_kernel(result)?, Vec::new()),
-                );
+                let codomain = Term::new(Lam::default(), self.to_kernel(result)?);
                 Term::new(Pi::default(), (self.to_kernel(parameter)?, codomain))
             }
             Type::Record(fields) => {

@@ -26,11 +26,35 @@ pub struct Checker {
     values: Vec<Term>,
     /// Where the node being checked was written, innermost last.
     spans: Vec<Option<Range<usize>>>,
+    /// The function that adds two `Nat`s, if a module offers one: the width of a tuple of
+    /// variable widths is their sum through it, so it is the same term as `m + n` written.
+    nat_add: Option<Term>,
 }
 
 impl Checker {
     pub fn new() -> Self {
         Checker::default()
+    }
+
+    /// A checker that adds widths with `add`, a function `Nat -> Nat -> Nat`.
+    pub fn with_nat_add(add: Term) -> Self {
+        Checker {
+            nat_add: Some(add),
+            ..Checker::default()
+        }
+    }
+
+    /// `a + b` for two `Nat` values, if this checker can add.
+    pub fn nat_add(&self, a: &Term, b: &Term) -> Option<Term> {
+        let add = self.nat_add.as_ref()?;
+        let once = Term::new(
+            super::function::Apply::default(),
+            (add.clone(), [a.clone()]),
+        );
+        Some(self.evaluate(&Term::new(
+            super::function::Apply::default(),
+            (once, [b.clone()]),
+        )))
     }
 
     /// The type of `term`, a value.
