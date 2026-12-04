@@ -136,7 +136,7 @@ impl<'s> Lowering<'s> {
             return Ok(id);
         }
         let span = value.span().or_else(|| span.clone());
-        let id = self.lower_view(value, &span)?;
+        let id = crate::kernel::deep(|| self.lower_view(value, &span))?;
         self.by_address.insert(value.id(), id);
         self.alive.push(value.clone());
         Ok(id)
@@ -156,18 +156,19 @@ impl<'s> Lowering<'s> {
                     span: span_of(),
                 })
             }
-            View::Neutral(neutral) => self.lower_neutral(neutral, &value.describe(), span),
+            View::Neutral(neutral) => self.lower_neutral(neutral, value, span),
         }
     }
 
     fn lower_neutral(
         &mut self,
         neutral: Neutral,
-        printed: &str,
+        // Printed only for an error: printing every node made lowering cubic in the program.
+        value: &Value,
         span: &Span,
     ) -> Result<NodeId, LowerError> {
         match neutral {
-            Neutral::Given(role) => self.lower_given(role, printed, span),
+            Neutral::Given(role) => self.lower_given(role, value, span),
             Neutral::Builtin(builtin, arguments) => self.lower_prim(builtin, &arguments, span),
             Neutral::Project(tuple, index) => self.lower_projection(&tuple, &index, span),
             Neutral::Field(record, label) => self.lower_field(&record, &label, span),
@@ -234,7 +235,12 @@ impl<'s> Lowering<'s> {
         values.iter().map(|v| self.lower(v, span)).collect()
     }
 
-    fn lower_given(&mut self, role: Role, name: &str, span: &Span) -> Result<NodeId, LowerError> {
+    fn lower_given(
+        &mut self,
+        role: Role,
+        value: &Value,
+        span: &Span,
+    ) -> Result<NodeId, LowerError> {
         let stage = match (self.mode, &role) {
             (Mode::Scene, Role::Pixel { .. }) => Stage::Pixel,
             (Mode::Scene, Role::Frame { .. }) => Stage::Frame,
@@ -249,7 +255,7 @@ impl<'s> Lowering<'s> {
             }
             _ => {
                 return Err(LowerError::Given {
-                    name: name.into(),
+                    name: value.describe(),
                     span: span.clone(),
                 });
             }

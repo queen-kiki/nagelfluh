@@ -50,6 +50,24 @@ impl Symbol for Knob {
     }
 }
 
+/// A knob's value as the literal the lexer reads back: `-` before it when negative, a point in a
+/// number that is not whole, never an exponent. None for NaN and the infinities, which have no
+/// literal.
+pub fn literal(value: f32, whole: bool) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    if whole {
+        return Some(format!("{}", value.round() as i64));
+    }
+    let text = format!("{value}");
+    Some(if text.contains('.') {
+        text
+    } else {
+        format!("{text}.0")
+    })
+}
+
 /// A control with `overrides`' fields over `base`'s.
 pub fn merged(base: &Control, overrides: &Control) -> Control {
     Control {

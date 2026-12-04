@@ -13,6 +13,10 @@ name = "arithmetic"
 path = "tests/arithmetic.rs"
 
 [[test]]
+name = "edits"
+path = "tests/edits.rs"
+
+[[test]]
 name = "editor"
 path = "tests/editor.rs"
 
@@ -56,3 +60,7 @@ stacker = "0.1"
 rustyline = "19.0.0"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 viz-data = { path = "../data" }
+
+[[test]]
+name = "scale"
+path = "tests/scale.rs"

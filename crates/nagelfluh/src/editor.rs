@@ -67,6 +67,8 @@ pub struct InputRow {
     pub ty: String,
     pub control: Control,
     pub feed: Feed,
+    /// The position of the call's argument this row shows; none for a row an expression reads.
+    pub argument: Option<usize>,
 }
 
 /// What feeds a row.
@@ -133,8 +135,16 @@ pub fn graph(term: &Term, checker: &mut Checker) -> Result<EditorGraph, TypeErro
 /// parameter.
 #[derive(Clone)]
 enum Bound {
-    Definition { name: String, pixel: bool },
-    Parameter { index: usize, name: String },
+    /// A definition; a function definition with its parameters' names and types.
+    Definition {
+        name: String,
+        pixel: bool,
+        parameters: Vec<(String, String)>,
+    },
+    Parameter {
+        index: usize,
+        name: String,
+    },
 }
 
 /// The definitions so far, to build probes: name hint, value.
@@ -160,8 +170,16 @@ fn walk(
             cx,
         );
         let pixel = node.kind == NodeKind::Field;
+        let parameters = node
+            .inner
+            .as_ref()
+            .map_or_else(Vec::new, |inner| inner.parameters.clone());
         graph.nodes.push(node);
-        scope.push(Bound::Definition { name, pixel });
+        scope.push(Bound::Definition {
+            name,
+            pixel,
+            parameters,
+        });
         chain.push((lam.clone(), value.clone()));
         let evaluated = cx.evaluate(&value);
         let body = body.clone();
@@ -219,20 +237,21 @@ fn node(
                 .parameters
                 .iter()
                 .zip(&arguments)
-                .map(|(parameter, argument)| InputRow {
+                .enumerate()
+                .map(|(index, (parameter, argument))| InputRow {
                     name: parameter.name.clone(),
                     ty: short(&parameter.ty),
                     control: parameter.control.clone(),
                     feed: feed(argument, scope),
+                    argument: Some(index),
                 })
                 .collect();
             (Some(builtin.name.clone()), rows, None)
         }
-        _ => (
-            None,
-            reads(value, scope),
-            Some(shortened(text(value, &names(scope)))),
-        ),
+        _ => match applied_definition(value, scope) {
+            Some((function, rows)) => (Some(function), rows, None),
+            None => (None, reads(value, scope), Some(text(value, &names(scope)))),
+        },
     };
     let inner = function_inside(value, ty, scope, cx);
     let probe = (!chain.is_empty() || key != RESULT).then(|| probe(chain, key, value));
@@ -275,6 +294,50 @@ fn probe(chain: &Chain, key: &str, value: &Term) -> Term {
             (Term::new(Lam(hint.clone()), body), [value.clone()]),
         )
     })
+}
+
+/// An application of a function definition to all its arguments: the definition's name, and a
+/// row for the definition itself followed by one per parameter.
+fn applied_definition(value: &Term, scope: &[Bound]) -> Option<(String, Vec<InputRow>)> {
+    let mut arguments = Vec::new();
+    let mut head = value.clone();
+    while let Some((inner, argument)) = head
+        .get::<Apply>()
+        .map(|(_, (h, [x]))| (h.clone(), x.clone()))
+    {
+        arguments.insert(0, argument);
+        head = inner;
+    }
+    let (Param(k), ()) = head.get::<Param>()?;
+    let Some(Bound::Definition {
+        name, parameters, ..
+    }) = bound(scope, *k)
+    else {
+        return None;
+    };
+    if parameters.is_empty() || parameters.len() != arguments.len() {
+        return None;
+    }
+    let function = InputRow {
+        name: name.clone(),
+        ty: String::new(),
+        control: Control::default(),
+        feed: Feed::Node(name.clone()),
+        argument: None,
+    };
+    let rows = parameters.iter().zip(&arguments).enumerate().map(
+        |(index, ((parameter, ty), argument))| InputRow {
+            name: parameter.clone(),
+            ty: ty.clone(),
+            control: Control::default(),
+            feed: feed(argument, scope),
+            argument: Some(index),
+        },
+    );
+    Some((
+        name.clone(),
+        std::iter::once(function).chain(rows).collect(),
+    ))
 }
 
 /// The constant a value applies with all its arguments, if it is one application of one.
@@ -366,6 +429,7 @@ fn collect(term: &Term, depth: i32, scope: &[Bound], rows: &mut Vec<InputRow>) {
                     ty: String::new(),
                     control: Control::default(),
                     feed: fed,
+                    argument: None,
                 });
             }
         }
@@ -380,6 +444,7 @@ fn collect(term: &Term, depth: i32, scope: &[Bound], rows: &mut Vec<InputRow>) {
                 value: knob.value,
                 span: knob.hint.span.clone(),
             },
+            argument: None,
         });
         return;
     }
@@ -429,7 +494,11 @@ fn inner_walk(term: &Term, scope: &mut Vec<Bound>, graph: &mut EditorGraph) {
             lam.span.clone(),
             scope,
         ));
-        scope.push(Bound::Definition { name, pixel: false });
+        scope.push(Bound::Definition {
+            name,
+            pixel: false,
+            parameters: Vec::new(),
+        });
         inner_walk(&body, scope, graph);
         scope.pop();
         return;
@@ -454,20 +523,18 @@ fn untyped_node(
                 .parameters
                 .iter()
                 .zip(&arguments)
-                .map(|(p, a)| InputRow {
+                .enumerate()
+                .map(|(index, (p, a))| InputRow {
                     name: p.name.clone(),
                     ty: short(&p.ty),
                     control: p.control.clone(),
                     feed: feed(a, scope),
+                    argument: Some(index),
                 })
                 .collect();
             (Some(builtin.name.clone()), rows, None)
         }
-        _ => (
-            None,
-            reads(value, scope),
-            Some(shortened(text(value, &names(scope)))),
-        ),
+        _ => (None, reads(value, scope), Some(text(value, &names(scope)))),
     };
     EditorNode {
         key: key.into(),
@@ -604,6 +671,12 @@ impl Text {
         if let Some(name) = whole_given(term) {
             return name;
         }
+        if let Some((labelled, [contents])) = term.get::<crate::kernel::Labelled>() {
+            return format!("{}: {}", labelled.label, self.of(contents, depth));
+        }
+        if let Some((_, [contents])) = term.get::<crate::kernel::Boxed>() {
+            return format!("{{{}}}", self.of(contents, depth));
+        }
         if let Some((_, (head, [argument]))) = term.get::<Apply>() {
             let argument = self.of(argument, depth);
             let argument = if argument.contains(' ') {
@@ -623,7 +696,7 @@ impl Text {
 
 /// The operators written as such in the source.
 const INFIX: [(&str, &str); 4] = [("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")];
-/// Longest text an expression node shows.
+/// Longest text an expression row shows; a node shows its whole text.
 pub const MAX_TEXT: usize = 28;
 
 impl Text {

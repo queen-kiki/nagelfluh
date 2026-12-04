@@ -172,18 +172,25 @@ enum Ast<'s> {
     /// A builtin named by an operator, resolved in the environment whatever is in scope.
     Builtin(&'static str, SimpleSpan),
     /// `name : type = value; body`, the type optional.
+    /// The name, its span, the stated type, the value, the body; then the value's span and the
+    /// whole statement's.
     Def(
         &'s str,
         SimpleSpan,
         Option<Box<Ast<'s>>>,
         Box<Ast<'s>>,
         Box<Ast<'s>>,
+        SimpleSpan,
+        SimpleSpan,
     ),
+    /// The body after the last definition, and its span.
+    Result(Box<Ast<'s>>, SimpleSpan),
     /// `(name : type) => body`.
     LamOf(&'s str, SimpleSpan, Box<Ast<'s>>, Box<Ast<'s>>),
     /// `(name : domain) -> codomain`; `A -> B` has no name.
     Pi(Option<&'s str>, SimpleSpan, Box<Ast<'s>>, Box<Ast<'s>>),
-    App(Box<Ast<'s>>, Box<Ast<'s>>),
+    /// A function, an argument, and the argument's span when it was written as one.
+    App(Box<Ast<'s>>, Box<Ast<'s>>, Option<SimpleSpan>),
     Tup(Vec<Ast<'s>>),
     Proj(Box<Ast<'s>>, Box<Ast<'s>>),
     /// `t.label`.
@@ -214,7 +221,7 @@ impl<'s> Ast<'s> {
     }
 
     fn app(f: Self, a: Self) -> Self {
-        Ast::App(Box::new(f), Box::new(a))
+        Ast::App(Box::new(f), Box::new(a), None)
     }
 
     fn tup(c: Vec<Self>) -> Self {
@@ -262,6 +269,9 @@ where
             .then(term.clone().try_map(|ty: Ast<'s>, span| match ty {
                 // `(x: a, y: b)` is a record, not a binder.
                 Ast::Tup(_) => Err(Rich::custom(span, "a record")),
+                Ast::Result(body, _) if matches!(*body, Ast::Tup(_)) => {
+                    Err(Rich::custom(span, "a record"))
+                }
                 ty => Ok(ty),
             }))
             .delimited_by(just(Tok::Open), just(Tok::Close));
@@ -308,8 +318,15 @@ where
             .separated_by(just(Tok::Comma))
             .collect::<Vec<_>>()
             .delimited_by(just(Tok::Open), just(Tok::Close));
+        // A knob's literal may be negative: `knob -0.5`, the minus inside its span.
+        let signed = just(Tok::Minus).or_not().then(number).map_with(
+            |(minus, (x, whole, _)), e| match minus {
+                Some(_) => (-x, whole, e.span()),
+                None => (x, whole, e.span()),
+            },
+        );
         let knob = select! { Tok::Name("knob") => () }
-            .ignore_then(number)
+            .ignore_then(signed)
             .then(overrides.or_not())
             .map(|((x, whole, span), overrides)| {
                 Ast::Knob(x, whole, span, overrides.unwrap_or_default())
@@ -355,7 +372,13 @@ where
         );
 
         let proj = proj.boxed();
-        let app = proj.clone().foldl(proj.repeated(), Ast::app).boxed();
+        let app = proj
+            .clone()
+            .foldl(
+                proj.map_with(|a, e| (a, e.span())).repeated(),
+                |f, (a, span)| Ast::App(Box::new(f), Box::new(a), Some(span)),
+            )
+            .boxed();
 
         let operator =
             |tok, builtin: &'static str| just(tok).map_with(move |_, e| (builtin, e.span()));
@@ -424,14 +447,26 @@ where
             .map_with(|x, e| (x, e.span()))
             .then(just(Tok::Colon).ignore_then(term.clone()).or_not())
             .then_ignore(just(Tok::Assign))
-            .then(term.clone())
+            .then(term.clone().map_with(|v, e| (v, e.span())))
             .then_ignore(just(Tok::Semicolon))
+            .map_with(|definition, e| (definition, e.span()))
             .labelled("definition");
 
-        def.repeated()
-            .foldr(tuple, |(((x, span), ty), value), body| {
-                Ast::Def(x, span, ty.map(Box::new), Box::new(value), Box::new(body))
-            })
+        let result = tuple.map_with(|body, e| Ast::Result(Box::new(body), e.span()));
+        def.repeated().foldr(
+            result,
+            |((((x, span), ty), (value, value_span)), statement), body| {
+                Ast::Def(
+                    x,
+                    span,
+                    ty.map(Box::new),
+                    Box::new(value),
+                    Box::new(body),
+                    value_span,
+                    statement,
+                )
+            },
+        )
     })
 }
 
@@ -440,6 +475,95 @@ where
 pub struct SyntaxError {
     pub message: String,
     pub span: std::ops::Range<usize>,
+}
+
+/// Where the parts of a program are written: its top-level definitions in order and its
+/// result, as byte ranges of the source. What a rewrite of the text needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    pub definitions: Vec<OutlineDefinition>,
+    /// The result after the last definition.
+    pub result: std::ops::Range<usize>,
+    /// The result's call, if it is one application of a name.
+    pub result_call: Option<Call>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineDefinition {
+    pub name: String,
+    pub name_span: std::ops::Range<usize>,
+    pub value_span: std::ops::Range<usize>,
+    /// From the name to the semicolon.
+    pub statement_span: std::ops::Range<usize>,
+    /// The value's call, if it is one application of a name.
+    pub call: Option<Call>,
+}
+
+/// A name applied to arguments, each written where its span says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub head: String,
+    pub head_span: std::ops::Range<usize>,
+    pub arguments: Vec<std::ops::Range<usize>>,
+}
+
+/// The outline of a source.
+pub fn outline(src: &str) -> Result<Outline, Vec<SyntaxError>> {
+    let tokens = Tok::lexer(src)
+        .spanned()
+        .map(|(tok, span)| (tok.unwrap_or(Tok::Error), SimpleSpan::from(span)));
+    let input = Stream::from_iter(tokens).map((src.len()..src.len()).into(), |x| x);
+    let ast = grammar().parse(input).into_result().map_err(|errs| {
+        errs.iter()
+            .map(|e| SyntaxError {
+                message: e.to_string(),
+                span: e.span().into_range(),
+            })
+            .collect::<Vec<_>>()
+    })?;
+    let mut definitions = Vec::new();
+    let mut at = &ast;
+    while let Ast::Def(name, span, _, value, body, value_span, statement) = at {
+        definitions.push(OutlineDefinition {
+            name: (*name).to_owned(),
+            name_span: span.into_range(),
+            value_span: value_span.into_range(),
+            statement_span: statement.into_range(),
+            call: call_of(value),
+        });
+        at = body;
+    }
+    let (result, result_call) = match at {
+        Ast::Result(body, span) => (span.into_range(), call_of(body)),
+        _ => (src.len()..src.len(), None),
+    };
+    Ok(Outline {
+        definitions,
+        result,
+        result_call,
+    })
+}
+
+/// The call an expression is, if it applies a name to arguments written one by one.
+fn call_of(ast: &Ast) -> Option<Call> {
+    let ast = match ast {
+        Ast::Result(body, _) => body,
+        other => other,
+    };
+    let mut arguments = Vec::new();
+    let mut head = ast;
+    while let Ast::App(function, _, span) = head {
+        arguments.insert(0, span.as_ref()?.into_range());
+        head = function;
+    }
+    match head {
+        Ast::Name(name, span) if !arguments.is_empty() => Some(Call {
+            head: (*name).to_owned(),
+            head_span: span.into_range(),
+            arguments,
+        }),
+        _ => None,
+    }
 }
 
 /// Parses `src` with the names of `environment`. `None` for a source with no term in it.
@@ -545,7 +669,8 @@ fn resolve<'s>(
             scope.pop();
             Term::new(Lam(Hint::new(x, span.into_range())), body?)
         }
-        Ast::Def(x, span, ty, value, body) => {
+        Ast::Result(body, _) => resolve(body, scope)?,
+        Ast::Def(x, span, ty, value, body, _, _) => {
             let value = resolve(value, scope)?;
             let value = match ty {
                 Some(ty) => {
@@ -576,7 +701,9 @@ fn resolve<'s>(
             let hint = Hint::new(x.unwrap_or("_"), span.into_range());
             Term::new(Pi(hint.clone()), (domain, Term::new(Lam(hint), codomain?)))
         }
-        Ast::App(l, r) => Term::new(Apply::default(), (resolve(l, scope)?, [resolve(r, scope)?])),
+        Ast::App(l, r, _) => {
+            Term::new(Apply::default(), (resolve(l, scope)?, [resolve(r, scope)?]))
+        }
         Ast::Tup(c) => Term::new(
             Tup,
             c.iter()

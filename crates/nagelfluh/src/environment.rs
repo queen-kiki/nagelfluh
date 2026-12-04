@@ -37,6 +37,14 @@ pub enum ModuleError {
     },
 }
 
+/// A constant of a loaded module, with the module's name.
+#[derive(Clone, Debug)]
+pub struct ModuleConstant {
+    pub module: String,
+    pub name: String,
+    pub builtin: Arc<Builtin>,
+}
+
 /// What the free names of a source resolve to: the core of the calculus, then the declarations
 /// of the loaded modules.
 #[derive(Clone)]
@@ -49,6 +57,10 @@ pub struct Environment {
     givens: HashMap<String, Arc<dyn Fn(Hint) -> Term + Send + Sync>>,
     /// The definitions of the loaded modules by name, checked.
     definitions: HashMap<String, Term>,
+    /// The givens of the loaded modules, by name, with their types, in load order.
+    given_types: Vec<(String, Type)>,
+    /// The module that declared each constant, by the constant's name.
+    constant_modules: HashMap<String, String>,
     /// Names of the features of the track, each a function of time in seconds.
     pub features: Vec<String>,
 }
@@ -76,6 +88,8 @@ impl Environment {
             types: HashMap::new(),
             givens: HashMap::new(),
             definitions: HashMap::new(),
+            given_types: Vec::new(),
+            constant_modules: HashMap::new(),
             features: features.to_vec(),
         };
         for module in &loaded.modules {
@@ -92,11 +106,13 @@ impl Environment {
             Kind::Constant(constant) => {
                 self.constants
                     .insert(name.clone(), Builtin::new(&name, constant.clone()));
+                self.constant_modules.insert(name.clone(), module.into());
             }
             Kind::TypeFormer(former) => {
                 self.types.insert(name, former.widths);
             }
             Kind::Given(given) => {
+                self.given_types.push((name.clone(), given.ty.clone()));
                 let term = given_term(name.as_str().into(), &given.ty, &given.stage);
                 self.givens.insert(name, term);
             }
@@ -129,6 +145,35 @@ impl Environment {
         };
         checker.infer(&term).map_err(|e| e.message)?;
         Ok(term)
+    }
+
+    /// A loaded module's constant by name.
+    pub fn constant(&self, name: &str) -> Option<Arc<Builtin>> {
+        self.constants.get(name).cloned()
+    }
+
+    /// The first given whose type is the base type `ty` (`audio` for `Sound`).
+    pub fn given_of_type(&self, ty: &str) -> Option<String> {
+        let matches = |t: &Type| matches!(t, Type::Named { name, .. } if name == ty);
+        self.given_types
+            .iter()
+            .find(|(_, t)| matches(t))
+            .map(|(n, _)| n.clone())
+    }
+
+    /// The declared constants by module, for a list of what can be added.
+    pub fn constants(&self) -> Vec<ModuleConstant> {
+        let mut all: Vec<ModuleConstant> = self
+            .constants
+            .iter()
+            .map(|(name, builtin)| ModuleConstant {
+                module: self.constant_modules.get(name).cloned().unwrap_or_default(),
+                name: name.clone(),
+                builtin: builtin.clone(),
+            })
+            .collect();
+        all.sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
+        all
     }
 
     /// The term a free name stands for, written at `span`.

@@ -1,6 +1,7 @@
 //! nagelfluh: a small lambda calculus whose normal form is a shader program.
 
 pub mod builtin;
+pub mod edit;
 pub mod editor;
 pub mod environment;
 pub mod eval;

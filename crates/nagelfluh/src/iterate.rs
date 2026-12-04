@@ -36,6 +36,9 @@ impl Symbol for Iterate {
         if n == 0.0 {
             return Ok(init);
         }
+        if !crate::kernel::unroll_step() {
+            return Err([count, function, init]);
+        }
         let step = Term::new(Apply::default(), (function.clone(), [init]));
         Ok(Term::new(
             self.clone(),

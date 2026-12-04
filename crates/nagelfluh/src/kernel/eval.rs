@@ -44,6 +44,32 @@ impl Symbol for Level {
 struct Session {
     /// Closed terms and values by address, to their value; the key's term is kept alive.
     values: HashMap<usize, (Term, Term)>,
+    /// Steps of `iterate` unrolled so far.
+    unrolled: usize,
+}
+
+/// Runs `work` on a fresh stack segment when little of the current one is left: every walk
+/// whose depth follows the depth of a value goes through it, so a deep program cannot overflow.
+pub fn deep<T>(work: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, work)
+}
+
+/// Steps of `iterate` one session unrolls in all, nested or not; past it an `iterate` stays a
+/// loop. Bounds the depth of the values (and so of every walk over them) by the program's text
+/// rather than by its work: nested loops of 100 by 100 overflowed the stack.
+pub const UNROLL_BUDGET: usize = 4096;
+
+/// Takes one unrolled step from the session's budget; false once it is spent. Outside a session
+/// nothing is counted.
+pub fn unroll_step() -> bool {
+    SESSION.with(|s| match s.borrow_mut().as_mut() {
+        Some(session) if session.unrolled >= UNROLL_BUDGET => false,
+        Some(session) => {
+            session.unrolled += 1;
+            true
+        }
+        None => true,
+    })
 }
 
 thread_local! {
