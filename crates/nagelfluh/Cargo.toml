@@ -89,6 +89,10 @@ path = "tests/modules.rs"
 name = "tracks"
 path = "tests/tracks.rs"
 
+[[test]]
+name = "instances"
+path = "tests/instances.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"

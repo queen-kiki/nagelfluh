@@ -37,8 +37,15 @@ pub use supply::{Supply, SupplyError, evaluate_parsed, unknowns_of_givens};
 pub type Environment = BTreeMap<String, Term>;
 
 /// The environment of the core: the base types `Num` and `Text` on level 1, the builtins of the
-/// arithmetic module and `iterate`.
+/// arithmetic module and `iterate`. Built once per process, so every program's `add` is one
+/// instance and their computed unknowns meet (`kernel::Primitive`).
 pub fn core_environment() -> Environment {
+    CORE.clone()
+}
+
+static CORE: std::sync::LazyLock<Environment> = std::sync::LazyLock::new(core);
+
+fn core() -> Environment {
     let mut environment = Environment::from([
         ("Num".to_owned(), num_type(1)),
         ("Text".to_owned(), text_type(1)),

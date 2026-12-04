@@ -1,7 +1,7 @@
 //! A computed unknown: a value not known yet because a builtin met unknowns, holding the
 //! primitive, its arguments (each a flat tuple of atoms) and, when the result is a vector, which
 //! component it is. It stands for one value of `Num` on its level, or of the primitive's result
-//! type when that is not numbers, as an `Unknown` does, and lifts to that type atom. Two made the same way from the same parts are the same node
+//! type when that is not numbers, as an `Unknown` does, and lifts to that type atom. Two made the same way from the same parts and the same instance of the primitive (not one of its name) are the same node
 //! (`intern.rs`), so a term keeps its sharing and equality is a comparison of addresses. `rebuild` computes it again on new arguments (`substitute`). These are
 //! the nodes a shader program is lowered from. Knows builtins; no particular primitive.
 
@@ -15,7 +15,7 @@ use super::{
     builtin::{Primitive, PrimitiveError, combine, run_of, type_on},
     fitting::AtomPart,
     number::num_type,
-    term::{Symbol, Term},
+    term::{Symbol, Term, instance_of},
     unknown::part_of_one_value,
 };
 
@@ -30,7 +30,7 @@ pub struct Computed {
 
 impl PartialEq for Computed {
     fn eq(&self, other: &Self) -> bool {
-        self.primitive.name() == other.primitive.name()
+        instance_of(&self.primitive) == instance_of(&other.primitive)
             && self.component == other.component
             && self.level == other.level
     }
@@ -82,6 +82,11 @@ impl Symbol for Computed {
 
     /// One node per value, so a deep DAG of them compares by address.
     const INTERNED: bool = true;
+
+    /// The primitive itself, not its name: two modules may each have a constant of one name.
+    fn instance(&self) -> usize {
+        instance_of(&self.primitive)
+    }
 
     /// `name(a, b)`, `.k` after it for a component.
     fn display(&self, arguments: &Vec<Term>, f: &mut Formatter<'_>) -> fmt::Result {

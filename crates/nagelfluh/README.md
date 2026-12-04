@@ -127,7 +127,9 @@ atoms and, for a vector result, its component. It lifts to `Num` one level up, s
 does not take `WrongWidths`; both errors, both give `!`. `substitute` computes a computed unknown
 again once its parts are known. A computed unknown is interned (`intern.rs`, `Symbol::INTERNED`):
 one node per value, in a process-wide table that holds its nodes weakly, so two built from the
-same parts are the same node and equality of computed unknowns is a comparison of addresses. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
+same parts are the same node and equality of computed unknowns is a comparison of addresses. A
+primitive or filter is one instance (`Arc`), not a name: two modules with a constant of one name
+give different nodes, and the core's arithmetic is built once per process. A builtin's `dom` is `Num*`; its `cod` is `Any`; a tuple of
 builtins is not applied side by side.
 
 `builtin/` bridges a `nagelfluh_module::Module`'s declarations to values by their shape: a base

@@ -30,7 +30,7 @@ use super::{
     looped::{fresh_number, is_number, level_of},
     number::{Number, num_type},
     sum::{nothing, sum},
-    term::{Symbol, Term},
+    term::{Symbol, Term, instance_of},
     tuple::tuple,
     unknown::part_of_one_value,
 };
@@ -38,7 +38,8 @@ use super::{
 /// What a filter computes over a whole signal. Implemented by the host; `Any`, so a host reads
 /// back what it put in.
 pub trait Filter: Any + Debug + Send + Sync {
-    /// Its name in the environment and in messages; two filters with one name are the same.
+    /// Its name in the environment and in messages; two filters
+    /// are the same when they are one instance (`Arc`), whatever their names.
     fn name(&self) -> &str;
     /// How many numbers it takes before the signal.
     fn parameters(&self) -> usize;
@@ -54,7 +55,7 @@ pub struct FilterFunction {
 
 impl PartialEq for FilterFunction {
     fn eq(&self, other: &Self) -> bool {
-        self.filter.name() == other.filter.name()
+        instance_of(&self.filter) == instance_of(&other.filter)
     }
 }
 
@@ -97,7 +98,7 @@ pub struct Filtered {
 
 impl PartialEq for Filtered {
     fn eq(&self, other: &Self) -> bool {
-        self.filter.name() == other.filter.name() && self.level == other.level
+        instance_of(&self.filter) == instance_of(&other.filter) && self.level == other.level
     }
 }
 
@@ -105,6 +106,11 @@ impl Symbol for Filtered {
     type Children = [Term; 4];
 
     const INTERNED: bool = true;
+
+    /// The filter itself, not its name: two modules may each have a filter of one name.
+    fn instance(&self) -> usize {
+        instance_of(&self.filter)
+    }
 
     /// `smooth(parameters; signal)(time)`.
     fn display(&self, children: &[Term; 4], f: &mut Formatter<'_>) -> fmt::Result {

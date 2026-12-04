@@ -38,14 +38,15 @@ use super::{
     opaque::OpaqueType,
     repeated::repeated,
     sum::sum,
-    term::{Symbol, Term},
+    term::{Symbol, Term, instance_of},
     tuple::tuple,
 };
 
 /// What a builtin computes on numbers. Implemented by the host (a module's constant); `Any`, so
 /// a host reads back what it put in (its WGSL, say).
 pub trait Primitive: Any + Debug + Send + Sync {
-    /// Its name in the environment and in messages; two primitives with one name are the same.
+    /// Its name in the environment and in messages; two
+    /// primitives are the same when they are one instance (`Arc`), whatever their names.
     fn name(&self) -> &str;
     /// How many arguments it takes, one at a time.
     fn arity(&self) -> usize;
@@ -101,7 +102,7 @@ pub struct Builtin {
 
 impl PartialEq for Builtin {
     fn eq(&self, other: &Self) -> bool {
-        self.primitive.name() == other.primitive.name()
+        instance_of(&self.primitive) == instance_of(&other.primitive)
     }
 }
 

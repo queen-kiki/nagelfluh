@@ -119,11 +119,24 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         AsInput::Unsupported
     }
 
+    /// The instance of what an interned node computes with (a primitive, a filter), by its
+    /// address: two nodes that print alike but compute with different instances are different
+    /// nodes (`intern.rs`). The default: none beyond its `Debug` form.
+    fn instance(&self) -> usize {
+        0
+    }
+
     /// The symbol's name in messages.
     fn name(&self) -> String {
         let full = std::any::type_name::<Self>();
         full.rsplit("::").next().unwrap_or(full).to_owned()
     }
+}
+
+/// The address of the value behind `shared`, its identity as an instance: equal for clones of
+/// one `Arc`, different for two values built apart, whatever their names.
+pub fn instance_of<T: ?Sized>(shared: &Arc<T>) -> usize {
+    Arc::as_ptr(shared).cast::<()>() as usize
 }
 
 /// A symbol together with its children.

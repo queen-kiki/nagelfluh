@@ -5,7 +5,8 @@
 //! The table lives for the process, behind a lock, so terms built on different threads or in
 //! different evaluations still meet. It holds its nodes weakly: a node lives as long as a term
 //! holds it, and a dead entry is replaced when its key comes again and swept when the table has
-//! doubled since the last sweep. A key names the symbol (its type and its `Debug` form) and, for
+//! doubled since the last sweep. A key names the symbol (its type, its `Debug` form and the
+//! instance it computes with, `Symbol::instance`) and, for
 //! each child, its atoms: an interned atom by its address, any other atom (a number, an unknown,
 //! a base type) as itself. An address in a live entry stays valid, since the node holds its
 //! children; one in a dead entry is never trusted, since the entry is replaced.
@@ -61,6 +62,7 @@ impl Hash for AtomKey {
 struct Key {
     symbol: TypeId,
     head: String,
+    instance: usize,
     children: Vec<Vec<Vec<AtomKey>>>,
 }
 
@@ -105,6 +107,7 @@ fn key_of<S: Symbol>(sym: &S, children: &S::Children) -> Key {
     Key {
         symbol: TypeId::of::<S>(),
         head: format!("{sym:?}"),
+        instance: sym.instance(),
         children: terms.iter().map(child_key).collect(),
     }
 }
