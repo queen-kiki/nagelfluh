@@ -25,7 +25,8 @@ pub use boolean::{BoolType, If, Truth, if_term};
 pub use check::{Checker, TypeError};
 pub use elim::{Elim, Intro};
 pub use eval::{
-    Level, apply, evaluate, evaluate_closed, normalize, read_back, read_back_at, session,
+    Level, apply, deep, evaluate, evaluate_closed, normalize, read_back, read_back_at, session,
+    unroll_step,
 };
 pub use function::{Ann, Apply, Closure, Lam, LamOf, Pi};
 pub use hint::Hint;
