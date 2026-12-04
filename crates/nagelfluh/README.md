@@ -1,37 +1,78 @@
 # nagelfluh
 
-A small lambda calculus with de Bruijn indices, open symbols and normal-order reduction, used as
-the scene language of viz. A scene is one term in a `.nf` file. Its normal form is a program: a
-signed distance function of the position `p`, emitted as WGSL, with parameters computed per
-frame from the time `t` and the features of the track.
+A small dependently typed lambda calculus in the Martin-Löf tradition, used as the scene language
+of viz. A scene is one term in a `.nf` file. It is checked to be a `Num 1` (a distance), evaluated
+strictly to a value that is stuck on the givens (`p`, `t`, the features of the track), and that
+value is lowered to a program: a signed distance function of the position `p`, emitted as WGSL,
+with parameters computed per frame from `t` and the features.
+
+## The calculus
+
+Every rule of a type former sits in that former's file under `src/kernel/` (or in the symbol's
+own file for `iterate`), as a table at its top.
+
+| type former | formation | introduction | elimination | computation |
+|---|---|---|---|---|
+| universes (`universe.rs`) | `Type : Kind`; `Kind` has no type | | | |
+| Π (`function.rs`) | `A : s1`, `x : A ⊢ B : s2` ⊢ `(x : A) -> B : s3` for `(s1, s2, s3)` in `(Type, Type, Type)`, `(Type, Kind, Kind)`, `(Kind, Kind, Kind)` | `x : A ⊢ b : B` ⊢ `x => b : (x : A) -> B` (checked), `(x : A) => b` (inferred) | `f a`, `a : A` ⊢ `B[a]` | a closure entered with `x = a` |
+| `Nat` (`nat.rs`) | `Nat : Type` | `0, 1, ..` | `iterate n f z : A` for `f : A -> A`, `z : A` | `iterate 0 f z = z`, `iterate (k+1) f z = iterate k f (f z)` |
+| `Num` (`tuple.rs`) | `Num n : Type` for `n : Nat` | `1.5 : Num 1`; `(a, b) : Num (m + n)` for `a : Num m`, `b : Num n`, flattened | `v.i : Num 1` for a literal `i` below the width | `(a0, .., ak).i = ai` |
+| `Bool` (`boolean.rs`) | `Bool : Type` | `true`, `false` | `if c a b : A` | `if true a b = a`, `if false a b = b` |
+| `Text` (`atom.rs`) | `Text : Type` | `"..."` | | |
+| track types (`track_types.rs`) | `Sound`, `Spectra`, `Events : Type`; `Curve n : Type` | none yet | none yet | |
+
+- There is no `(Kind, Type)` rule: a value cannot take a type as argument, so there is no
+  polymorphism over types and no `Type : Type`.
+- A `Nat` counts as a `Num 1` in a tuple and as an argument of a builtin; `+` and `*` of `Nat`s
+  stay `Nat`. `count x` is the `Nat` below a `Num 1`.
+- Builtins and `iterate` have no type alone: written with all their arguments, their typing rule
+  computes the result type from the arguments' types (`AppliedTyping`), so `+`, `length` and
+  `mix` work at every width without implicit arguments.
+- A λ applied directly, `(x => b) a`, is a definition: `a`'s type is inferred and `b` checked
+  with `x` bound to `a`'s value.
+
+### Evaluation
+
+Strict, by environments: normalisation by evaluation (`kernel/eval.rs`). `evaluate` takes a term
+and an environment of values to a value: a number, a tuple of values, a closure, or a neutral
+(stuck on a given). An argument is evaluated once before it is bound; a value is remembered by
+address for the session and never evaluated again. `read_back` turns a value into a term, under
+binders too, for printing and for comparing types. Only checked terms are evaluated, and every
+checked term terminates, so there is no step budget. What can still make an edit slow is a large
+literal `iterate` count, bounded by `MAX_UNROLL` (1024): above it the count stays a loop.
+
+A term prints with its sharing: a subterm reached twice prints once, as `$1`, after the root
+(`mul($1, $1) where $1 = mul(t, t)`); printing is cut at `MAX_PRINTED` characters.
 
 ## Surface
 
 ```text
-term    := (name "=" term ";")* tuple   definitions, each seen by the ones after it
-tuple   := sum ("," sum)*                tuple if there is at least one comma
+term    := (name (":" term)? "=" term ";")* tuple   definitions, each seen by the next
+tuple   := arrow ("," arrow)*                       tuple if there is at least one comma
+arrow   := sum ("->" arrow)?                        function type, right associative
 sum     := product (("+" | "-") product)*
 product := unary (("*" | "/") unary)*
 unary   := "-" unary | app
-app     := proj proj*                    application, left associative
-proj    := primary ("." index)*          projection, binds tighter than application
+app     := proj proj*                               application, left associative
+proj    := primary ("." index)*                     projection, binds tighter than application
 index   := nat | name | "(" term ")"
-primary := float | nat | string | name "=>" term | name | "(" ")" | "(" term ")"
+primary := float | nat | string
+         | name "=>" term                           λ, checked against a known function type
+         | "(" name ":" term ")" "=>" term          λ with its parameter's type
+         | "(" name ":" term ")" "->" term          dependent function type
+         | name | "(" ")" | "(" term ")"
 ```
 
-- `x = v; body` is `(x => body) v`. A definition may stand wherever a term does, in a λ body
-  too. A file is a list of definitions followed by the result.
+- `x = v; body` is `(x => body) v`; `x : T = v; body` is `(x => body) (v : T)`. A definition
+  may stand wherever a term does. A file is a list of definitions followed by the result.
+- A λ needs its parameter's type where nothing gives it: bind it with a stated type
+  (`f : Num 3 -> Num 1 = x => ..;`) or write the parameter's type (`(x : Num 3) => ..`).
 - `a + b` is the builtin `add a b`, whatever `add` is bound to; `-a` is `neg a`.
-- `1.5` is a float and `2` an integer; builtins take both. After a dot, `0.1` is two indices:
-  `t.0.1`.
+- `1.5` is a `Num 1`, `2` a `Nat`. After a dot, `0.1` is two indices: `t.0.1`.
 - `//` starts a comment.
-- Free names are, in order: `p` (the tuple `(p.x, p.y, p.z)`), `t`, `iterate`, the features of
-  the track (functions of time: `bass t`), the filters, the builtins.
-
-```text
-radius = 1.0 + 0.2 * smooth 0.1 bass t;
-length p - radius
-```
+- Free names: the types (`Type`, `Nat`, `Num`, `Bool`, `Text`, `Sound`, `Spectra`, `Curve`,
+  `Events`), `true`, `false`, `if`, `p : Num 3`, `t : Num 1`, `iterate`, the features of the
+  track (`Num 1 -> Num 1`), the filters, the builtins.
 
 ## Writing a scene
 
@@ -43,67 +84,61 @@ move smoothly: `smooth seconds feature t`, `envelope attack release feature t`.
 
 ```text
 kick = clamp (envelope 0.01 0.35 onset_strength t / 6.0) 0.0 1.0;
-box = size => q = abs p - size; length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0;
+box : Num 3 -> Num 1 = size => q = abs p - size; length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0;
 box ((0.35, 0.35, 0.35) * (1.0 + 0.4 * kick))
 ```
 
 `scenes/mandelbulb.nf` (power on smoothed `mel_2`) and `scenes/kick_box.nf` (onsets kick a carved
 box and its satellites) are examples. In the window, `--graph` reloads the file on save.
 
-## Model
+## Program of a scene
 
-- Position, time and features are givens: symbols with no rule. A builtin is a symbol whose rule
-  folds when its arguments are numbers, distributes over tuple arguments when it acts component
-  by component, and is stuck otherwise. Reduction leaves a first-order DAG of stuck builtins
-  over givens.
-- Vectors are tuples of floats. A tuple flattens, so `(p, 1.0)` has four components. Types
-  (`f32` to `vec4<f32>`) are inferred on the residual DAG, not in the kernel.
 - The stage of a node follows from what it depends on: `p` is the pixel stage (WGSL), `t` and
   features the frame stage (CPU, once per frame, entering the shader as uniforms), the signal time
   of a filter the track stage (once per edit), nothing the constant stage (folded).
-- `iterate n f z` unrolls when `n` is a whole number up to `MAX_UNROLL` (2, for reduction time, see
-  "Sharing"); otherwise it stays
-  stuck, holding `f`, and becomes a WGSL `for` loop with a named bound.
-- `smooth seconds signal time` and `envelope attack release signal time` read a filtered signal.
-  The signal, a function of time, is tabulated over the track at `TABLE_RATE` (240 Hz) once per
+- `iterate n f z` with a count that is not a literal (`count (8.0 + 0.0 * t)`) stays a neutral
+  holding `f` and becomes a WGSL `for` loop with a named bound.
+- `smooth seconds signal time` and `envelope attack release signal time` read a filtered signal
+  (`signal : Num 1 -> Num 1`). It is tabulated over the track at `TABLE_RATE` (240 Hz) once per
   edit, filtered, and read per frame with linear interpolation.
-- A λ, a builtin, a given and a filter carry a hint: the name and source span they were written
-  with. Equality ignores it. Errors of lowering point at the span of the nearest written node.
+- Widths come from the types; lowering still infers them on the residual program and checks them
+  there, as a second guard.
 
 ## Architecture
 
 ```text
-kernel/       Term, Symbol, rule, Intro/Elim, λ, tuples, numbers, Hint
-builtin/      Prim over the registry Builtins (table.rs); fold, distribute, apply, typing, WGSL
+kernel/       Term, Symbol (rule, typing, span), Intro/Elim, the type formers, Checker, the
+              strict evaluator and read-back, sharing-aware printing, Hint
+builtin/      Prim over the registry Builtins (table.rs): fold, distribute, apply, typing, WGSL
 given.rs      Given: p.x, p.y, p.z, t, signal time, loop state
-iterate.rs    Iterate: unrolling
+iterate.rs    Iterate: unrolling, its typing
 signal/       Filter (open set: smooth.rs, envelope.rs), Filtered, Sample
+track_types   Sound, Spectra, Curve, Events
 environment   free names to closed terms
 parse.rs      logos, chumsky, resolution of names, ariadne
-residual/     Residual, Program, Node, Op, Stage: plain data; lower.rs builds it, LowerError
-eval.rs       CPU evaluation of any stage; tabulation of signals
+value.rs      the seam: a value as a number, tuple, closure or neutral, with its span
+residual/     Residual, Program, Node, Op, Stage: plain data; lower.rs builds it from a value
+eval.rs       CPU evaluation of any stage of the residual; tabulation of signals
 wgsl.rs       the pixel stage as one WGSL function and a uniform struct
-scene.rs      compile(source, Track), Residual::tabulate, ::frame, ::distance
+scene.rs      compile(source, Track): parse, check, evaluate, lower; Residual::tabulate, ::frame
 ```
 
 Dependencies point down the list: the kernel knows nothing of the rest, the symbols know the
-kernel, `residual` knows the symbols, `eval` and `wgsl` know `residual`. No GPU, no UI, no other
+kernel, `value` knows the symbols, `residual` knows values only (through `value.rs`), `eval` and
+`wgsl` know `residual`. No GPU, no UI, no other
 crate of the workspace.
 
 Extension points: `Builtins::with` (a builtin), `Filters::with` (a filter), both open registries
 consulted by `Environment`.
 
-### Sharing
+### The value seam
 
-Substitution copies terms and `Term::reduce` has no memory, so a value used `k` times per step of
-an unrolled loop is reduced `k^n` times after `n` steps. `iterate 12 (x => x * x + x) t` has 27
-nodes as a DAG; `Term::reduce` takes 5.0 s and prints a normal form of 4.25 million characters.
-Lowering reduces with a walk memoised by term address and hash-conses nodes by structure, so the
-residual DAG is small, but the kernel's `whnf`, called inside rules, is not memoised.
-An unrolled mandelbulb step lowers in about 0.1 s, two in about 60 s, so `MAX_UNROLL` is 2 and
-`scenes/mandelbulb.nf`'s count of 8 lowers to a loop, in 5 ms.
+What lowering, the CPU evaluator of the residual and WGSL emission see of evaluation
+(`value.rs`): a `Value` with `view()` (`Number`, `Tuple`, `Closure`, `Neutral`), `apply`, `id`
+(shared values have one), `span`, and the neutrals `Given`, `Builtin`, `Project`, `Iterate`,
+`Sample`, `Filtered`. A different kernel provides the same.
 
-### Program of a scene
+### Using a compiled scene
 
 `compile` gives a `Residual`. `Residual::tabulate(track, features)` once per edit gives the
 tables; `Residual::frame(t, features, tables)` per frame gives the value of every frame-stage
@@ -119,18 +154,26 @@ declaration of the struct.
 Add one entry to `STANDARD` in `src/builtin/table.rs`:
 
 ```rust
-Builtin { name: "twice", kind: Kind::Map1(|x| 2.0 * x), wgsl: "(2.0 * {0})" },
+Builtin { name: "twice", kind: Kind::Map1(|x| 2.0 * x), nat: false, wgsl: "(2.0 * {0})" },
 ```
 
-`kind` fixes arity, folding, CPU evaluation and typing (`Map1`..`Map3` component-wise, `Reduce1`
-and `Reduce2` vectors to a scalar, `Vector1` vector to vector). `wgsl` is a template; `{0}`, `{1}`
+`kind` fixes arity, folding, CPU evaluation and the typing rule (`Map1`..`Map3` component-wise,
+`Num n` to `Num n` with `Num 1` arguments repeated, `Reduce1` and `Reduce2` vectors to a `Num 1`,
+`Vector1` `Num n` to `Num n`, `ToNat` a `Num 1` to a `Nat`); `nat` keeps `Nat` arguments `Nat`. `wgsl` is a template; `{0}`, `{1}`
 and `{2}` are the arguments. A caller may add one without editing the table:
 `Environment::new(..).builtins.with(&TWICE)`, as in `tests/signal.rs`.
 
+## Adding a type former
+
+A symbol per formation and per introduction, each implementing `Symbol` with `infer` (and `check`
+where it is checked against a known type); its elimination an `Intro` impl whose `beta` is the
+computation rule and whose `infer_elim` its typing, so `Elim<YourIntro>` is the eliminator.
+Put the rules' table at the top of the file and the type's name in `environment.rs`.
+
 ## Tests
 
-`tests/reduce.rs` is the kernel's test file as forked, unregistered: it calls `parse` as returning
-`Result<Term, _>`, and `parse` returns `Result<Option<Term>, _>`.
+`tests/reduce.rs` is the kernel's test file as forked. Its `check` type-checks first; a term that
+no longer checks expects the checker's message.
 
 ## Commands
 

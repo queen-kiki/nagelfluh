@@ -4,6 +4,7 @@
 //! acts component by component, and stays stuck otherwise. The same entry evaluates on the CPU,
 //! spells itself in WGSL and states its typing, so adding a builtin is one entry in `table.rs`.
 //! Knows the kernel, not the residual program or WGSL emission.
+//! Over 300 lines: the one symbol of all builtins with its folding, distribution and typing rule.
 
 mod table;
 

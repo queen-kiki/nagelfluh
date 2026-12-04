@@ -11,6 +11,7 @@
 //! checked with `x` bound to `a`'s value, so `x => ..` needs no annotation there.
 //! A λ evaluates to a `Closure`; `Lam::beta` is substitution, kept for the λ as syntax and used
 //! by nothing in evaluation.
+//! Over 300 lines: the four rules of one type former and its typing, which belong together.
 
 use std::{
     fmt::{self, Formatter},
