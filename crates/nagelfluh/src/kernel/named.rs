@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use super::term::{Symbol, Term};
+use super::{
+    term::{Symbol, Term},
+    unknown::AsInput,
+};
 
 /// The symbol of `x@n`. Two are equal when name and level are.
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -33,6 +36,11 @@ impl Symbol for Named {
 
     fn on_level(&self, _: &(), level: u32) -> bool {
         self.level == level
+    }
+
+    /// A name one level up has one value, the name below it.
+    fn as_input(&self, _: &()) -> AsInput {
+        AsInput::OneValue
     }
 }
 

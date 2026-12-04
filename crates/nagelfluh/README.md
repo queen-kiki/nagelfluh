@@ -84,6 +84,24 @@ answers `Fit::Unknown`. The kernel's results are then larger than the model's.
 
 A sum drops an alternative covered by another, in either order of writing. Terms print in the spec's notation; `,` binds tighter than `|`.
 
+## Unknowns
+
+`unknown.rs`: an `Unknown` atom stands for one value of a type atom not known yet (an input of a
+program that does not exist when it is evaluated); two are the same atom when their identities
+are equal. It lifts to its type atom, so running a program on unknowns is the staged form of
+running it on values, and `u :: T` holds by the ordinary rule. `unknowns(type, identities)` builds
+the value of an input of a type from its single alternative, atom by atom: a base type gives a
+fresh unknown, a name or literal one level up its value, a box the box of the unknowns of its
+content (`Symbol::as_input`); anything else is `UnknownError`. `Identities` hands out the
+identities. `substitute(term, values)` fills values in by identity and normalises again; it goes
+into boxes and the domain and environment of closures, not into their bodies.
+
+An unknown fits a domain atom that is or holds its type, none that shares nothing with it; against
+a narrower one the part is unknown (`Fit::Unknown`, `CannotTell`) and it is kept whole
+(`fitting.rs`, `lift_is_own`). `tests/unknowns.rs` checks staging: with no finding on unknowns,
+filling in gives the run on values; in general the run on values is within it; the lift of the
+staged value is within the checked type where the staged run could tell.
+
 ## Machinery
 
 The general machinery of terms (`src/kernel/`):
@@ -104,7 +122,7 @@ modules are kept in `src/` but are not compiled.
 
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
-          the alternatives view and within; programs, closures, application, arrows
+          the alternatives view and within; programs, closures, application, arrows; unknowns
 ```
 
 The kernel depends on nothing else in the workspace. Extension point: a new `Symbol`.

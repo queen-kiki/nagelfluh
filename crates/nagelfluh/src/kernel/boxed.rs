@@ -9,6 +9,7 @@ use super::{
     alternatives::{AlgebraError, Former, alternatives, covers, from_alternatives, push_new},
     fitting::{AtomPart, WordPart, word_part},
     term::{Symbol, Term},
+    unknown::AsInput,
 };
 
 /// The symbol of a box around one alternative.
@@ -63,6 +64,11 @@ impl Symbol for Boxed {
     /// When everything it holds is; the empty box is on every level.
     fn on_level(&self, atoms: &Vec<Term>, level: u32) -> bool {
         atoms.iter().all(|atom| atom.on_level(level))
+    }
+
+    /// The box of the unknowns of its content.
+    fn as_input(&self, _: &Vec<Term>) -> AsInput {
+        AsInput::Boxed
     }
 
     /// `{a} within {A}` exactly when `a within A` [6.2].

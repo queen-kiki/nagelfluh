@@ -1,6 +1,6 @@
 //! Terms and symbols in general.
 
-use super::fitting::AtomPart;
+use super::{fitting::AtomPart, unknown::AsInput};
 use std::{
     any::Any,
     fmt::{self, Debug, Display, Formatter},
@@ -104,6 +104,12 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         false
     }
 
+    /// What a not-yet-known value of this atom, read as a type, is (`unknown.rs`). The
+    /// default: not supported.
+    fn as_input(&self, _children: &Self::Children) -> AsInput {
+        AsInput::Unsupported
+    }
+
     /// The symbol's name in messages.
     fn name(&self) -> String {
         let full = std::any::type_name::<Self>();
@@ -134,6 +140,7 @@ trait AnyNode: Any + Debug + Send + Sync {
     fn holds(&self, other: &Term) -> bool;
     fn covers_run(&self, run: &[Term]) -> bool;
     fn on_level(&self, level: u32) -> bool;
+    fn as_input(&self) -> AsInput;
 }
 
 impl<S: Symbol> AnyNode for Node<S> {
@@ -163,6 +170,10 @@ impl<S: Symbol> AnyNode for Node<S> {
 
     fn on_level(&self, level: u32) -> bool {
         self.sym.on_level(&self.children, level)
+    }
+
+    fn as_input(&self) -> AsInput {
+        self.sym.as_input(&self.children)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -281,6 +292,11 @@ impl Term {
     /// Whether this atom is on level `level` (`Symbol::on_level`).
     pub fn on_level(&self, level: u32) -> bool {
         self.0.on_level(level)
+    }
+
+    /// What a not-yet-known value of this atom, read as a type, is (`Symbol::as_input`).
+    pub fn as_input(&self) -> AsInput {
+        self.0.as_input()
     }
 
     /// Tries the symbol's rule once on this node as it is. `Err` holds the node when the rule

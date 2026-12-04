@@ -32,6 +32,7 @@ mod term;
 mod text;
 mod tuple;
 mod universe;
+mod unknown;
 
 pub use alternatives::{
     AlgebraError, Alternative, Former, MAX_ALTERNATIVES, alternatives, covers, same, within,
@@ -63,3 +64,4 @@ pub use term::{Children, Node, Symbol, Term};
 pub use text::{Text, TextValue, text, text_type};
 pub use tuple::{Tuple, tuple, unit};
 pub use universe::{Universe, univ};
+pub use unknown::{AsInput, Identities, Unknown, UnknownError, substitute, unknowns};

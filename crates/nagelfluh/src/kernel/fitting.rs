@@ -3,7 +3,8 @@
 //! In the model an intersection. Computed per alternative `u` of `X` and `d` of `D`:
 //!
 //! 1. `d` covers `lift u`: all of `u`.
-//! 2. `lift u` covers `d`: `d` one level down.
+//! 2. `lift u` covers `d`: `d` one level down, when every atom of `u` is the one value below its
+//!    lift (`lift_is_own`; not an unknown, which asks `part_within` in rule 3).
 //!    A domain alternative that is one universe, not covering the argument's: nothing, or `()`
 //!    when the argument is made of universes (`against_universe`).
 //!    A universe of the argument whose level the domain alternative does not reach stands for
@@ -91,7 +92,7 @@ pub(super) fn word_part(word: &[Term], piece: &[Term]) -> WordPart {
     if covers(piece, &lifted) {
         return WordPart::Words(vec![word.to_vec()]);
     }
-    if covers(&lifted, piece) {
+    if covers(&lifted, piece) && word.iter().all(lift_is_own) {
         return match piece.iter().map(Term::lower_atom).collect() {
             Some(lowered) => WordPart::Words(vec![lowered]),
             None => WordPart::Unknown,
@@ -180,6 +181,16 @@ fn universes_as_empty_runs(word: &[Term], lifted: &[Term], piece: &[Term]) -> Op
     Some(word_part(&rest, piece))
 }
 
+/// Whether `atom` is the one value below its lift, so that a piece of its lift lowered is a
+/// part of it. Not so for an unknown, whose lift is its whole type: whether its one value is in
+/// a narrower domain is not known yet. An atom whose lift has no `lower` counts as its own: rule
+/// 2 then gives unknown as it is.
+fn lift_is_own(atom: &Term) -> bool {
+    atom.lift_atom()
+        .lower_atom()
+        .is_none_or(|lowered| lowered == *atom)
+}
+
 /// Rule 3: every choice of one part atom per position.
 fn position_by_position(word: &[Term], piece: &[Term]) -> WordPart {
     let mut words: Vec<Alternative> = vec![Vec::new()];
@@ -207,7 +218,7 @@ fn atom_part(atom: &Term, domain_atom: &Term) -> AtomPart {
     if lifted == *domain_atom || domain_atom.holds(&lifted) {
         return AtomPart::Parts(vec![atom.clone()]);
     }
-    if lifted.holds(domain_atom) {
+    if lifted.holds(domain_atom) && lift_is_own(atom) {
         return match domain_atom.lower_atom() {
             Some(lowered) => AtomPart::Parts(vec![lowered]),
             None => AtomPart::Unknown,
