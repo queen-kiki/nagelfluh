@@ -3,18 +3,21 @@
 //! term.
 //! Knows the symbols, not the syntax.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range, sync::Arc};
+
+use nagelfluh_module::{Kind, LoadError, Module, load};
 
 use crate::{
-    builtin::Builtins,
+    builtin::Builtin,
     given::{Given, Role},
     iterate::Iterate,
     kernel::{
         BoolType, Hint, Lam, LamOf, NatType, NumType, Param, Term, TextType, Truth, TypeSort,
         if_term, nat_type, unbox_term,
     },
+    module_types::NamedType,
+    modules,
     signal::{Filtered, Filters, Sample},
-    track_types::{CurveType, TrackType},
 };
 
 /// The position, a tuple of three floats.
@@ -23,23 +26,48 @@ pub const POSITION: &str = "p";
 pub const TIME: &str = "t";
 pub const ITERATE: &str = "iterate";
 
-/// What the free names of a source resolve to.
+/// What the free names of a source resolve to: the core of the calculus, then the declarations
+/// of the loaded modules.
 #[derive(Clone, Debug)]
 pub struct Environment {
-    pub builtins: Builtins,
+    /// The constants of the loaded modules by name.
+    constants: HashMap<String, Arc<Builtin>>,
+    /// The base types of the loaded modules by name, with how many widths each takes.
+    types: HashMap<String, usize>,
     pub filters: Filters,
     /// Names of the features of the track, each a function of time in seconds.
     pub features: Vec<String>,
 }
 
 impl Environment {
-    /// The standard builtins and filters and the given features.
+    /// The standard modules, the standard filters and the given features.
     pub fn new(features: &[String]) -> Self {
-        Environment {
-            builtins: Builtins::standard(),
+        Environment::with_modules(Vec::new(), features).expect("the standard modules load together")
+    }
+
+    /// The standard modules and `modules` loaded together; their names are all in scope.
+    pub fn with_modules(modules: Vec<Module>, features: &[String]) -> Result<Self, LoadError> {
+        let loaded = load(modules::standard().into_iter().chain(modules).collect())?;
+        let mut constants = HashMap::new();
+        let mut types = HashMap::new();
+        for declaration in loaded.modules.iter().flat_map(|m| &m.declarations) {
+            match &declaration.kind {
+                Kind::Constant(constant) => {
+                    let builtin = Builtin::new(&declaration.name, constant.clone());
+                    constants.insert(declaration.name.clone(), builtin);
+                }
+                Kind::TypeFormer(former) => {
+                    types.insert(declaration.name.clone(), former.widths);
+                }
+                Kind::Given(_) | Kind::Definition { .. } => {}
+            }
+        }
+        Ok(Environment {
+            constants,
+            types,
             filters: Filters::standard(),
             features: features.to_vec(),
-        }
+        })
     }
 
     /// The term a free name stands for, written at `span`.
@@ -60,7 +88,12 @@ impl Environment {
         if let Some(filter) = self.filters.get(name) {
             return Some(Filtered::term(filter, hint));
         }
-        self.builtins.get(name).map(|b| b.term(hint))
+        if let Some(builtin) = self.constants.get(name) {
+            return Some(builtin.term(hint));
+        }
+        self.types
+            .get(name)
+            .map(|&widths| base_type(name, widths, hint))
     }
 }
 
@@ -72,18 +105,11 @@ fn type_name(name: &str, hint: Hint) -> Option<Term> {
         "Nat" => atom(Term::new(NatType, ())),
         "Bool" => atom(Term::new(BoolType, ())),
         "Text" => atom(Term::new(TextType, ())),
-        "Sound" => atom(Term::new(TrackType::Sound, ())),
-        "Spectra" => atom(Term::new(TrackType::Spectra, ())),
-        "Events" => atom(Term::new(TrackType::Events, ())),
         "true" => atom(Term::new(Truth(true), ())),
         "false" => atom(Term::new(Truth(false), ())),
         "if" => atom(if_term(hint)),
         "unbox" => atom(unbox_term(hint)),
         "Num" => atom(family(Term::new(NumType, [Term::new(Param(0), ())]), hint)),
-        "Curve" => atom(family(
-            Term::new(CurveType, [Term::new(Param(0), ())]),
-            hint,
-        )),
         _ => None,
     }
 }
@@ -94,4 +120,14 @@ fn family(body: Term, hint: Hint) -> Term {
         LamOf(hint.clone()),
         (nat_type(), Term::new(Lam(hint), body)),
     )
+}
+
+/// A module's base type: itself, or a family over its widths.
+fn base_type(name: &str, widths: usize, hint: Hint) -> Term {
+    let parameters = (0..widths)
+        .rev()
+        .map(|k| Term::new(Param(k as i32), ()))
+        .collect();
+    let body = Term::new(NamedType { name: name.into() }, parameters);
+    (0..widths).fold(body, |body, _| family(body, hint.clone()))
 }

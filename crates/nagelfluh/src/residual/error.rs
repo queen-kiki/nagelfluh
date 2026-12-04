@@ -18,7 +18,7 @@ pub enum LowerError {
     },
     #[error("{builtin} does not take arguments of sizes {widths:?}")]
     Mismatch {
-        builtin: &'static str,
+        builtin: String,
         widths: Vec<usize>,
         span: Option<Range<usize>>,
     },

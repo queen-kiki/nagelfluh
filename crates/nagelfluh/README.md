@@ -121,12 +121,13 @@ box and its satellites) are examples. In the window, `--graph` reloads the file 
 ```text
 kernel/       Term, Symbol (rule, typing, span), Intro/Elim, the type formers, Checker, the
               strict evaluator and read-back, sharing-aware printing, Hint
-builtin/      Prim over the registry Builtins (table.rs): fold, distribute, apply, typing, WGSL
+builtin/      Prim over any module's constant: fold, distribute, apply, its typing through the bridge
+module_types  between module types (glue crate, data) and kernel types; NamedType for base types
+modules/      this crate's own modules: arithmetic and vectors (arithmetic_table.rs), track types
 given.rs      Given: p.x, p.y, p.z, t, signal time, loop state
 iterate.rs    Iterate: unrolling, its typing
 signal/       Filter (open set: smooth.rs, envelope.rs), Filtered, Sample
-track_types   Sound, Spectra, Curve, Events
-environment   free names to closed terms
+environment   free names to closed terms: the core, then the loaded modules' declarations
 parse.rs      logos, chumsky, resolution of names, ariadne
 value.rs      the seam: a value as a number, tuple, closure or neutral, with its span
 residual/     Residual, Program, Node, Op, Stage: plain data; lower.rs builds it from a value
@@ -140,8 +141,8 @@ kernel, `value` knows the symbols, `residual` knows values only (through `value.
 `wgsl` know `residual`. No GPU, no UI, no other
 crate of the workspace.
 
-Extension points: `Builtins::with` (a builtin), `Filters::with` (a filter), both open registries
-consulted by `Environment`.
+Extension points: a module (`Environment::with_modules`), and `Filters::with` (a filter). The
+givens `p` and `t`, `iterate` and the filters are not modules yet.
 
 ### The value seam
 
@@ -163,17 +164,19 @@ declaration of the struct.
 
 ## Adding a builtin
 
-Add one entry to `STANDARD` in `src/builtin/table.rs`:
+A builtin is a constant of a module (`crates/nagelfluh-module`, README there). A host offers its
+own module: `Environment::with_modules(vec![module], &features)`, as `tests/modules.rs` does; its
+names are in scope beside the standard modules', and a name declared twice is a load error. This
+crate's arithmetic is such a module: to add to it, add one entry to `TABLE` in
+`src/modules/arithmetic_table.rs`:
 
 ```rust
-Builtin { name: "twice", kind: Kind::Map1(|x| 2.0 * x), nat: false, wgsl: "(2.0 * {0})" },
+Entry { name: "twice", kind: Kind::Map1(|x| 2.0 * x), nat: false, wgsl: "(2.0 * {0})" },
 ```
 
-`kind` fixes arity, folding, CPU evaluation and the typing rule (`Map1`..`Map3` component-wise,
-`Num n` to `Num n` with `Num 1` arguments repeated, `Reduce1` and `Reduce2` vectors to a `Num 1`,
-`Vector1` `Num n` to `Num n`, `ToNat` a `Num 1` to a `Nat`); `nat` keeps `Nat` arguments `Nat`. `wgsl` is a template; `{0}`, `{1}`
-and `{2}` are the arguments. A caller may add one without editing the table:
-`Environment::new(..).builtins.with(&TWICE)`, as in `tests/signal.rs`.
+`kind` fixes arity, computation and the typing rule (`Map1`..`Map3` component-wise, `Num n` to
+`Num n` with `Num 1` arguments repeated, `Reduce1` and `Reduce2` vectors to a `Num 1`, `Vector1`
+`Num n` to `Num n`, `ToNat` a `Num 1` to a `Nat`); `nat` keeps `Nat` arguments `Nat`.
 
 ## Adding a type former
 

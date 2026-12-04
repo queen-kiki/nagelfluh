@@ -25,6 +25,10 @@ name = "mandelbulb"
 path = "tests/mandelbulb.rs"
 
 [[test]]
+name = "modules"
+path = "tests/modules.rs"
+
+[[test]]
 name = "records"
 path = "tests/records.rs"
 
@@ -41,6 +45,7 @@ ariadne = "0.6.0"
 chumsky = "0.14.2"
 logos = "0.16.1"
 thiserror = "2"
+nagelfluh-module = { path = "../nagelfluh-module" }
 stacker = "0.1"
 
 [dev-dependencies]

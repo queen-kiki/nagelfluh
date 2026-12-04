@@ -1,14 +1,12 @@
 //! Signals tabulated per track, and the two open registries taking a new member.
 
 use nagelfluh::{
-    builtin::{Builtin, Kind},
     environment::Environment,
     eval::TABLE_RATE,
     parse::parse_in,
     scene::lower,
     scene::{Track, compile},
     signal::Filter,
-    wgsl::emit,
 };
 
 /// Relative to the height of the step: float rounding over a table.
@@ -90,31 +88,6 @@ fn tables_are_sampled_at_the_table_rate() {
 #[test]
 fn a_signal_must_not_read_the_frame_time() {
     assert!(compile("smooth 0.1 (s => bass t) t", &track()).is_err());
-}
-
-static TWICE: Builtin = Builtin {
-    name: "twice",
-    kind: Kind::Map1(|x| 2.0 * x),
-    nat: false,
-    wgsl: "(2.0 * {0})",
-};
-
-#[test]
-fn a_new_builtin_folds_evaluates_and_emits() {
-    let mut environment = Environment::new(&[]);
-    environment.builtins = environment.builtins.with(&TWICE);
-    let reduce = |src: &str| {
-        parse_in(src, &environment)
-            .unwrap()
-            .unwrap()
-            .reduce()
-            .to_string()
-    };
-    assert_eq!(reduce("twice 2.0"), "4.0");
-    assert_eq!(reduce("twice t"), "twice(t)");
-    let residual = lower(&parse_in("twice p.0", &environment).unwrap().unwrap()).unwrap();
-    let text = emit(&residual, "f", "S").unwrap().text;
-    assert!(text.contains("(2.0 * p.x)"), "{text}");
 }
 
 /// Passes the signal through.

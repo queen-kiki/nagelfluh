@@ -39,7 +39,7 @@ pub enum View {
 #[derive(Debug)]
 pub enum Neutral {
     Given(Role),
-    Builtin(&'static Builtin, Vec<Value>),
+    Builtin(Arc<Builtin>, Vec<Value>),
     /// A component of a value that is not a tuple: the value and the index.
     Project(Value, Value),
     /// The field with a label of a value that is not a tuple: the value and the label.
@@ -130,7 +130,7 @@ impl Value {
             return Neutral::Given(given.role);
         }
         if let Some((prim, arguments)) = term.get::<Prim>() {
-            return Neutral::Builtin(prim.builtin, values(arguments));
+            return Neutral::Builtin(prim.builtin.clone(), values(arguments));
         }
         if let Some((field, [tuple])) = term.get::<kernel::LabelProject>() {
             return Neutral::Field(Value(tuple.clone()), field.label.clone());

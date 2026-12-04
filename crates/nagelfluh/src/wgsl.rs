@@ -83,7 +83,8 @@ pub fn emit(
     emitter.block(None)?;
     let result = emitter.expr(program.result)?;
     let text = format!(
-        "{}\nfn {function}(p: vec3<f32>, u: {uniform_struct}) -> f32 {{\n{}    return {result};\n}}\n",
+        "{}{}\nfn {function}(p: vec3<f32>, u: {uniform_struct}) -> f32 {{\n{}    return {result};\n}}\n",
+        helpers(program),
         declaration(uniform_struct, &uniforms),
         emitter.body,
     );
@@ -92,6 +93,20 @@ pub fn emit(
         uniforms,
         size_bytes,
     })
+}
+
+/// The WGSL helpers of the builtins the pixel stage uses, each once.
+fn helpers(program: &Program) -> String {
+    let mut helpers: Vec<&str> = Vec::new();
+    for node in program.nodes.iter().filter(|n| n.stage == Stage::Pixel) {
+        if let Op::Builtin(builtin) = &node.op
+            && let Some(helper) = builtin.wgsl_helper()
+            && !helpers.contains(&helper)
+        {
+            helpers.push(helper);
+        }
+    }
+    helpers.iter().map(|h| format!("{h}\n")).collect()
 }
 
 /// The frame-stage nodes the pixel stage reads, with their offsets, and the buffer size.
@@ -182,7 +197,15 @@ impl Emitter<'_> {
             Op::Tuple if node.width > 4 || self.reads_state(node) => return Ok(()),
             Op::Tuple => self.vector(node.width, &node.children)?,
             Op::Builtin(builtin) => {
-                let mut text = builtin.wgsl.to_string();
+                let Some(template) = builtin.wgsl() else {
+                    let what = builtin.name.clone();
+                    return Err(EmitError::NotPerPixel {
+                        what,
+                        node: id,
+                        span: node.span.clone(),
+                    });
+                };
+                let mut text = template.to_string();
                 for (k, &child) in node.children.iter().enumerate() {
                     let mut argument = self.expr(child)?;
                     if builtin.is_componentwise()

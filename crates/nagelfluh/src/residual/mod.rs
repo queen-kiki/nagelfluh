@@ -35,7 +35,7 @@ pub enum Stage {
 pub enum Op {
     Constant(f32),
     Given(Role),
-    Builtin(&'static Builtin),
+    Builtin(Arc<Builtin>),
     /// The components of the children, in order.
     Tuple,
     /// One component of the child.

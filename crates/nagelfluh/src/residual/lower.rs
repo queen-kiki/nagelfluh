@@ -52,7 +52,7 @@ enum Mode {
 enum Key {
     Constant(u32),
     Given(Role),
-    Builtin(usize),
+    Builtin(String),
     Tuple,
     Component(usize),
     Iterate(usize),
@@ -64,7 +64,7 @@ fn key(op: &Op) -> Key {
     match op {
         Op::Constant(x) => Key::Constant(x.to_bits()),
         Op::Given(role) => Key::Given(*role),
-        Op::Builtin(b) => Key::Builtin(*b as *const _ as usize),
+        Op::Builtin(b) => Key::Builtin(b.name.clone()),
         Op::Tuple => Key::Tuple,
         Op::Component(i) => Key::Component(*i),
         Op::Iterate(i) => Key::Iterate(*i),
@@ -237,7 +237,7 @@ impl<'s> Lowering<'s> {
 
     fn lower_prim(
         &mut self,
-        builtin: &'static Builtin,
+        builtin: Arc<Builtin>,
         arguments: &[Value],
         span: &Span,
     ) -> Result<NodeId, LowerError> {
@@ -246,7 +246,7 @@ impl<'s> Lowering<'s> {
         let width = builtin
             .result_width(&widths)
             .map_err(|m| LowerError::Mismatch {
-                builtin: builtin.name,
+                builtin: builtin.name.clone(),
                 widths: m.widths,
                 span: span.clone(),
             })?;
@@ -321,7 +321,7 @@ impl<'s> Lowering<'s> {
         if self.nodes[count].width != 1 {
             let widths = vec![self.nodes[count].width];
             return Err(LowerError::Mismatch {
-                builtin: "iterate",
+                builtin: "iterate".into(),
                 widths,
                 span: span.clone(),
             });
@@ -522,7 +522,7 @@ impl<'s> Lowering<'s> {
         let width = lowering.nodes[result].width;
         if width != 1 {
             return Err(LowerError::Mismatch {
-                builtin: filter,
+                builtin: filter.into(),
                 widths: vec![width],
                 span: span.clone(),
             });
