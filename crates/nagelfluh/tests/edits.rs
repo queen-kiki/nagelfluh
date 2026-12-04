@@ -194,3 +194,31 @@ fn an_edit_that_would_not_check_is_refused() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn awkward_knob_values_are_written_as_literals_that_compile() {
+    for value in [-0.5, 1e-7, 1e20, -3.0] {
+        let text = nagelfluh::knob::literal(value, false).unwrap();
+        let written = format!("r = knob {text}; length p - r");
+        nagelfluh::scene::editor_graph(&written, &environment()).unwrap();
+        assert_eq!(text.parse::<f32>().unwrap(), value);
+    }
+    assert_eq!(nagelfluh::knob::literal(f32::NAN, false), None);
+    assert_eq!(nagelfluh::knob::literal(f32::INFINITY, false), None);
+    assert_eq!(nagelfluh::knob::literal(-3.4, true).as_deref(), Some("-3"));
+}
+
+#[test]
+fn a_plain_literal_set_negative_is_parenthesised() {
+    let source = "r = max 0.5 0.1; length p - r";
+    let edited = apply(
+        source,
+        &Edit::SetValue {
+            definition: name("r"),
+            argument: 0,
+            value: -0.5,
+        },
+        &environment(),
+    );
+    assert_eq!(edited.as_deref(), Ok("r = max (-0.5) 0.1; length p - r"));
+}

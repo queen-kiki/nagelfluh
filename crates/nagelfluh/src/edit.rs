@@ -181,12 +181,9 @@ fn literal_in(source: &str, span: &Range<usize>) -> Option<(Range<usize>, bool)>
 }
 
 /// A number as a literal of the same kind as `like` (whole when it has no point).
-fn literal_text(value: f32, like: &str) -> String {
-    if like.contains('.') {
-        format!("{value:?}")
-    } else {
-        format!("{}", value.round() as i64)
-    }
+fn literal_text(value: f32, like: &str) -> Result<String, EditError> {
+    crate::knob::literal(value, !like.contains('.'))
+        .ok_or_else(|| EditError::NotANumber(format!("{value}")))
 }
 
 fn set_value(
@@ -197,9 +194,15 @@ fn set_value(
     value: f32,
 ) -> Result<String, EditError> {
     let span = argument_span(outline, definition, argument)?;
-    let (literal, _) = literal_in(source, &span)
+    let (literal, knob) = literal_in(source, &span)
         .ok_or_else(|| EditError::NotANumber(source[span.clone()].into()))?;
-    let text = literal_text(value, &source[literal.clone()]);
+    let text = literal_text(value, &source[literal.clone()])?;
+    // A negative argument needs parentheses; after `knob` it does not.
+    let text = if value < 0.0 && !knob {
+        format!("({text})")
+    } else {
+        text
+    };
     Ok(replaced(source, literal, &text))
 }
 

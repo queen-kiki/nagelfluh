@@ -318,8 +318,15 @@ where
             .separated_by(just(Tok::Comma))
             .collect::<Vec<_>>()
             .delimited_by(just(Tok::Open), just(Tok::Close));
+        // A knob's literal may be negative: `knob -0.5`, the minus inside its span.
+        let signed = just(Tok::Minus).or_not().then(number).map_with(
+            |(minus, (x, whole, _)), e| match minus {
+                Some(_) => (-x, whole, e.span()),
+                None => (x, whole, e.span()),
+            },
+        );
         let knob = select! { Tok::Name("knob") => () }
-            .ignore_then(number)
+            .ignore_then(signed)
             .then(overrides.or_not())
             .map(|((x, whole, span), overrides)| {
                 Ast::Knob(x, whole, span, overrides.unwrap_or_default())
