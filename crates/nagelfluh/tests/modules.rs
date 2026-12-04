@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use nagelfluh::{
-    environment::Environment,
+    environment::{Environment, ModuleError},
     kernel::{Checker, Term},
     parse::parse_in,
     scene::lower,
@@ -110,11 +110,11 @@ fn a_name_declared_twice_is_a_load_error() {
     let error = Environment::with_modules(vec![host(), clash], &[]).unwrap_err();
     assert_eq!(
         error,
-        LoadError::Twice {
+        ModuleError::Load(LoadError::Twice {
             name: "twice".into(),
             first: "host".into(),
             second: "clash".into()
-        }
+        })
     );
 }
 
@@ -129,7 +129,7 @@ fn a_host_module_may_not_redeclare_a_standard_name() {
     };
     assert!(matches!(
         Environment::with_modules(vec![module], &[]),
-        Err(LoadError::Twice { .. })
+        Err(ModuleError::Load(LoadError::Twice { .. }))
     ));
 }
 
@@ -174,4 +174,43 @@ fn a_tuple_of_a_variable_width_adds_widths_with_the_declared_add() {
         duration_seconds: 1.0,
     };
     compile(src, &track).unwrap_or_else(|e| panic!("{}", e.render(src)));
+}
+
+#[test]
+fn a_module_definition_is_checked_against_what_precedes_it() {
+    let definition = |name: &str, source: &str| Declaration {
+        name: name.into(),
+        kind: Kind::Definition {
+            source: source.into(),
+        },
+        tooltip: None,
+        colour: ColourRole::Number,
+    };
+    let module = Module {
+        name: "lib".into(),
+        requires: vec!["host".into()],
+        declarations: vec![
+            definition("four", "twice 2.0"),
+            definition("eight", "twice four"),
+        ],
+    };
+    let environment = Environment::with_modules(vec![host(), module], &[]).unwrap();
+    assert_eq!(
+        parse_in("eight", &environment)
+            .unwrap()
+            .unwrap()
+            .reduce()
+            .to_string(),
+        "8.0"
+    );
+    let broken = Module {
+        name: "broken".into(),
+        requires: vec![],
+        declarations: vec![definition("bad", "length 1.0")],
+    };
+    let error = Environment::with_modules(vec![broken], &[]).unwrap_err();
+    assert!(
+        matches!(error, ModuleError::Definition { ref name, .. } if name == "bad"),
+        "{error}"
+    );
 }

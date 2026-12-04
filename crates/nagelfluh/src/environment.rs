@@ -6,22 +6,36 @@
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use nagelfluh_module::{GivenStage, Kind, LoadError, Module, Type, Width, load};
+use nagelfluh_module::{Declaration, GivenStage, Kind, LoadError, Module, Type, Width, load};
 
 use crate::{
     builtin::Builtin,
     given::{Given, Role},
     iterate::Iterate,
     kernel::{
-        BoolType, Hint, Lam, LamOf, NatType, NumType, Param, Term, TextType, Truth, TypeSort,
-        if_term, nat_type, unbox_term,
+        BoolType, Checker, Hint, Lam, LamOf, NatType, NumType, Param, Term, TextType, Truth,
+        TypeSort, if_term, nat_type, unbox_term,
     },
     module_types::NamedType,
     modules,
+    parse::parse_in,
     signal::{Filtered, Sample},
 };
 
 pub const ITERATE: &str = "iterate";
+
+/// Modules that do not load together, or a definition of one that does not check.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ModuleError {
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    #[error("{module}: definition {name}: {message}")]
+    Definition {
+        module: String,
+        name: String,
+        message: String,
+    },
+}
 
 /// What the free names of a source resolve to: the core of the calculus, then the declarations
 /// of the loaded modules.
@@ -33,6 +47,8 @@ pub struct Environment {
     types: HashMap<String, usize>,
     /// The givens of the loaded modules by name: how they are read, as a term.
     givens: HashMap<String, Arc<dyn Fn(Hint) -> Term + Send + Sync>>,
+    /// The definitions of the loaded modules by name, checked.
+    definitions: HashMap<String, Term>,
     /// Names of the features of the track, each a function of time in seconds.
     pub features: Vec<String>,
 }
@@ -52,36 +68,67 @@ impl Environment {
     }
 
     /// The standard modules and `modules` loaded together; their names are all in scope.
-    pub fn with_modules(modules: Vec<Module>, features: &[String]) -> Result<Self, LoadError> {
+    /// A definition is read and checked against the declarations before it, in load order.
+    pub fn with_modules(modules: Vec<Module>, features: &[String]) -> Result<Self, ModuleError> {
         let loaded = load(modules::standard().into_iter().chain(modules).collect())?;
-        let mut constants = HashMap::new();
-        let mut types = HashMap::new();
-        let mut givens: HashMap<String, Arc<dyn Fn(Hint) -> Term + Send + Sync>> = HashMap::new();
-        for declaration in loaded.modules.iter().flat_map(|m| &m.declarations) {
-            match &declaration.kind {
-                Kind::Constant(constant) => {
-                    let builtin = Builtin::new(&declaration.name, constant.clone());
-                    constants.insert(declaration.name.clone(), builtin);
-                }
-                Kind::TypeFormer(former) => {
-                    types.insert(declaration.name.clone(), former.widths);
-                }
-                Kind::Given(given) => {
-                    let name: Arc<str> = declaration.name.as_str().into();
-                    givens.insert(
-                        declaration.name.clone(),
-                        given_term(name, &given.ty, &given.stage),
-                    );
-                }
-                Kind::Definition { .. } => {}
+        let mut environment = Environment {
+            constants: HashMap::new(),
+            types: HashMap::new(),
+            givens: HashMap::new(),
+            definitions: HashMap::new(),
+            features: features.to_vec(),
+        };
+        for module in &loaded.modules {
+            for declaration in &module.declarations {
+                environment.declare(&module.name, declaration)?;
             }
         }
-        Ok(Environment {
-            constants,
-            types,
-            givens,
-            features: features.to_vec(),
-        })
+        Ok(environment)
+    }
+
+    fn declare(&mut self, module: &str, declaration: &Declaration) -> Result<(), ModuleError> {
+        let name = declaration.name.clone();
+        match &declaration.kind {
+            Kind::Constant(constant) => {
+                self.constants
+                    .insert(name.clone(), Builtin::new(&name, constant.clone()));
+            }
+            Kind::TypeFormer(former) => {
+                self.types.insert(name, former.widths);
+            }
+            Kind::Given(given) => {
+                let term = given_term(name.as_str().into(), &given.ty, &given.stage);
+                self.givens.insert(name, term);
+            }
+            Kind::Definition { source } => {
+                let term = self
+                    .definition(source)
+                    .map_err(|message| ModuleError::Definition {
+                        module: module.into(),
+                        name: name.clone(),
+                        message,
+                    })?;
+                self.definitions.insert(name, term);
+            }
+        }
+        Ok(())
+    }
+
+    /// A definition's term, parsed and checked in this environment.
+    fn definition(&self, source: &str) -> Result<Term, String> {
+        let term = parse_in(source, self)
+            .map_err(|errors| {
+                errors
+                    .first()
+                    .map_or("syntax error".into(), |e| e.message.clone())
+            })?
+            .ok_or("empty definition")?;
+        let mut checker = match self.lookup("add", 0..0) {
+            Some(add) => Checker::with_nat_add(add),
+            None => Checker::new(),
+        };
+        checker.infer(&term).map_err(|e| e.message)?;
+        Ok(term)
     }
 
     /// The term a free name stands for, written at `span`.
@@ -95,6 +142,9 @@ impl Environment {
         }
         if self.features.iter().any(|f| f == name) {
             return Some(Sample::term(name, hint));
+        }
+        if let Some(term) = self.definitions.get(name) {
+            return Some(term.clone());
         }
         if let Some(given) = self.givens.get(name) {
             return Some(given(hint));
