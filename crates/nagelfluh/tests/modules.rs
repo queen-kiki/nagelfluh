@@ -356,7 +356,7 @@ fn viz_data_offers_its_types_and_reads_a_curve_per_frame() {
     };
     let environment =
         Environment::with_modules(vec![viz_data::module::module(), host], &[]).unwrap();
-    let curve = viz_data::Curve::linear(2, 1.0, vec![1.0, 10.0, 2.0, 20.0, 3.0, 30.0]);
+    let curve = viz_data::Curve::linear(2, 1.0, vec![1.0, 10.0, 2.0, 20.0, 3.0, 30.0]).unwrap();
     let level =
         viz_data::module::handle(std::sync::Arc::new(viz_data::Value::Curve(curve)), "host");
     let givens = |name: &str| (name == "level").then(|| level.clone());
