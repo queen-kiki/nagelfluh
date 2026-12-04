@@ -1,12 +1,18 @@
 //! CPU evaluation of a residual program for an assignment of the givens: the frame stage at
-//! run time, every stage in tests. Also the tabulation of signals over a track.
+//! run time, every stage in tests. Also the whole-track values and the tabulation of signals
+//! over a track, once per edit.
 //! Knows the residual program, not WGSL.
+
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use nagelfluh_module::Value;
 
 use crate::{
     given::Role,
-    residual::{NodeId, Op, Program, Residual, Stage},
+    residual::{NodeId, Op, Program, Residual, Stage, TrackArgument, TrackSource},
 };
 
 /// Signals are tabulated at this rate, in samples per second, and read with linear
@@ -16,13 +22,36 @@ pub const TABLE_RATE: f32 = 240.0;
 /// A feature of the track at a time in seconds.
 pub type Features<'a> = &'a dyn Fn(&str, f32) -> f32;
 
-/// Each signal of a residual tabulated over a track.
+/// Each signal of a residual tabulated over a track, and its whole-track values.
 #[derive(Clone, Debug)]
 pub struct Tables {
     pub step_seconds: f32,
     /// One table per signal, sample `k` at time `k * step_seconds`.
     pub values: Vec<Vec<f32>>,
+    /// One value per `Residual::tracks`, in order.
+    pub handles: Vec<Value>,
 }
+
+/// Whole-track values already computed, by the constant's name and its arguments' identities.
+/// A host keeps it across edits, so a recompile computes only what changed.
+#[derive(Default)]
+pub struct TrackMemo {
+    values: HashMap<u64, Value>,
+}
+
+impl TrackMemo {
+    /// How many values it holds.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// The whole-track values a host supplies, by name (`audio`).
+pub type TrackGivens<'a> = &'a dyn Fn(&str) -> Option<Value>;
 
 impl Tables {
     /// The signal at `time`, interpolated; held at the ends.
@@ -62,12 +91,16 @@ pub fn tabulate(
     residual: &Residual,
     duration_seconds: f32,
     features: Features,
+    givens: TrackGivens,
+    memo: &mut TrackMemo,
 ) -> Result<Tables, TabulateError> {
     let step_seconds = 1.0 / TABLE_RATE;
     let samples = (duration_seconds * TABLE_RATE).ceil() as usize + 1;
+    let handles = track_values(residual, givens, memo)?;
     let mut tables = Tables {
         step_seconds,
         values: Vec::new(),
+        handles,
     };
     let no_givens = |_: &str, _: usize| 0.0;
     for signal in &residual.signals {
@@ -114,6 +147,57 @@ pub fn tabulate(
     Ok(tables)
 }
 
+/// Every whole-track value of a residual, in order, through the memo.
+fn track_values(
+    residual: &Residual,
+    givens: TrackGivens,
+    memo: &mut TrackMemo,
+) -> Result<Vec<Value>, TabulateError> {
+    let mut values: Vec<Value> = Vec::new();
+    for source in &residual.tracks {
+        let value = match source {
+            TrackSource::Given { name, .. } => {
+                givens(name).ok_or_else(|| TabulateError::Failed {
+                    declaration: name.to_string(),
+                    message: "not given".into(),
+                })?
+            }
+            TrackSource::Apply {
+                constant,
+                arguments,
+                ..
+            } => {
+                let arguments: Vec<Value> = arguments
+                    .iter()
+                    .map(|a| match a {
+                        TrackArgument::Number(x) => Value::Number(x.clone()),
+                        TrackArgument::Track(i) => values[*i].clone(),
+                    })
+                    .collect();
+                let mut hasher = DefaultHasher::new();
+                constant.name.hash(&mut hasher);
+                arguments.iter().for_each(|a| a.identity(&mut hasher));
+                let key = hasher.finish();
+                match memo.values.get(&key) {
+                    Some(value) => value.clone(),
+                    None => {
+                        let track = constant.constant.realisations.track.as_ref();
+                        let track = track.ok_or_else(|| TabulateError::Failed {
+                            declaration: constant.name.clone(),
+                            message: "no track realisation".into(),
+                        })?;
+                        let value = (track.compute)(&arguments)?;
+                        memo.values.insert(key, value.clone());
+                        value
+                    }
+                }
+            }
+        };
+        values.push(value);
+    }
+    Ok(values)
+}
+
 /// Computes every node up to stage `last`, outside loop bodies in order and inside them as
 /// often as the loop runs.
 pub fn evaluate(program: &Program, inputs: &Inputs, last: Stage) -> Values {
@@ -152,6 +236,18 @@ impl Evaluation<'_, '_> {
             Op::Constant(x) => vec![*x],
             Op::Given(role) => self.given(role, id),
             // Arguments fit: the lowering checked their sizes.
+            Op::Builtin(builtin) if node.children.iter().any(|&c| self.is_handle(c)) => {
+                let arguments: Vec<Value> = node
+                    .children
+                    .iter()
+                    .map(|&c| match self.program.nodes[c].op {
+                        Op::Handle(i) => self.inputs.tables.handles[i].clone(),
+                        _ => Value::Number(self.values[c].clone()),
+                    })
+                    .collect();
+                builtin.apply_values(&arguments).unwrap_or_default()
+            }
+            Op::Handle(_) => Vec::new(),
             Op::Builtin(builtin) => {
                 let arguments: Vec<&[f32]> = node
                     .children
@@ -173,6 +269,10 @@ impl Evaluation<'_, '_> {
         self.values[id] = value;
     }
 
+    fn is_handle(&self, node: NodeId) -> bool {
+        matches!(self.program.nodes[node].op, Op::Handle(_))
+    }
+
     fn given(&self, role: &Role, id: NodeId) -> Vec<f32> {
         match role {
             Role::Pixel {
@@ -184,6 +284,7 @@ impl Evaluation<'_, '_> {
                 vec![(self.inputs.givens)(name, *component)]
             }
             Role::SignalTime => vec![self.inputs.time],
+            Role::Track { .. } => Vec::new(),
             // Set by the loop before each pass over its body.
             Role::LoopState { .. } => self.values[id].clone(),
         }

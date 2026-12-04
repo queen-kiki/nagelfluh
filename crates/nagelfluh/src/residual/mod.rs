@@ -47,6 +47,9 @@ pub enum Op {
     Sample(Arc<str>),
     /// `signals[i]` read at the time given by the child.
     Filtered(usize),
+    /// The whole-track value `tracks[i]`, a handle. No components; a builtin with a frame
+    /// realisation reads it.
+    Handle(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -87,12 +90,44 @@ pub struct Signal {
     pub program: Program,
 }
 
-/// A scene: the program of the distance and the signals it reads. A signal's program reads
-/// only signals before it.
+/// A whole-track value: a host's track given (`audio`), or a module constant's `track`
+/// realisation applied to numbers and earlier whole-track values. Computed once per edit.
+#[derive(Clone, Debug)]
+pub enum TrackSource {
+    Given {
+        name: Arc<str>,
+        ty: Arc<str>,
+    },
+    Apply {
+        constant: Arc<Builtin>,
+        arguments: Vec<TrackArgument>,
+        ty: Arc<str>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackArgument {
+    Number(Vec<f32>),
+    /// `tracks[i]`, which comes before.
+    Track(usize),
+}
+
+impl TrackSource {
+    /// The name of the base type of the value.
+    pub fn ty(&self) -> &str {
+        match self {
+            TrackSource::Given { ty, .. } | TrackSource::Apply { ty, .. } => ty,
+        }
+    }
+}
+
+/// A scene: the program of the distance, the signals it reads and the whole-track values. A
+/// signal's program reads only signals before it; a track value only track values before it.
 #[derive(Clone, Debug)]
 pub struct Residual {
     pub program: Program,
     pub signals: Vec<Signal>,
+    pub tracks: Vec<TrackSource>,
 }
 
 impl Node {

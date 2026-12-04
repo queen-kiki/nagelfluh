@@ -167,6 +167,7 @@ fn frame_stage_runs_without_a_position() {
     let tables = Tables {
         step_seconds: 1.0,
         values: vec![],
+        handles: vec![],
     };
     let values = residual.frame(1.0, &features, &tables);
     let add = residual

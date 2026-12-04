@@ -159,6 +159,7 @@ fn a_host_given_is_read_per_frame_by_name() {
     let tables = Tables {
         step_seconds: 1.0,
         values: vec![],
+        handles: vec![],
     };
     let givens = |name: &str, _: usize| if name == "speed" { 3.0 } else { 0.0 };
     let frame = residual.frame_with(&givens, &|_, _| 0.0, &tables);
@@ -213,4 +214,124 @@ fn a_module_definition_is_checked_against_what_precedes_it() {
         matches!(error, ModuleError::Definition { ref name, .. } if name == "bad"),
         "{error}"
     );
+}
+
+/// A whole-track value of the host: samples per second.
+#[derive(Debug)]
+struct Samples(Vec<f32>);
+
+/// A module with a base type `Wave`, a given `wave`, a track constant `louder` and a frame
+/// reader `level`; `computed` counts the runs of `louder`.
+fn waves(computed: Arc<std::sync::atomic::AtomicUsize>) -> Module {
+    use nagelfluh_module::{Given, GivenStage, Handle, TrackComputation};
+    let wave = || Type::named("Wave");
+    let declaration = |name: &str, kind| Declaration {
+        name: name.into(),
+        kind,
+        tooltip: None,
+        colour: ColourRole::Track,
+    };
+    let parameter = |name: &str, ty| Parameter {
+        name: name.into(),
+        ty,
+        control: Control::default(),
+    };
+    let louder = Constant {
+        parameters: vec![parameter("gain", Type::num(1)), parameter("wave", wave())],
+        result: wave(),
+        typing: None,
+        componentwise: false,
+        realisations: Realisations {
+            track: Some(TrackComputation {
+                compute: Arc::new(move |a| {
+                    computed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let gain = a[0].numbers().unwrap()[0];
+                    let Value::Handle(handle) = &a[1] else {
+                        unreachable!()
+                    };
+                    let samples = handle.payload::<Samples>("waves")?;
+                    let louder = samples.0.iter().map(|x| x * gain).collect();
+                    Ok(Value::Handle(Handle::new("Wave", "waves", Samples(louder))))
+                }),
+            }),
+            ..Realisations::default()
+        },
+    };
+    let level = Constant {
+        parameters: vec![parameter("wave", wave()), parameter("time", Type::num(1))],
+        result: Type::num(1),
+        typing: None,
+        componentwise: false,
+        realisations: Realisations {
+            frame: Some(Arc::new(|a| {
+                let Value::Handle(handle) = &a[0] else {
+                    unreachable!()
+                };
+                let samples = handle.payload::<Samples>("waves")?;
+                let second = a[1].numbers().unwrap()[0] as usize;
+                Ok(Value::scalar(samples.0.get(second).copied().unwrap_or(0.0)))
+            })),
+            ..Realisations::default()
+        },
+    };
+    Module {
+        name: "waves".into(),
+        requires: vec![],
+        declarations: vec![
+            declaration("Wave", Kind::TypeFormer(TypeFormer { widths: 0 })),
+            declaration(
+                "wave",
+                Kind::Given(Given {
+                    ty: wave(),
+                    stage: GivenStage::Track,
+                }),
+            ),
+            declaration("louder", Kind::Constant(louder)),
+            declaration("level", Kind::Constant(level)),
+        ],
+    }
+}
+
+#[test]
+fn a_whole_track_value_is_computed_once_per_edit_and_read_per_frame() {
+    use nagelfluh::{
+        eval::TrackMemo,
+        scene::{Track, lower_in},
+    };
+    use nagelfluh_module::Handle;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let computed = Arc::new(AtomicUsize::new(0));
+    let environment = Environment::with_modules(vec![waves(computed.clone())], &[]).unwrap();
+    let wave = Value::Handle(Handle::new("Wave", "host", Samples(vec![0.1, 0.2, 0.3])));
+    let givens = |name: &str| (name == "wave").then(|| wave.clone());
+    let track = Track {
+        features: vec![],
+        duration_seconds: 3.0,
+    };
+    let mut memo = TrackMemo::default();
+    let run = |src: &str, memo: &mut TrackMemo| {
+        let term = parse_in(src, &environment).unwrap().unwrap();
+        let residual = lower_in(&term, &environment).unwrap();
+        let tables = residual
+            .tabulate_with(&track, &|_, _| 0.0, &givens, memo)
+            .unwrap();
+        residual.distance([0.0; 3], 2.0, &|_, _| 0.0, &tables)
+    };
+    assert!((run("0.0 - level (louder 2.0 wave) t", &mut memo) + 0.6).abs() < 1e-6);
+    assert_eq!(computed.load(Ordering::Relaxed), 1);
+    run("length p - level (louder 2.0 wave) t", &mut memo);
+    assert_eq!(
+        computed.load(Ordering::Relaxed),
+        1,
+        "the same application is taken from the memo"
+    );
+    run("0.0 - level (louder 3.0 wave) t", &mut memo);
+    assert_eq!(computed.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_whole_track_value_cannot_be_read_per_pixel() {
+    let environment = Environment::with_modules(vec![waves(Arc::default())], &[]).unwrap();
+    let term = parse_in("level wave p.0", &environment).unwrap().unwrap();
+    assert!(lower(&term).is_err());
 }

@@ -10,7 +10,10 @@ use std::{
     sync::Arc,
 };
 
-use crate::kernel::{Checker, Hint, Symbol, Term, Tup, TypeError, num_type};
+use crate::{
+    kernel::{Checker, Hint, Symbol, Term, Tup, TypeError, num_type},
+    module_types::NamedType,
+};
 
 /// What a given stands for. Closed: these are the kinds of input the model has.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +31,8 @@ pub enum Role {
         component: usize,
         width: usize,
     },
+    /// A whole-track value the host supplies (`audio`), of the base type `ty`.
+    Track { name: Arc<str>, ty: Arc<str> },
     /// The time at which a signal is tabulated, in seconds.
     SignalTime,
     /// One component of the state of a loop that the lowering could not unroll.
@@ -53,7 +58,10 @@ impl Symbol for Given {
     type Children = ();
 
     fn infer(&self, _: &(), _: &mut Checker) -> Result<Term, TypeError> {
-        Ok(num_type(1))
+        Ok(match &self.role {
+            Role::Track { ty, .. } => Term::new(NamedType { name: ty.clone() }, Vec::new()),
+            _ => num_type(1),
+        })
     }
 
     fn span(&self) -> Option<Range<usize>> {
@@ -76,6 +84,7 @@ impl Symbol for Given {
                 1 => write!(f, "{name}"),
                 _ => write!(f, "{name}.{}", component_name(*component)),
             },
+            Role::Track { name, .. } => write!(f, "{name}"),
             Role::SignalTime => write!(f, "τ"),
             Role::LoopState {
                 loop_index,

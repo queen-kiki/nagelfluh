@@ -119,6 +119,23 @@ impl Builtin {
         }
     }
 
+    /// Computes the builtin on module values (numbers and handles) with its frame realisation.
+    pub fn apply_values(&self, arguments: &[Value]) -> Result<Vec<f32>, Mismatch> {
+        let mismatch = || Mismatch { widths: vec![] };
+        let compute = self
+            .constant
+            .realisations
+            .frame
+            .as_ref()
+            .ok_or_else(mismatch)?;
+        match compute(arguments).map_err(|_| mismatch())? {
+            Value::Number(result) => Ok(result),
+            Value::Nat(n) => Ok(vec![n as f32]),
+            Value::Bool(b) => Ok(vec![if b { 1.0 } else { 0.0 }]),
+            _ => Err(mismatch()),
+        }
+    }
+
     /// The builtin as a closed term: λs around a `Prim` node, so it applies one argument at a
     /// time like any function, typed by its applications (`Poly`).
     pub fn term(self: &Arc<Self>, hint: Hint) -> Term {

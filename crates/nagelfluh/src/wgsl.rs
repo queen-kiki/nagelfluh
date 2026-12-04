@@ -220,7 +220,7 @@ impl Emitter<'_> {
             }
             Op::Component(_) if self.reads_state(node) => return Ok(()),
             Op::Component(i) => format!("{}.{}", self.expr(node.children[0])?, AXES[*i]),
-            Op::Constant(_) | Op::Sample(_) | Op::Filtered(_) => {
+            Op::Constant(_) | Op::Sample(_) | Op::Filtered(_) | Op::Handle(_) => {
                 let what = format!("{:?}", node.op);
                 return Err(EmitError::NotPerPixel {
                     what,

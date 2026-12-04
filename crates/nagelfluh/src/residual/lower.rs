@@ -5,7 +5,12 @@
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use super::{Loop, LowerError, Node, NodeId, Op, Program, Residual, Signal, Stage};
+use nagelfluh_module::{Type, Width};
+
+use super::{
+    Loop, LowerError, Node, NodeId, Op, Program, Residual, Signal, Stage, TrackArgument,
+    TrackSource,
+};
 use crate::{
     builtin::Builtin,
     given::Role,
@@ -31,11 +36,22 @@ pub fn lower_scene(value: &Value) -> Result<Residual, LowerError> {
 
 /// The program of a term whose value may have any number of components.
 pub fn lower_value(value: &Value) -> Result<Residual, LowerError> {
-    let mut signals = Vec::new();
-    let mut lowering = Lowering::new(Mode::Scene, &mut signals);
+    let mut shared = Shared::default();
+    let mut lowering = Lowering::new(Mode::Scene, &mut shared);
     let result = lowering.lower(value, &None)?;
     let program = lowering.finish(result);
-    Ok(Residual { program, signals })
+    Ok(Residual {
+        program,
+        signals: shared.signals,
+        tracks: shared.tracks,
+    })
+}
+
+/// What the programs of one scene share: its signals and its whole-track values.
+#[derive(Default)]
+struct Shared {
+    signals: Vec<Signal>,
+    tracks: Vec<TrackSource>,
 }
 
 /// Which givens a program may read.
@@ -58,6 +74,7 @@ enum Key {
     Iterate(usize),
     Sample(Arc<str>),
     Filtered(usize),
+    Handle(usize),
 }
 
 fn key(op: &Op) -> Key {
@@ -70,6 +87,7 @@ fn key(op: &Op) -> Key {
         Op::Iterate(i) => Key::Iterate(*i),
         Op::Sample(name) => Key::Sample(name.clone()),
         Op::Filtered(i) => Key::Filtered(*i),
+        Op::Handle(i) => Key::Handle(*i),
     }
 }
 
@@ -83,11 +101,11 @@ struct Lowering<'s> {
     alive: Vec<Value>,
     /// Each loop by what makes it: count, initial state, function, and its iterate node.
     loops_made: Vec<(NodeId, Vec<NodeId>, usize, NodeId)>,
-    signals: &'s mut Vec<Signal>,
+    shared: &'s mut Shared,
 }
 
 impl<'s> Lowering<'s> {
-    fn new(mode: Mode, signals: &'s mut Vec<Signal>) -> Self {
+    fn new(mode: Mode, shared: &'s mut Shared) -> Self {
         Lowering {
             mode,
             nodes: Vec::new(),
@@ -96,7 +114,7 @@ impl<'s> Lowering<'s> {
             by_structure: HashMap::new(),
             alive: Vec::new(),
             loops_made: Vec::new(),
-            signals,
+            shared,
         }
     }
 
@@ -212,6 +230,13 @@ impl<'s> Lowering<'s> {
             (Mode::Scene, Role::Frame { .. }) => Stage::Frame,
             (Mode::Signal, Role::SignalTime) => Stage::Track,
             (_, Role::LoopState { .. }) => Stage::Pixel,
+            (_, Role::Track { name, ty }) => {
+                let source = TrackSource::Given {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                };
+                return Ok(self.track_node(source, span));
+            }
             _ => {
                 return Err(LowerError::Given {
                     name: name.into(),
@@ -241,17 +266,115 @@ impl<'s> Lowering<'s> {
         arguments: &[Value],
         span: &Span,
     ) -> Result<NodeId, LowerError> {
+        let realisations = &builtin.constant.realisations;
+        if realisations.track.is_some() && realisations.frame.is_none() {
+            return self.lower_track(builtin, arguments, span);
+        }
         let children = self.lower_all(arguments, span)?;
-        let widths: Vec<usize> = children.iter().map(|&c| self.nodes[c].width).collect();
-        let width = builtin
-            .result_width(&widths)
-            .map_err(|m| LowerError::Mismatch {
-                builtin: builtin.name.clone(),
-                widths: m.widths,
-                span: span.clone(),
-            })?;
+        let width = self.builtin_width(&builtin, &children, span)?;
         let stage = self.stage_of(&children);
+        let reads_track = children
+            .iter()
+            .any(|&c| matches!(self.nodes[c].op, Op::Handle(_)));
+        if reads_track && stage == Stage::Pixel {
+            let what = builtin.name.clone();
+            return Err(LowerError::TimeOfPosition {
+                what,
+                span: span.clone(),
+            });
+        }
         Ok(self.push(Op::Builtin(builtin), children, width, stage, span))
+    }
+
+    /// The width of a builtin's result from its children: numbers by their widths, whole-track
+    /// values by their types.
+    fn builtin_width(
+        &self,
+        builtin: &Builtin,
+        children: &[NodeId],
+        span: &Span,
+    ) -> Result<usize, LowerError> {
+        let mismatch = || LowerError::Mismatch {
+            builtin: builtin.name.clone(),
+            widths: children.iter().map(|&c| self.nodes[c].width).collect(),
+            span: span.clone(),
+        };
+        let types: Vec<Type> = children
+            .iter()
+            .map(|&c| match self.nodes[c].op {
+                Op::Handle(i) => Type::named(self.shared.tracks[i].ty()),
+                _ => Type::num(self.nodes[c].width as u32),
+            })
+            .collect();
+        match builtin.result_type(&types).map_err(|_| mismatch())? {
+            Type::Num(Width::Literal(w)) => Ok(w as usize),
+            Type::Nat | Type::Bool => Ok(1),
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// A constant's `track` realisation applied to numbers and whole-track values: a
+    /// whole-track value computed once per edit.
+    fn lower_track(
+        &mut self,
+        constant: Arc<Builtin>,
+        arguments: &[Value],
+        span: &Span,
+    ) -> Result<NodeId, LowerError> {
+        let mut track_arguments = Vec::new();
+        for argument in arguments {
+            let node = self.lower(argument, span)?;
+            track_arguments.push(match &self.nodes[node].op {
+                Op::Handle(i) => TrackArgument::Track(*i),
+                Op::Constant(x) => TrackArgument::Number(vec![*x]),
+                _ => {
+                    let what = format!("{} of a value that changes per frame", constant.name);
+                    return Err(LowerError::NotAValue {
+                        term: what,
+                        span: span.clone(),
+                    });
+                }
+            });
+        }
+        let ty: Arc<str> = match &constant.constant.result {
+            Type::Named { name, .. } => name.as_str().into(),
+            _ => constant.name.as_str().into(),
+        };
+        let source = TrackSource::Apply {
+            constant,
+            arguments: track_arguments,
+            ty,
+        };
+        Ok(self.track_node(source, span))
+    }
+
+    /// The node of a whole-track value, the same source once.
+    fn track_node(&mut self, source: TrackSource, span: &Span) -> NodeId {
+        let tracks = &mut self.shared.tracks;
+        let same = |a: &TrackSource, b: &TrackSource| match (a, b) {
+            (TrackSource::Given { name: x, .. }, TrackSource::Given { name: y, .. }) => x == y,
+            (
+                TrackSource::Apply {
+                    constant: c,
+                    arguments: a,
+                    ..
+                },
+                TrackSource::Apply {
+                    constant: d,
+                    arguments: b,
+                    ..
+                },
+            ) => c.name == d.name && a == b,
+            _ => false,
+        };
+        let index = match tracks.iter().position(|t| same(t, &source)) {
+            Some(index) => index,
+            None => {
+                tracks.push(source);
+                tracks.len() - 1
+            }
+        };
+        self.push(Op::Handle(index), vec![], 0, Stage::Track, span)
     }
 
     /// A projection that reduction left stuck: of a value whose components are not a tuple.
@@ -508,11 +631,16 @@ impl<'s> Lowering<'s> {
             signal_at,
             program,
         };
-        let index = match self.signals.iter().position(|s| same_signal(s, &signal)) {
+        let index = match self
+            .shared
+            .signals
+            .iter()
+            .position(|s| same_signal(s, &signal))
+        {
             Some(index) => index,
             None => {
-                self.signals.push(signal);
-                self.signals.len() - 1
+                self.shared.signals.push(signal);
+                self.shared.signals.len() - 1
             }
         };
         let time = self.lower_time(time, &filter.name, span)?;
@@ -528,7 +656,7 @@ impl<'s> Lowering<'s> {
     ) -> Result<Program, LowerError> {
         let time = Value::given(Role::SignalTime, span.clone());
         let applied = signal.apply(&time);
-        let mut lowering = Lowering::new(Mode::Signal, self.signals);
+        let mut lowering = Lowering::new(Mode::Signal, self.shared);
         let result = lowering.lower(&applied, span)?;
         let width = lowering.nodes[result].width;
         if width != 1 {

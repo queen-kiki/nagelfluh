@@ -150,7 +150,7 @@ impl Environment {
             return Some(given(hint));
         }
         if let Some(builtin) = self.constants.get(name) {
-            if builtin.constant.realisations.track.is_some() {
+            if Filtered::signal_at(builtin).is_some() {
                 return Some(Filtered::term(builtin.clone(), hint));
             }
             return Some(builtin.term(hint));
@@ -203,6 +203,18 @@ fn given_term(
     ty: &Type,
     stage: &GivenStage,
 ) -> Arc<dyn Fn(Hint) -> Term + Send + Sync> {
+    if let Type::Named { name: ty, .. } = ty {
+        let (name, ty): (Arc<str>, Arc<str>) = (name, ty.as_str().into());
+        return Arc::new(move |hint| {
+            Given::term(
+                Role::Track {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                },
+                hint,
+            )
+        });
+    }
     let width = match ty {
         Type::Num(Width::Literal(n)) => *n as usize,
         _ => 1,

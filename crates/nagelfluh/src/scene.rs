@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::{
     environment::Environment,
-    eval::{self, Features, Givens, Inputs, Tables, TabulateError, Values},
+    eval::{self, Features, Givens, Inputs, Tables, TabulateError, TrackGivens, TrackMemo, Values},
     kernel::{Checker, Term, TypeError, num_type},
     modules::scene,
     parse::{SyntaxError, parse_in, render},
@@ -98,7 +98,19 @@ pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, Comp
 impl Residual {
     /// Tabulates the signals over the track, once per edit.
     pub fn tabulate(&self, track: &Track, features: Features) -> Result<Tables, TabulateError> {
-        eval::tabulate(self, track.duration_seconds, features)
+        self.tabulate_with(track, features, &|_| None, &mut TrackMemo::default())
+    }
+
+    /// Tabulates the signals and computes the whole-track values, the track givens supplied by
+    /// the host, through `memo`, which the host keeps across edits.
+    pub fn tabulate_with(
+        &self,
+        track: &Track,
+        features: Features,
+        givens: TrackGivens,
+        memo: &mut TrackMemo,
+    ) -> Result<Tables, TabulateError> {
+        eval::tabulate(self, track.duration_seconds, features, givens, memo)
     }
 
     /// The frame stage with the givens' values: every node up to `Stage::Frame`.
