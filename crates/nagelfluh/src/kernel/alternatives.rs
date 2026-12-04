@@ -1,0 +1,106 @@
+//! The alternatives of a term: the one view of a normal form that everything else reads (SPEC
+//! section 1). A term in normal form is a sum of alternatives, each a flat tuple of atoms; any
+//! node that is neither a `Tuple` nor a `Sum` is an atom. Here too: when one alternative is
+//! covered by another, `within` and `same` (SPEC section 3), and the bound on the size of a
+//! normal form. Knows the two formers `Tuple` and `Sum`, no kind of atom.
+
+use super::{sum::Sum, term::Term, tuple::Tuple};
+
+/// The most alternatives a normal form may have. Distribution multiplies their number, so this
+/// bounds the work and memory of building one term.
+pub const MAX_ALTERNATIVES: usize = 1024;
+
+/// The former whose result grew too large, and which of its parts did it (counted from 0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Former {
+    Tuple { part: usize },
+    Sum { part: usize },
+}
+
+impl std::fmt::Display for Former {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Former::Tuple { part } => write!(f, "tuple at part {part}"),
+            Former::Sum { part } => write!(f, "sum at part {part}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AlgebraError {
+    #[error("{at} has more than {limit} alternatives")]
+    TooManyAlternatives { at: Former, limit: usize },
+}
+
+/// One alternative: a flat sequence of atoms.
+pub type Alternative = Vec<Term>;
+
+/// The alternatives of `term`, in the order its sum keeps them.
+pub fn alternatives(term: &Term) -> Vec<Alternative> {
+    if let Some((Sum, alternatives)) = term.get::<Sum>() {
+        return alternatives.iter().map(atoms).collect();
+    }
+    vec![atoms(term)]
+}
+
+/// The atoms of one alternative: a tuple's, or the term itself as one atom.
+fn atoms(term: &Term) -> Alternative {
+    match term.get::<Tuple>() {
+        Some((Tuple, atoms)) => atoms.clone(),
+        None => vec![term.clone()],
+    }
+}
+
+/// Whether the alternative `wider` covers `narrower`: every tuple `narrower` stands for is one
+/// `wider` stands for. Atom by atom equality.
+pub fn covers(wider: &[Term], narrower: &[Term]) -> bool {
+    wider == narrower
+}
+
+/// `a within b`: every alternative of `a` is covered by some alternative of `b`.
+pub fn within(a: &Term, b: &Term) -> bool {
+    let wider = alternatives(b);
+    alternatives(a)
+        .iter()
+        .all(|narrower| wider.iter().any(|w| covers(w, narrower)))
+}
+
+/// Equality of meaning: `within` both ways. Independent of the order of a sum, unlike `==`.
+pub fn same(a: &Term, b: &Term) -> bool {
+    within(a, b) && within(b, a)
+}
+
+/// Adds `word` to `words` unless one there covers it; past `MAX_ALTERNATIVES` an error at `at`.
+pub(super) fn push_new(
+    words: &mut Vec<Alternative>,
+    word: Alternative,
+    at: Former,
+) -> Result<(), AlgebraError> {
+    if words.iter().any(|w| covers(w, &word)) {
+        return Ok(());
+    }
+    if words.len() == MAX_ALTERNATIVES {
+        return Err(AlgebraError::TooManyAlternatives {
+            at,
+            limit: MAX_ALTERNATIVES,
+        });
+    }
+    words.push(word);
+    Ok(())
+}
+
+/// The normal form with these alternatives, none covered by another: one alternative is itself,
+/// one atom is the atom.
+pub(super) fn from_alternatives(mut words: Vec<Alternative>) -> Term {
+    if words.len() == 1 {
+        return alternative(words.remove(0));
+    }
+    Term::new(Sum, words.into_iter().map(alternative).collect())
+}
+
+fn alternative(mut atoms: Alternative) -> Term {
+    if atoms.len() == 1 {
+        return atoms.remove(0);
+    }
+    Term::new(Tuple, atoms)
+}
