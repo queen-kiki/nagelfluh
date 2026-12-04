@@ -2,6 +2,7 @@
 // around a grooved crystalline core, encircled by a tilted halo ring. Onsets kick the braid
 // pulse and core expansion, bass swells the strands, and brightness ripples along the weave.
 
+use sdf;
 use track;
 
 in = given (p: (Num, Num, Num), t: Num);
@@ -51,24 +52,17 @@ braid = 0.65 * (length (fx, fy) - strand_r);
 
 // Central grooved octahedron-sphere core spinning counter to the braid.
 ca = -0.6 * t;
-cc = cos ca;
-sc = sin ca;
-pc = (cc * p0.0 - sc * p0.2, p0.1, sc * p0.0 + cc * p0.2);
+pc = sdf.rot_y ca p0;
 ripple = 0.022 * (0.4 + bright) * sin (12.0 * pc.0) * sin (12.0 * pc.1) * sin (12.0 * pc.2);
-core_sph = length pc - (0.30 + 0.10 * kick) + ripple;
+core_sph = sdf.sphere pc (0.30 + 0.10 * kick) + ripple;
 core_oct = (abs pc.0 + abs pc.1 + abs pc.2) * 0.5773503 - (0.34 + 0.09 * bass);
 core = max core_sph (core_oct - 0.035);
 
 // Outer delicate tilted halo ring.
 ha = 1.05 + 0.28 * kick;
-ch = cos ha;
-sh = sin ha;
-hy = ch * p0.1 - sh * p0.2;
-hz = sh * p0.1 + ch * p0.2;
-halo = length (length (p0.0, hz) - (1.16 + 0.07 * kick), hy) - (0.018 + 0.010 * bass);
+halo = sdf.torus (sdf.rot_x ha p0) (1.16 + 0.07 * kick, 0.018 + 0.010 * bass);
 
 // Smooth blend between braid and core.
-h = clamp (0.5 + 0.5 * (core - braid) / 0.10) 0.0 1.0;
-sculpture = mix core braid h - 0.10 * h * (1.0 - h);
+sculpture = sdf.smin braid core 0.10;
 
 provide min sculpture halo

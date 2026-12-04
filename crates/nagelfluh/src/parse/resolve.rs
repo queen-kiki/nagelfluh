@@ -31,14 +31,29 @@ enum Binder<'a, 's> {
     Definition(&'s str, &'a Ast<'s>),
     /// In the type of a given: a name it may not use.
     Hidden(&'s str),
+    /// In the type of a given: a definition whose own value has errors, reported where it is
+    /// defined, so not again where it is used.
+    Broken(&'s str),
 }
 
 impl<'s> Binder<'_, 's> {
     fn name(&self) -> &'s str {
         match self {
-            Binder::Parameter(name) | Binder::Definition(name, _) | Binder::Hidden(name) => name,
+            Binder::Parameter(name)
+            | Binder::Definition(name, _)
+            | Binder::Hidden(name)
+            | Binder::Broken(name) => name,
         }
     }
+}
+
+/// A definition as the type of a given sees it.
+enum Closed {
+    Program(Program),
+    /// It uses a parameter or is a given.
+    Open,
+    /// Its own value has errors.
+    Broken,
 }
 
 /// What resolving gave: the program, its givens and places, and the errors.
@@ -225,7 +240,10 @@ impl<'a, 's> Resolver<'a, 's> {
                         span: span.clone(),
                     });
                 }
-                Binder::Hidden(_) => {}
+                Binder::Broken(broken) if *broken == name => {
+                    return Program::Constant(nothing());
+                }
+                Binder::Hidden(_) | Binder::Broken(_) => {}
                 found if found.name() == name => return Program::Variable(index),
                 _ => index += 1,
             }
@@ -384,14 +402,15 @@ impl<'a, 's> Resolver<'a, 's> {
         for binder in &outer {
             let usable = match binder {
                 Binder::Definition(_, value) => self.closed(value),
-                Binder::Parameter(_) | Binder::Hidden(_) => None,
+                Binder::Parameter(_) | Binder::Hidden(_) | Binder::Broken(_) => Closed::Open,
             };
             match usable {
-                Some(program) => {
+                Closed::Program(program) => {
                     values.push(program);
                     self.scope.push(*binder);
                 }
-                None => self.scope.push(Binder::Hidden(binder.name())),
+                Closed::Open => self.scope.push(Binder::Hidden(binder.name())),
+                Closed::Broken => self.scope.push(Binder::Broken(binder.name())),
             }
         }
         let body = self.resolve(type_of);
@@ -406,13 +425,22 @@ impl<'a, 's> Resolver<'a, 's> {
             })
     }
 
-    /// `value` resolved in the current scope, when that gives no error.
-    fn closed(&mut self, value: &'a Ast<'s>) -> Option<Program> {
+    /// `value` resolved in the current scope: a program when that gives no error, open when it
+    /// uses a parameter, else broken.
+    fn closed(&mut self, value: &'a Ast<'s>) -> Closed {
         let errors = self.errors.len();
         let program = self.resolve(value);
-        let clean = self.errors.len() == errors;
-        self.errors.truncate(errors);
-        clean.then_some(program)
+        let found: Vec<SyntaxError> = self.errors.drain(errors..).collect();
+        if found.is_empty() {
+            return Closed::Program(program);
+        }
+        let open = found.iter().all(|e| {
+            matches!(
+                e,
+                SyntaxError::GivenTypeUsesParameter { .. } | SyntaxError::GivenInGivenType { .. }
+            )
+        });
+        if open { Closed::Open } else { Closed::Broken }
     }
 }
 

@@ -2,6 +2,7 @@
 // slightly with the audio, turning the carved sponge into an alien kinetic monolith with deep
 // shadowed corridors.
 
+use sdf;
 use track;
 
 in = given (p: (Num, Num, Num), t: Num);
@@ -15,7 +16,7 @@ kick = clamp (track.envelope 0.01 0.35 track.onset_strength t / 6.0) 0.0 1.0;
 level = clamp (track.smooth 0.45 track.rms t / 0.35) 0.0 1.0;
 bright = clamp (track.smooth 0.35 track.centroid t / 4000.0) 0.0 1.0;
 
-// Slow tumble in 3D (flat trig for fast compile).
+// Slow tumble in 3D.
 ga1 = 0.16 * t;
 cg1 = cos ga1;
 sg1 = sin ga1;
@@ -66,12 +67,11 @@ final = iterate iterations step_menger (p0 * (1.26 - 0.10 * kick), 1.0);
 zf = (final.0, final.1, final.2);
 
 // Rounded box SDF at the final scale.
-q = abs zf - (hole_shift, hole_shift, hole_shift);
-d_box = length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0 - (0.04 + 0.025 * bass);
+d_box = sdf.box zf (hole_shift, hole_shift, hole_shift) - (0.04 + 0.025 * bass);
 
 // Divide by accumulated scale (1.26 initial scale * final.3) with Lipschitz margin.
 d_sponge = 0.72 * d_box / (final.3 * (1.26 - 0.10 * kick));
 
 // Carve a soft spherical sanctuary in the middle when loudness rises.
-sanctuary = (0.34 + 0.14 * bass) - length p0;
+sanctuary = -sdf.sphere p0 (0.34 + 0.14 * bass);
 provide max d_sponge sanctuary

@@ -2,6 +2,7 @@
 // Bass breathes the inversion radius so nested bubbles swell and divide; onsets pulse the
 // overall scale; brightness drifts the fold symmetry.
 
+use sdf;
 use track;
 
 in = given (p: (Num, Num, Num), t: Num);
@@ -16,9 +17,7 @@ bright = clamp (track.smooth 0.35 track.centroid t / 4000.0) 0.0 1.0;
 
 // Gentle 3D rotation.
 ga = 0.14 * t;
-cg = cos ga;
-sg = sin ga;
-p0 = (cg * p.0 - sg * p.2, p.1, sg * p.0 + cg * p.2);
+p0 = sdf.rot_y ga p;
 
 // Inversion constant driven by bass and kick.
 k_inv = 1.24 + 0.22 * bass + 0.10 * kick;
@@ -44,5 +43,5 @@ d_zx = length (zf.2, zf.0) - 0.16;
 d_foam = 0.28 * min d_xy (min d_yz d_zx) / (final.3 * s_init);
 
 // Bound cleanly in a floating sphere.
-bound = length p0 - (1.06 + 0.08 * kick);
+bound = sdf.sphere p0 (1.06 + 0.08 * kick);
 provide max d_foam bound

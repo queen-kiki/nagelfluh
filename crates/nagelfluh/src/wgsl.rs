@@ -236,7 +236,8 @@ impl Emitter<'_> {
             | Op::Feature(_)
             | Op::Filtered(_)
             | Op::Knob { .. }
-            | Op::SignalTime => {
+            | Op::SignalTime
+            | Op::Handle(_) => {
                 let what = format!("{:?}", node.op);
                 return Err(EmitError::NoWgsl { what, node: id });
             }

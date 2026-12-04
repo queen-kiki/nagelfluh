@@ -114,6 +114,40 @@ fn a_label_given_again_with_another_type_is_an_error_at_the_second() {
 }
 
 #[test]
+fn a_given_whose_type_uses_a_failed_use_reports_the_use_only() {
+    let source = "use nope;\nin = given (x: nope.T);\nprovide in.x";
+    let errors = syntax_errors(&Host::new().with_source("sdf", "provide (a: 1.0)"), source);
+    assert!(
+        matches!(errors.as_slice(), [SyntaxError::UnknownModule { .. }]),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn data_and_audio_map_every_type_and_constant() {
+    let modules = [viz_data::module::module(), viz_audio::module::module()];
+    let host = modules
+        .iter()
+        .fold(Host::new(), |host, m| host.with_native(m.clone()));
+    for module in &modules {
+        let unmapped = host.unmapped(&module.name);
+        let offered = module
+            .declarations
+            .iter()
+            .filter(|d| matches!(d.kind, Kind::Type | Kind::Constant(_)));
+        for declaration in offered {
+            let why = unmapped.iter().find(|(name, _)| *name == declaration.name);
+            assert!(
+                why.is_none(),
+                "{}.{}: {why:?}",
+                module.name,
+                declaration.name
+            );
+        }
+    }
+}
+
+#[test]
 fn a_module_the_host_does_not_know_is_an_error_at_its_name() {
     let host = Host::new().with_source("sdf", "provide (a: 1.0)");
     let source = "use nope;\nprovide 1.0";
@@ -234,11 +268,11 @@ fn a_native_module_offers_types_constants_and_definitions() {
     let host = Host::new().with_native(dummy());
     assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3.0");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4.0");
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "(Wave)");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "Wave");
     let input = "use dummy;\nw = given (wave: dummy.Wave);\nprovide w.wave";
     let parsed = parse_file(input, &core_environment(), &host).unwrap();
     let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
-    assert_eq!(print(&ran.value.unwrap()), "(Wave)");
+    assert_eq!(print(&ran.value.unwrap()), "Wave");
     assert!(host.unmapped("dummy").is_empty());
 }
 
@@ -269,6 +303,12 @@ fn an_unbound_name_a_module_provides_names_that_module() {
             .to_string()
             .contains("the module track provides it")
     );
+    let errors = syntax_errors(&host, "provide x");
+    let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert_eq!(provided_by, &None, "a file not loaded yet is not read");
+    assert_eq!(value(&host, "use other;\nprovide other.x"), "1.0");
     let errors = syntax_errors(&host, "provide x");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
         panic!("{errors:?}")

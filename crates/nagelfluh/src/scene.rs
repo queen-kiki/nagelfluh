@@ -1,17 +1,20 @@
 //! A scene from source text: parse, check, run on unknowns of its givens, and lower its value,
 //! one number, to a residual program. Where the numbers of each input come from, and at which
-//! stage they are known, is the caller's description (`Source`), not the language's. The one
-//! entry point for a caller.
+//! stage they are known, is the caller's description (`Source`), not the language's; an input
+//! of a base type the language cannot look into is a whole-track value, which the caller binds
+//! at the track stage. The one entry point for a caller. Over 300 lines: compile, its errors and
+//! the binding of inputs belong together.
 
 use std::collections::HashMap;
 
 use nagelfluh_module::{GivenStage, Kind, Module, Type};
 
 use crate::{
-    eval::{self, Features, Givens, Inputs, Tables, Values},
+    eval::{self, Features, Givens, Inputs, Tables, TrackError, TrackInputs, TrackMemo, Values},
     host::Host,
     kernel::{
-        Finding, FindingKind, Identities, Ran, Severity, Term, Unknown, alternatives, num_type,
+        Finding, FindingKind, Identities, OpaqueType, Ran, Severity, Term, Unknown, alternatives,
+        num_type,
     },
     parse::{
         Given, Parsed, Span, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed,
@@ -22,7 +25,8 @@ use crate::{
 };
 
 /// Where the numbers of an input label come from: the caller's name of them, how many there
-/// are, and the stage they are known at.
+/// are, and the stage they are known at. An input of a base type is one value (`width` 1), at
+/// the track stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
     pub label: String,
@@ -32,15 +36,18 @@ pub struct Source {
     pub stage: Stage,
 }
 
-/// The sources of a module's givens of numbers: per pixel, per frame or per track as declared.
+/// The sources of a module's givens of numbers and of base types: per pixel, per frame or per
+/// track as declared.
 pub fn sources_of(module: &Module) -> Vec<Source> {
     let mut sources = Vec::new();
     for declaration in &module.declarations {
         let Kind::Given(given) = &declaration.kind else {
             continue;
         };
-        let Type::Num(width) = given.ty else {
-            continue;
+        let width = match given.ty {
+            Type::Num(width) => width,
+            Type::Named(_) => 1,
+            Type::Function { .. } => continue,
         };
         let (name, stage) = match &given.stage {
             GivenStage::Pixel { wgsl } => (wgsl.clone(), Stage::Pixel),
@@ -76,7 +83,7 @@ pub enum CompileError {
         parsed: Box<Parsed>,
         findings: Vec<Finding>,
     },
-    #[error("input {found} is not a label over numbers")]
+    #[error("input {found} is not a label over numbers or a base type")]
     InputShape { found: String },
     #[error("input without a label")]
     Unlabelled { span: Span },
@@ -90,6 +97,8 @@ pub enum CompileError {
     },
     #[error("input {label} has a constant source")]
     ConstantSource { label: String },
+    #[error("input {label} is a whole-track value, its source not at the track stage")]
+    HandleStage { label: String },
     #[error("value is not one number: {found}")]
     NotOneNumber { found: String },
     #[error(transparent)]
@@ -153,6 +162,7 @@ pub fn compile(source: &str, sources: &[Source], host: &Host) -> Result<Compiled
         parameters,
         signals: lowered.signals,
         knobs: lowered.knobs,
+        handles: lowered.handles,
     };
     Ok(Compiled {
         residual,
@@ -196,7 +206,8 @@ fn without_errors(parsed: &Parsed, findings: Vec<Finding>) -> Result<Vec<Finding
     Ok(findings)
 }
 
-/// Each unknown of the inputs, bound to its label's source. An input is unknown numbers.
+/// Each unknown of the inputs, bound to its label's source. An input is unknown numbers, or one
+/// unknown value of a base type.
 fn bind(
     inputs: &[Given],
     values: &[Term],
@@ -246,7 +257,13 @@ fn bind_label(
             found: number.to_string(),
         };
         let (unknown, ()) = number.get::<Unknown>().ok_or_else(shape)?;
-        if unknown.type_atom != num_type(1) {
+        let whole_track = unknown.type_atom.get::<OpaqueType>().is_some();
+        if whole_track && source.stage != Stage::Track {
+            return Err(CompileError::HandleStage {
+                label: label.to_owned(),
+            });
+        }
+        if unknown.type_atom != num_type(1) && !whole_track {
             return Err(shape());
         }
         let input = Input {
@@ -274,10 +291,10 @@ fn one_number(parsed: &Parsed, ran: Ran) -> Result<Value, CompileError> {
     match value.view() {
         View::Number(_)
         | View::Input(_)
-        | View::Computed { .. }
         | View::Loop { .. }
         | View::Knob { .. }
         | View::Filtered { .. } => Ok(value),
+        View::Computed { primitive, .. } if primitive.result_type().is_none() => Ok(value),
         _ => Err(CompileError::NotOneNumber {
             found: value.describe(),
         }),
@@ -305,8 +322,20 @@ impl Residual {
         eval::result(&self.program, inputs)[0]
     }
 
-    /// Its signals tabulated over a track (`eval::tabulate`).
+    /// Its signals tabulated over a track (`eval::tabulate`), without whole-track values.
     pub fn tabulate(&self, duration_seconds: f32, features: Features, knobs: &[f32]) -> Tables {
         eval::tabulate(self, duration_seconds, features, knobs)
+    }
+
+    /// Its whole-track values through `memo`, then its signals (`eval::tabulate_with`).
+    pub fn tabulate_with(
+        &self,
+        duration_seconds: f32,
+        features: Features,
+        knobs: &[f32],
+        inputs: TrackInputs,
+        memo: &mut TrackMemo,
+    ) -> Result<Tables, TrackError> {
+        eval::tabulate_with(self, duration_seconds, features, knobs, inputs, memo)
     }
 }

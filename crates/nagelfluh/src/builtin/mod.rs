@@ -1,32 +1,44 @@
 //! A module's declarations as values of the kernel, by their shape, never by their name:
 //!
 //! - a base type is an `OpaqueType` atom on level 1;
-//! - a constant over numbers with a CPU realisation, or one the host supplies, is a builtin
-//!   (`Primitive`); its `widths` (or its declared types) give the result width;
+//! - a constant over numbers and values of base types (a `Type::Named` is the base type of that
+//!   name among the module's members and those of the modules it requires) is a builtin
+//!   (`Primitive`): with a number result, when it has a CPU realisation (which reads the values
+//!   of base types it is given) or the host supplies it; with a result of a base type, when it
+//!   has a `track` realisation, which the kernel never runs. Its `widths` (or its declared types)
+//!   give the result width, a value of a base type one atom;
 //! - a constant with a `filter` realisation is a filter function over a host's `Filter`: the
 //!   numbers before its function parameter are the filter's, the signal is the function, the
 //!   time the last.
 //!
 //! Givens and definitions are not values of the bridge: givens are written `given T` in a
 //! program, definitions are loaded by the host as source text. What the kernel cannot take is
-//! listed as `Unmapped`. Knows the kernel and the glue crate, no particular module.
+//! listed as `Unmapped`. Knows the kernel and the glue crate, no particular module. Over 300
+//! lines: one bridge, a case per shape of declaration.
 
 use std::sync::Arc;
 
-use nagelfluh_module::{Constant, Declaration, FilterRun, Kind, Module, Type, Value};
+use nagelfluh_module::{
+    Constant, Declaration, FilterRun, Kind, Module, RealisationError, Type, Value,
+};
 
 use crate::{
     kernel::{
-        Filter, Finding, Primitive, PrimitiveError, Term, builtin, filter_function, opaque_type,
+        Filter, Finding, OpaqueType, Primitive, PrimitiveError, Term, builtin, filter_function,
+        opaque_type,
     },
     parse::SyntaxError,
 };
 
-/// A constant of a module, computing as a builtin.
+/// A constant of a module, computing as a builtin: its module, its name, the constant, and the
+/// type atom of each parameter and of the result that is a base type other than numbers.
 #[derive(Clone)]
 pub struct ModuleConstant {
+    pub module: String,
     pub name: String,
     pub constant: Constant,
+    pub parameter_types: Vec<Option<Term>>,
+    pub result_type: Option<Term>,
 }
 
 impl std::fmt::Debug for ModuleConstant {
@@ -48,6 +60,36 @@ impl ModuleConstant {
         let pixel = self.constant.realisations.pixel.as_ref();
         pixel.map(|w| w.expression.as_str())
     }
+
+    /// Its CPU realisation on values, numbers or handles: numbers.
+    pub fn compute_values(&self, values: &[Value]) -> Result<Vec<f64>, PrimitiveError> {
+        let realisations = &self.constant.realisations;
+        let compute = realisations
+            .frame
+            .as_ref()
+            .or(realisations.fold.as_ref())
+            .ok_or_else(|| self.error("no CPU realisation".into()))?;
+        match compute(values).map_err(|e| self.error(e.to_string()))? {
+            Value::Number(result) => Ok(result),
+            Value::Handle(handle) => Err(self.error(format!("gave {handle:?}, not numbers"))),
+        }
+    }
+
+    /// Its `track` realisation on values: a whole-track value.
+    pub fn compute_track(&self, values: &[Value]) -> Result<Value, RealisationError> {
+        let track = self.constant.realisations.track.as_ref();
+        let track = track.ok_or_else(|| RealisationError::Failed {
+            declaration: self.name.clone(),
+            message: "no track realisation".into(),
+        })?;
+        (track.compute)(values)
+    }
+}
+
+/// The module constant a primitive is, when it is one.
+pub fn module_constant(primitive: &dyn Primitive) -> Option<&ModuleConstant> {
+    let any: &dyn std::any::Any = primitive;
+    any.downcast_ref::<ModuleConstant>()
 }
 
 impl Primitive for ModuleConstant {
@@ -63,7 +105,7 @@ impl Primitive for ModuleConstant {
         self.constant.componentwise
     }
 
-    /// Through `widths`, else the declared widths exactly.
+    /// Through `widths`, else the declared widths exactly; a value of a base type is one atom.
     fn result_width(&self, widths: &[usize]) -> Option<usize> {
         if widths.len() != self.arity() {
             return None;
@@ -71,37 +113,41 @@ impl Primitive for ModuleConstant {
         if let Some(rule) = &self.constant.widths {
             return rule(widths);
         }
-        let declared = self.constant.parameters.iter().map(|p| &p.ty);
-        let types: Vec<Type> = widths.iter().map(|&w| Type::num(w)).collect();
-        match &self.constant.result {
-            Type::Num(width) if declared.eq(types.iter()) => Some(*width),
-            _ => None,
-        }
+        let declared = self.constant.parameters.iter().map(|p| width_of(&p.ty));
+        let fits = declared.zip(widths).all(|(d, &w)| d == Some(w));
+        fits.then(|| width_of(&self.constant.result)).flatten()
     }
 
     fn compute(&self, arguments: &[Vec<f64>]) -> Result<Vec<f64>, PrimitiveError> {
-        let realisations = &self.constant.realisations;
-        let compute = realisations
-            .frame
-            .as_ref()
-            .or(realisations.fold.as_ref())
-            .ok_or_else(|| self.error("no CPU realisation".into()))?;
         let values: Vec<Value> = arguments.iter().cloned().map(Value::Number).collect();
-        match compute(&values).map_err(|e| self.error(e.to_string()))? {
-            Value::Number(result) => Ok(result),
-            Value::Handle(handle) => Err(self.error(format!("gave {handle:?}, not numbers"))),
-        }
+        self.compute_values(&values)
     }
 
     fn supplied(&self) -> bool {
         self.constant.realisations.supplied
     }
+
+    fn parameter_type(&self, index: usize) -> Option<Term> {
+        self.parameter_types.get(index).cloned().flatten()
+    }
+
+    fn result_type(&self) -> Option<Term> {
+        self.result_type.clone()
+    }
+}
+
+/// The atoms of a value of a declared type: its numbers, or one for a base type.
+fn width_of(ty: &Type) -> Option<usize> {
+    match ty {
+        Type::Num(width) => Some(*width),
+        Type::Named(_) => Some(1),
+        Type::Function { .. } => None,
+    }
 }
 
 /// The WGSL expression of a primitive that is a module's constant, when it has one.
 pub fn wgsl_of(primitive: &dyn Primitive) -> Option<&str> {
-    let any: &dyn std::any::Any = primitive;
-    any.downcast_ref::<ModuleConstant>()?.wgsl()
+    module_constant(primitive)?.wgsl()
 }
 
 /// A constant with a filter realisation, as a kernel `Filter`.
@@ -142,11 +188,14 @@ pub enum Unmapped {
     DefinitionSyntax { errors: Vec<SyntaxError> },
     /// A definition that does not run to a value without errors.
     DefinitionRuns { findings: Vec<Finding> },
-    /// A parameter that is not numbers (a module's base type), outside a filter's signal.
-    ParameterNotNumbers { parameter: String },
+    /// A parameter or result that is a function, outside a filter's signal.
+    Function { parameter: String },
+    /// A `Type::Named` that is no base type of the module or of those it requires.
+    UnknownType { name: String },
     /// A filter whose parameters are not numbers, one function of numbers, and a time.
     FilterShape,
-    /// Neither a CPU realisation, nor a filter, nor supplied by the host.
+    /// With a number result, neither a CPU realisation nor supplied by the host; with a result
+    /// of a base type, no `track` realisation.
     NoRealisation,
 }
 
@@ -157,13 +206,15 @@ pub struct Bridged {
     pub unmapped: Vec<(String, Unmapped)>,
 }
 
+/// A module without required modules: its base types are its own.
 pub fn bridge(module: &Module) -> Bridged {
     let mut bridged = Bridged {
         members: Vec::new(),
         unmapped: Vec::new(),
     };
     for declaration in &module.declarations {
-        match member(&module.name, declaration) {
+        let types = |name: &str| base_type(&bridged.members, name);
+        match member(&module.name, declaration, &types) {
             Ok(term) => bridged.members.push((declaration.name.clone(), term)),
             Err(why) => bridged.unmapped.push((declaration.name.clone(), why)),
         }
@@ -171,37 +222,73 @@ pub fn bridge(module: &Module) -> Bridged {
     bridged
 }
 
-/// One declaration of the module `module` as a value of the kernel.
-pub fn member(module: &str, declaration: &Declaration) -> Result<Term, Unmapped> {
+/// The base type `name` among `members`.
+fn base_type(members: &[(String, Term)], name: &str) -> Option<Term> {
+    members
+        .iter()
+        .find(|(member, term)| member == name && term.get::<OpaqueType>().is_some())
+        .map(|(_, term)| term.clone())
+}
+
+/// The base type of a name, as the module declaring a constant sees it.
+pub type BaseTypes<'a> = &'a dyn Fn(&str) -> Option<Term>;
+
+/// One declaration of the module `module` as a value of the kernel; `types` gives the base type
+/// a `Type::Named` names.
+pub fn member(module: &str, declaration: &Declaration, types: BaseTypes) -> Result<Term, Unmapped> {
     match &declaration.kind {
         Kind::Type => Ok(opaque_type(module, &declaration.name, 1)),
         Kind::Constant(constant) if constant.realisations.filter.is_some() => {
             as_filter(&declaration.name, constant)
         }
-        Kind::Constant(constant) => as_builtin(&declaration.name, constant),
+        Kind::Constant(constant) => as_builtin(module, &declaration.name, constant, types),
         Kind::Given(_) => Err(Unmapped::Given),
         Kind::Definition { .. } => Err(Unmapped::Definition),
     }
 }
 
-fn as_builtin(name: &str, constant: &Constant) -> Result<Term, Unmapped> {
-    if let Some(p) = constant
+fn as_builtin(
+    module: &str,
+    name: &str,
+    constant: &Constant,
+    types: BaseTypes,
+) -> Result<Term, Unmapped> {
+    let parameter_types = constant
         .parameters
         .iter()
-        .find(|p| !matches!(p.ty, Type::Num(_)))
-    {
-        return Err(Unmapped::ParameterNotNumbers {
-            parameter: p.name.clone(),
-        });
-    }
+        .map(|p| type_atom(&p.ty, &p.name, types))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result_type = type_atom(&constant.result, "result", types)?;
     let realisations = &constant.realisations;
-    if realisations.frame.is_none() && realisations.fold.is_none() && !realisations.supplied {
+    let realised = match result_type {
+        Some(_) => realisations.track.is_some(),
+        None => {
+            realisations.frame.is_some() || realisations.fold.is_some() || realisations.supplied
+        }
+    };
+    if !realised {
         return Err(Unmapped::NoRealisation);
     }
     Ok(builtin(Arc::new(ModuleConstant {
+        module: module.to_owned(),
         name: name.to_owned(),
         constant: constant.clone(),
+        parameter_types,
+        result_type,
     })))
+}
+
+/// The type atom of a declared type that is a base type, `None` for numbers.
+fn type_atom(ty: &Type, parameter: &str, types: BaseTypes) -> Result<Option<Term>, Unmapped> {
+    match ty {
+        Type::Num(_) => Ok(None),
+        Type::Named(name) => types(name)
+            .map(Some)
+            .ok_or_else(|| Unmapped::UnknownType { name: name.clone() }),
+        Type::Function { .. } => Err(Unmapped::Function {
+            parameter: parameter.to_owned(),
+        }),
+    }
 }
 
 /// Numbers, then one function from a number to a number, then the time.

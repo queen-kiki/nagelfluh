@@ -4,6 +4,7 @@
 
 use audio;
 use data;
+use sdf;
 
 in = given (p: (Num, Num, Num), t: Num, sound: data.Sound);
 p = in.p;
@@ -15,7 +16,6 @@ kick = clamp (data.read (audio.envelope_curve 0.005 0.3 (audio.trigger 200.0 0.0
 level = clamp (data.read (audio.rms_curve 2048.0 512.0 in.sound) t / 0.4) 0.0 1.0;
 
 size = knob 0.3 (min: 0.1, max: 0.6) + knob 0.25 (min: 0.0, max: 0.6, label: "kick size") * kick;
-q = abs p - (size, size, size);
-box = length (max q 0.0) + min (max q.0 (max q.1 q.2)) 0.0 - 0.03;
-satellites = length (abs p - (0.7, 0.7, 0.7) * (1.0 + 0.3 * level)) - 0.08;
+box = sdf.box p (size, size, size) - 0.03;
+satellites = sdf.sphere (sdf.fold_abs p - (0.7, 0.7, 0.7) * (1.0 + 0.3 * level)) 0.08;
 provide min box satellites

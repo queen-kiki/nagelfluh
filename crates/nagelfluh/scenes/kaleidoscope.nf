@@ -2,6 +2,7 @@
 // floating crystal star. Bass opens the fold offset, onsets kick the internal rotation, and
 // brightness turns the symmetry planes.
 
+use sdf;
 use track;
 
 in = given (p: (Num, Num, Num), t: Num);
@@ -16,9 +17,7 @@ bright = clamp (track.smooth 0.35 track.centroid t / 4000.0) 0.0 1.0;
 
 // Global rotation around Y.
 gy = 0.20 * t;
-cg = cos gy;
-sg = sin gy;
-p0 = (cg * p.0 - sg * p.2, p.1, sg * p.0 + cg * p.2);
+p0 = sdf.rot_y gy p;
 
 scale = 2.15;
 // Offset carves open crystalline arches and sharp spires.

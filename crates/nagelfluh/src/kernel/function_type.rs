@@ -2,8 +2,8 @@
 //! `(_ :: lift A) => B`, a closure one level up whose body ignores its parameter; `f :: A -> B`
 //! is then `::` as for every term, and `within` decides it by the arrow case of the closure.
 //! `dom` is the written domain: the model's `dom` is what a function actually asks for, which is
-//! within it [9.24]. A builtin's `dom` is `Num*` on the level of what it holds; its `cod` is not
-//! computed and is `Any`. Knows closures and the shapes of a function position.
+//! within it [9.24]. A builtin's `dom` is what its next parameter takes on the level of what it
+//! holds; its `cod` is not computed and is `Any`. Knows closures and the shapes of a function position.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use super::{
     alternatives::alternatives,
     anything::anything,
     apply::{Shape, shape},
-    builtin::builtin_domain,
+    builtin::{Builtin, builtin_domain},
     closure::Closure,
     evaluation::{EvalError, evaluate, with_budget},
     program::Program,
@@ -44,7 +44,7 @@ pub fn cod(function: &Term) -> Result<Term, EvalError> {
         each_alternative(
             function,
             &|closure| closure.lifted().result_on(&closure.domain),
-            &|_| anything(),
+            &|_, _| anything(),
         )
     })
 }
@@ -52,7 +52,7 @@ pub fn cod(function: &Term) -> Result<Term, EvalError> {
 fn each_alternative(
     function: &Term,
     of_closure: &dyn Fn(&Closure) -> Result<Term, EvalError>,
-    of_builtin: &dyn Fn(&[Term]) -> Term,
+    of_builtin: &dyn Fn(&Builtin, &[Term]) -> Term,
 ) -> Result<Term, EvalError> {
     let parts = alternatives(function)
         .iter()
@@ -60,7 +60,7 @@ fn each_alternative(
             Shape::Unit => Ok(unit()),
             Shape::Other => Ok(nothing()),
             Shape::Function(closure) => of_closure(closure),
-            Shape::Builtin(_, held) => Ok(of_builtin(held)),
+            Shape::Builtin(builtin, held) => Ok(of_builtin(builtin, held)),
             Shape::Iterate(_) | Shape::Filter(..) => Ok(anything()),
             Shape::SideBySide(atoms) => {
                 let parts = atoms

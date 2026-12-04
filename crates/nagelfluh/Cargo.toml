@@ -85,6 +85,10 @@ path = "tests/holes.rs"
 name = "modules"
 path = "tests/modules.rs"
 
+[[test]]
+name = "tracks"
+path = "tests/tracks.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"
@@ -107,4 +111,5 @@ proptest = "1"
 rustyline = "19.0.0"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 viz-data = { path = "../data" }
+viz-audio = { path = "../audio" }
 

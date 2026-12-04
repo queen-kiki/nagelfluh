@@ -2,8 +2,9 @@
 //! time per frame) and prints its WGSL to stdout, and the size of the residual program and the
 //! time each step took to stderr.
 //!
-//! The modules it may use are `track`, with the features named after the file name, and the
-//! files in `modules/`.
+//! The modules it may use are `track`, with the features named after the file name, `data`,
+//! `audio`, and the files in `modules/`. An input `sound` is a whole-track value bound at the
+//! track stage; emitting computes no whole-track value, so no sound is read.
 //!
 //! cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/pulse.nf rms
 
@@ -12,7 +13,8 @@ use std::{error::Error, time::Instant};
 use nagelfluh::{
     host::Host,
     modules::{scene, track},
-    scene::{compile, sources_of},
+    residual::Stage,
+    scene::{Source, compile, sources_of},
     wgsl::emit,
 };
 
@@ -25,11 +27,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     let source = std::fs::read_to_string(&path)?;
     let host = Host::new()
         .with_native(track::module(&features))
+        .with_native(viz_data::module::module())
+        .with_native(viz_audio::module::module())
         .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
 
     let start = Instant::now();
-    let compiled =
-        compile(&source, &sources_of(&scene::module()), &host).map_err(|e| e.render(&source))?;
+    let mut sources = sources_of(&scene::module());
+    sources.push(Source {
+        label: "sound".into(),
+        name: "sound".into(),
+        width: 1,
+        stage: Stage::Track,
+    });
+    let compiled = compile(&source, &sources, &host).map_err(|e| e.render(&source))?;
     let compiled_at = Instant::now();
     let shader = emit(&compiled.residual, "distance_to_scene", "Scene")?;
     let emitted = Instant::now();

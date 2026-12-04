@@ -22,8 +22,8 @@ use nagelfluh_module::{Kind, Module};
 use crate::{
     builtin::{Unmapped, member},
     kernel::{
-        AlgebraError, Boxed, Finding, Named, Program, Severity, Term, alternatives, field, levels,
-        run, tuple,
+        AlgebraError, Boxed, Finding, Named, OpaqueType, Program, Severity, Term, alternatives,
+        field, levels, run, tuple,
     },
     parse::{
         Environment, Span, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed,
@@ -73,9 +73,10 @@ enum Found<'a> {
 /// What identifies a loaded module's value: its content and those of the modules it uses.
 type Key = blake3::Hash;
 
-/// A file's value, the key of each module it used, and its own key.
+/// A file's name, value, the key of each module it used, and its own key.
 #[derive(Clone)]
 struct Loaded {
+    name: String,
     uses: Vec<(String, Key)>,
     value: Term,
     key: Key,
@@ -189,15 +190,27 @@ impl Host {
             .map_or_else(Vec::new, |n| n.unmapped)
     }
 
-    /// The first module, by name, that provides `label`, other than those being loaded.
+    /// The first module, by name, that provides `label`, among the native modules and the files
+    /// loaded so far, other than those being loaded: a file not loaded yet is not read for it.
     pub fn provider_of(&self, label: &str) -> Option<String> {
-        self.names().into_iter().find(|name| {
-            let loading = self.state.borrow().loading.contains(name);
-            !loading
-                && self
-                    .load(name)
-                    .is_ok_and(|(value, _)| labels(&value).iter().any(|l| l == label))
-        })
+        let provides = |value: &Term| labels(value).iter().any(|l| l == label);
+        let mut candidates: Vec<(String, Term)> = self
+            .natives
+            .values()
+            .filter_map(|module| Some((module.name.clone(), self.native(module).ok()?.value)))
+            .collect();
+        let state = self.state.borrow();
+        candidates.extend(
+            state
+                .files
+                .values()
+                .map(|loaded| (loaded.name.clone(), loaded.value.clone())),
+        );
+        candidates.sort_by(|a, b| a.0.cmp(&b.0));
+        candidates
+            .into_iter()
+            .find(|(name, value)| !state.loading.contains(name) && provides(value))
+            .map(|(name, _)| name)
     }
 
     fn find(&self, name: &str) -> Result<Option<Found<'_>>, ModuleError> {
@@ -272,7 +285,12 @@ impl Host {
         }
         let key = hasher.finalize();
         state.loads += 1;
-        let loaded = Loaded { uses, value, key };
+        let loaded = Loaded {
+            name: name.to_owned(),
+            uses,
+            value,
+            key,
+        };
         state.files.insert(hash, loaded.clone());
         Ok((loaded.value, loaded.key))
     }
@@ -312,7 +330,13 @@ impl Host {
         for declaration in &module.declarations {
             let mapped = match &declaration.kind {
                 Kind::Definition { source } => definition(source, &environment),
-                _ => member(&module.name, declaration),
+                _ => {
+                    let types = |name: &str| {
+                        let found = environment.get(name);
+                        found.filter(|t| t.get::<OpaqueType>().is_some()).cloned()
+                    };
+                    member(&module.name, declaration, &types)
+                }
             };
             match mapped {
                 Ok(term) => {

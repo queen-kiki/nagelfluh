@@ -1,8 +1,9 @@
 //! The residual program: what is left of a value after evaluation on unknowns, as plain data. A
 //! first-order DAG of primitive nodes over inputs and constants, each node with its width (a
 //! number of components) and its stage, and loops whose bodies are nodes of the same DAG. Also
-//! the signals a scene filters, each a program of the signal time, and the knobs it reads. Knows
-//! the seam it is lowered from, not how it is evaluated or emitted.
+//! the signals a scene filters, each a program of the signal time, the knobs it reads, and the
+//! whole-track values it reads, each a description of how to compute it. Knows the seam it is
+//! lowered from, not how it is evaluated or emitted.
 
 mod error;
 mod lower;
@@ -76,6 +77,29 @@ pub enum Op {
     },
     /// The time a signal is tabulated at, in a signal's program.
     SignalTime,
+    /// The whole-track value `Residual::handles[i]`: one atom and no number, read by a
+    /// primitive's CPU realisation.
+    Handle(usize),
+}
+
+/// How to compute a whole-track value, once per edit, by the host.
+#[derive(Clone, Debug)]
+pub enum TrackSource {
+    /// The value the host binds to an input, by the source's name.
+    Input(Input),
+    /// A module constant's `track` realisation on numbers and earlier whole-track values.
+    Apply {
+        primitive: Arc<dyn Primitive>,
+        arguments: Vec<TrackArgument>,
+    },
+}
+
+/// An argument of a whole-track computation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackArgument {
+    Numbers(Vec<f32>),
+    /// `Residual::handles[i]`, which comes before.
+    Handle(usize),
 }
 
 /// A parameter of a filter: a number, or a knob read at its value when tabulating.
@@ -145,6 +169,8 @@ pub struct Residual {
     pub signals: Vec<Signal>,
     /// The knobs, in the order lowering met them.
     pub knobs: Vec<KnobEntry>,
+    /// The whole-track values it reads; each reads only those before it.
+    pub handles: Vec<TrackSource>,
 }
 
 impl Node {

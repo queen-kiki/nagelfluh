@@ -11,8 +11,8 @@
 use std::collections::BTreeSet;
 
 use crate::kernel::{
-    Anything, BaseType, Boxed, Builtin, Closure, Computed, Literal, Named, Number, Term, Text,
-    Universe, Unknown, alternatives,
+    Anything, BaseType, Boxed, Builtin, Closure, Computed, Literal, Named, Number, OpaqueType,
+    Term, Text, Universe, Unknown, alternatives,
 };
 
 use super::grammar::{BINARY, NEGATION, UNARY_BINDING};
@@ -130,6 +130,7 @@ impl Printer {
             || term.get::<Literal<Text>>().is_some()
             || term.get::<BaseType<Number>>().is_some()
             || term.get::<BaseType<Text>>().is_some()
+            || term.get::<OpaqueType>().is_some()
             || term.get::<Universe>().is_some()
             || term.get::<Anything>().is_some();
         match known {

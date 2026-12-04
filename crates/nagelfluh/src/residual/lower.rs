@@ -4,8 +4,11 @@
 //! computed nodes built apart become one node without comparing them deeply: the walk is linear
 //! in the number of distinct values. A loop is lowered once per loop: its state becomes nodes
 //! the body is lowered over, its outputs components of its node. A filtered signal is lowered
-//! once per signal, its program by a lowering of its own over the signal time; knobs and signals
-//! are shared by every lowering of one value. Over 300 lines: one walk, a case per view.
+//! once per signal, its program by a lowering of its own over the signal time; knobs, signals
+//! and whole-track values are shared by every lowering of one value. A whole-track value (an
+//! input of a base type, or a primitive whose result is one) is a `TrackSource`, made once per
+//! structure, and an `Op::Handle` node; a primitive reading one runs per frame at the earliest.
+//! Over 300 lines: one walk, a case per view.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -17,6 +20,7 @@ use nagelfluh_module::Control;
 
 use super::{
     Input, KnobEntry, Loop, LowerError, Node, NodeId, Op, Program, Signal, SignalParameter, Stage,
+    TrackArgument, TrackSource,
 };
 use crate::{
     kernel::{Filter, Primitive, deep},
@@ -30,12 +34,14 @@ pub struct Bound {
     pub stage: Stage,
 }
 
-/// A value lowered: its program, the signals it filters and the knobs it reads.
+/// A value lowered: its program, the signals it filters, the knobs and the whole-track values
+/// it reads.
 #[derive(Clone, Debug)]
 pub struct Lowered {
     pub program: Program,
     pub signals: Vec<Signal>,
     pub knobs: Vec<KnobEntry>,
+    pub handles: Vec<TrackSource>,
 }
 
 /// The program of `value`, its inputs bound by `inputs`.
@@ -46,12 +52,16 @@ pub fn lower(value: &Value, inputs: &HashMap<u64, Bound>) -> Result<Lowered, Low
         program,
         signals: shared.signals,
         knobs: shared.knobs,
+        handles: shared.handles,
     })
 }
 
-/// What every lowering of one value shares: the signals and the knobs.
+/// What every lowering of one value shares: the signals, the knobs and the whole-track values.
 #[derive(Default)]
 struct Shared {
+    handles: Vec<TrackSource>,
+    /// The index of each whole-track value, by its structure.
+    handle_of: HashMap<HandleKey, usize>,
     signals: Vec<Signal>,
     /// The index of each signal, by its id.
     signal_of: HashMap<usize, usize>,
@@ -60,6 +70,19 @@ struct Shared {
     knob_of: HashMap<Range<usize>, usize>,
     /// Every signal remembered by id, kept alive so no id is reused.
     alive: Vec<Value>,
+}
+
+/// The structure of a whole-track value, for making it once.
+#[derive(Hash, PartialEq, Eq)]
+enum HandleKey {
+    Input(Input),
+    Apply(String, Vec<ArgumentKey>),
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum ArgumentKey {
+    Numbers(Vec<u32>),
+    Handle(usize),
 }
 
 /// The part of a node that is not its children, for hash-consing.
@@ -76,6 +99,7 @@ enum Key {
     Filtered(usize),
     Knob(usize),
     SignalTime,
+    Handle(usize),
 }
 
 fn key(op: &Op) -> Key {
@@ -94,6 +118,7 @@ fn key(op: &Op) -> Key {
         Op::Filtered(i) => Key::Filtered(*i),
         Op::Knob { index, .. } => Key::Knob(*index),
         Op::SignalTime => Key::SignalTime,
+        Op::Handle(i) => Key::Handle(*i),
     }
 }
 
@@ -162,6 +187,7 @@ impl<'i, 's> Lowering<'i, 's> {
         match value.view() {
             View::Number(x) => Ok(self.push(Op::Constant(x), vec![], 1, Stage::Constant)),
             View::Input(identity) => self.lower_input(identity),
+            View::Handle(identity) => self.lower_handle_input(identity),
             View::Tuple(atoms) => self.lower_tuple(&atoms, value),
             View::Computed {
                 primitive,
@@ -395,14 +421,93 @@ impl<'i, 's> Lowering<'i, 's> {
         Ok(index)
     }
 
+    /// The handle node of an input of a base type, bound by its source.
+    fn lower_handle_input(&mut self, identity: u64) -> Result<NodeId, LowerError> {
+        let bound = self
+            .inputs
+            .get(&identity)
+            .ok_or(LowerError::Unbound { identity })?;
+        let input = bound.input.clone();
+        Ok(self.handle(HandleKey::Input(input.clone()), TrackSource::Input(input)))
+    }
+
+    /// The handle node of a primitive whose result is a whole-track value: its arguments are
+    /// numbers known at evaluation and whole-track values.
+    fn lower_apply(
+        &mut self,
+        primitive: Arc<dyn Primitive>,
+        arguments: &[Value],
+    ) -> Result<NodeId, LowerError> {
+        let mut described = Vec::new();
+        let mut keys = Vec::new();
+        for argument in arguments {
+            let node = self.lower(argument)?;
+            let described_argument = self.track_argument(node).ok_or_else(|| {
+                let found = argument.describe();
+                LowerError::NotPerEdit { found }
+            })?;
+            keys.push(match &described_argument {
+                TrackArgument::Numbers(x) => {
+                    ArgumentKey::Numbers(x.iter().map(|v| v.to_bits()).collect())
+                }
+                TrackArgument::Handle(i) => ArgumentKey::Handle(*i),
+            });
+            described.push(described_argument);
+        }
+        let key = HandleKey::Apply(primitive.name().to_owned(), keys);
+        let source = TrackSource::Apply {
+            primitive,
+            arguments: described,
+        };
+        Ok(self.handle(key, source))
+    }
+
+    /// A lowered argument of a whole-track computation: a handle, or numbers that are constant.
+    fn track_argument(&self, node: NodeId) -> Option<TrackArgument> {
+        let constant = |id: NodeId| match self.nodes[id].op {
+            Op::Constant(x) => Some(x),
+            _ => None,
+        };
+        let node_of = &self.nodes[node];
+        match &node_of.op {
+            Op::Handle(i) => Some(TrackArgument::Handle(*i)),
+            Op::Constant(x) => Some(TrackArgument::Numbers(vec![*x])),
+            Op::Tuple => {
+                let numbers: Option<Vec<f32>> =
+                    node_of.children.iter().map(|&c| constant(c)).collect();
+                numbers.map(TrackArgument::Numbers)
+            }
+            _ => None,
+        }
+    }
+
+    /// The node of the whole-track value of `key`, its source added at the first.
+    fn handle(&mut self, key: HandleKey, source: TrackSource) -> NodeId {
+        let index = match self.shared.handle_of.get(&key) {
+            Some(&index) => index,
+            None => {
+                let index = self.shared.handles.len();
+                self.shared.handles.push(source);
+                self.shared.handle_of.insert(key, index);
+                index
+            }
+        };
+        self.push(Op::Handle(index), vec![], 1, Stage::Track)
+    }
+
     /// The node of the primitive on its arguments, and of the component taken from it; a
-    /// primitive the host supplies is a feature read at its argument.
+    /// primitive the host supplies is a feature read at its argument; one whose result is a
+    /// whole-track value a handle; one reading a whole-track value runs per frame at the
+    /// earliest.
     fn lower_computed(
         &mut self,
         primitive: Arc<dyn Primitive>,
         arguments: &[Value],
         component: Option<usize>,
     ) -> Result<NodeId, LowerError> {
+        if primitive.result_type().is_some() {
+            return self.lower_apply(primitive, arguments);
+        }
         if primitive.supplied()
             && let [time] = arguments
         {
@@ -422,7 +527,17 @@ impl<'i, 's> Lowering<'i, 's> {
                 primitive: primitive.name().to_owned(),
                 widths,
             })?;
-        let stage = self.stage_of(&children);
+        let mut stage = self.stage_of(&children);
+        let reads_handle = children
+            .iter()
+            .any(|&c| matches!(self.nodes[c].op, Op::Handle(_)));
+        if reads_handle {
+            if stage == Stage::Pixel {
+                let what = primitive.name().to_owned();
+                return Err(LowerError::TimeOfPixel { what });
+            }
+            stage = stage.max(Stage::Frame);
+        }
         let whole = self.push(Op::Primitive(primitive), children, width, stage);
         Ok(match component {
             Some(k) if width > 1 => self.push(Op::Component(k), vec![whole], 1, stage),

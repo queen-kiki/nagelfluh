@@ -1,7 +1,7 @@
-//! A computed unknown: a number not known yet because a builtin met unknowns, holding the
+//! A computed unknown: a value not known yet because a builtin met unknowns, holding the
 //! primitive, its arguments (each a flat tuple of atoms) and, when the result is a vector, which
-//! component it is. It stands for one value of `Num` on its level, as an `Unknown` does, and
-//! lifts to that type atom. Two made the same way from the same parts are the same node
+//! component it is. It stands for one value of `Num` on its level, or of the primitive's result
+//! type when that is not numbers, as an `Unknown` does, and lifts to that type atom. Two made the same way from the same parts are the same node
 //! (`intern.rs`), so a term keeps its sharing and equality is a comparison of addresses. `rebuild` computes it again on new arguments (`substitute`). These are
 //! the nodes a shader program is lowered from. Knows builtins; no particular primitive.
 
@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    builtin::{Primitive, PrimitiveError, combine, run_of},
+    builtin::{Primitive, PrimitiveError, combine, run_of, type_on},
     fitting::AtomPart,
     number::num_type,
     term::{Symbol, Term},
@@ -68,8 +68,12 @@ impl Computed {
         Ok(atoms.swap_remove(self.component.unwrap_or(0)))
     }
 
+    /// `Num`, or the primitive's result type, one level up.
     fn type_atom(&self) -> Term {
-        num_type(self.level + 1)
+        match self.primitive.result_type() {
+            Some(type_atom) => type_on(&type_atom, self.level + 1),
+            None => num_type(self.level + 1),
+        }
     }
 }
 
@@ -95,7 +99,7 @@ impl Symbol for Computed {
         }
     }
 
-    /// Its type atom, `Num` one level up.
+    /// Its type atom, one level up.
     fn lift(&self, _: &Vec<Term>) -> Option<Term> {
         Some(self.type_atom())
     }

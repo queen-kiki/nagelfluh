@@ -5,8 +5,8 @@ use nagelfluh::{
     eval::Inputs,
     host::Host,
     modules::{scene, track},
-    residual::Residual,
-    scene::{compile, sources_of},
+    residual::{Residual, Stage},
+    scene::{Source, compile, sources_of},
     wgsl::{Shader, emit},
 };
 
@@ -164,9 +164,6 @@ fn a_filtered_feature_reaches_the_shader_as_a_uniform() {
     assert!((words[0] - want).abs() < TOLERANCE);
 }
 
-/// Scenes that need a module the tests do not have: `low_kick` analyses the track with `audio`.
-const NEEDS_AUDIO: [&str; 1] = ["low_kick.nf"];
-
 #[test]
 fn every_scene_validates() {
     let host = Host::new()
@@ -176,16 +173,23 @@ fn every_scene_validates() {
             "mel_2",
             "centroid",
         ]))
+        .with_native(viz_data::module::module())
+        .with_native(viz_audio::module::module())
         .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+    // `low_kick` analyses a sound, a whole-track value.
+    let mut sources = sources_of(&scene::module());
+    sources.push(Source {
+        label: "sound".into(),
+        name: "sound".into(),
+        width: 1,
+        stage: Stage::Track,
+    });
     let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
     for entry in scenes {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
-        if NEEDS_AUDIO.contains(&name) {
-            continue;
-        }
         let source = std::fs::read_to_string(&path).unwrap();
-        let compiled = compile(&source, &sources_of(&scene::module()), &host)
+        let compiled = compile(&source, &sources, &host)
             .unwrap_or_else(|e| panic!("{name}: {}", e.render(&source)));
         validate(&emit(&compiled.residual, "distance_to_scene", "Scene").unwrap());
     }

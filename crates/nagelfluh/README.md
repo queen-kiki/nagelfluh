@@ -131,10 +131,18 @@ same parts are the same node and equality of computed unknowns is a comparison o
 builtins is not applied side by side.
 
 `builtin/` bridges a `nagelfluh_module::Module`'s declarations to values by their shape: a base
-type is an `OpaqueType` atom on level 1 (`kernel/opaque.rs`, holding no literal; its values are
-unknowns of it); a constant over numbers with a CPU realisation, or one the host supplies, is a
-builtin, its `widths` (else its declared widths) giving the result width; a constant with a
-`filter` realisation is a filter function. Numbers cross the interface as `f64`.
+type is an `OpaqueType` atom on level 1 (`kernel/opaque.rs`, holding no literal, printed bare; its
+values are unknowns of it); a constant over numbers and values of base types (`Type::Named`, the
+base type of that name among the module's members and those of the modules it requires) is a
+builtin: with a number result when it has a CPU realisation or the host supplies it, with a result
+of a base type when it has a `track` realisation. Its `widths` (else its declared widths, a value
+of a base type one atom) give the result width; a constant with a `filter` realisation is a filter
+function. Numbers cross the interface as `f64`.
+
+A parameter of a base type (`Primitive::parameter_type`) takes one value of it: its domain is
+that type on the argument's level, so a number or a value of another base type does not fit
+(`NothingFits` at the application). A result of a base type (`Primitive::result_type`) is never
+computed by the kernel: on unknowns it is a computed unknown of that type, on types the type.
 `modules/arithmetic.rs` builds the arithmetic module from the table `modules/arithmetic_table.rs`
 (name, kind, CPU function, WGSL); `core_environment()` holds its builtins.
 
@@ -225,8 +233,8 @@ again (`Host::loads` counts). A cycle is `ModuleError::Cycle` naming it. A modul
 taken without its places, so a finding inside one of its functions is reported where it is
 applied. A native module is a record of its declarations as bridged; its definitions are parsed
 as terms with the members before them and those of the modules it requires in scope; what does
-not map is `Host::unmapped`. An unbound name a known module provides says so
-(`Unbound::provided_by`). `modules/sdf.nf` holds signed distance functions, rotations and a
+not map is `Host::unmapped`. An unbound name a native module or a file loaded so far provides says so
+(`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` holds signed distance functions, rotations and a
 smooth minimum. `tests/modules.rs` checks all of this.
 
 ## Scenes
@@ -246,6 +254,13 @@ givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t`
 
 - `value.rs`, the seam: what lowering sees of a value (a number, a tuple, an input, a computed
   node, a number of a loop; a function, a sum or anything else is an error that says what it is).
+- An input of a base type (`given (sound: data.Sound)`) is one unknown of it; the caller binds
+  its label to a source of width 1 at the track stage (`CompileError::HandleStage` otherwise).
+  Lowering makes it, and every computed unknown of a base type, a whole-track value: a
+  `TrackSource` in `Residual::handles` (an input by its source, or a constant applied to constant
+  numbers and earlier handles, `LowerError::NotPerEdit` for other numbers), made once per
+  structure, read through an `Op::Handle` node. A primitive reading a handle (`data.read`) is at
+  least frame stage; read at a pixel time it is `TimeOfPixel`.
 - `residual/`: the residual program as plain data, a DAG of constants, inputs, primitives, tuples
   and components, each node with a width and a stage, the latest of its children's. A value
   shared by address is lowered once and nodes are hash-consed, so equal computed nodes are one.
@@ -263,7 +278,11 @@ givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t`
   its count; a count that is not a whole number of at least 0 gives NaN for every number of the
   state, the run-time form of the kernel's `!`. `tabulate` (`Residual::tabulate`) samples each
   signal's program over a track at `TABLE_RATE` (240 per second), runs its filter, and gives the
-  `Tables` read with linear interpolation.
+  `Tables` read with linear interpolation. `Residual::tabulate_with` first computes the
+  whole-track values, in order, through a `TrackMemo` the host keeps across edits: each keyed by
+  the BLAKE3 hash of the module and constant and of its arguments (numbers by their bits, handles
+  by their own keys, an input's value by `Value::identity`), so renaming or reformatting computes
+  nothing again. A handle read without them gives 0, a failed reading NaN.
 - `wgsl.rs`: the pixel stage as one WGSL function of the pixel sources and a uniform struct fed
   by the frame-stage nodes it reads (knobs, features and signal reads among them, so turning a
   knob changes no WGSL); a loop is a `for` up to `l<i>_count`, its state `var`s, NaN after it
@@ -276,9 +295,13 @@ cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/kick_box.nf rms
 cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/mandelbulb.nf mel_2
 ```
 
-`emit` serves the module `track` with the features named after the file, and `modules/`.
-`scenes/low_kick.nf` uses `audio` and `data`, which `emit` does not serve, and whose operators
-(track realisations) the bridge does not map: it does not compile.
+`emit` serves the module `track` with the features named after the file, `data`, `audio` and
+`modules/`, and binds the input `sound` at the track stage; it computes no whole-track value, so
+`scenes/low_kick.nf` compiles without a sound.
+
+```sh
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/low_kick.nf
+```
 
 `tests/evaluate.rs` states that lowering preserves meaning: for generated arithmetic scenes the
 residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
@@ -287,7 +310,9 @@ two nested unrolled loops of 100 steps; `tests/mandelbulb.rs` checks `scenes/man
 against the estimator written in Rust, unrolled and as a loop, and that its power follows the
 smoothed feature. `tests/signal.rs` checks filters on tables, their findings, and staging with
 features, filters and knobs against the scene computed in Rust; `tests/knobs.rs` knobs as
-uniforms, controls, loop counts and filter parameters; `tests/holes.rs` holes.
+uniforms, controls, loop counts and filter parameters; `tests/holes.rs` holes; `tests/tracks.rs` whole-track values (inputs, operators,
+chains, readings, wrong types, the memo) and `scenes/low_kick.nf` against its analysis done with
+the audio crate's operators.
 
 ## Surface syntax
 
@@ -315,8 +340,9 @@ builtin/  a module's declarations as values: Primitives, Filters, opaque types
 host      where modules come from, their cache by content
 modules/  the arithmetic module and its table, the scene's inputs, a track (features, filters)
 parse/    surface syntax to programs, values to text, errors and findings rendered
-value, residual/, eval, wgsl, scene
-          the seam, the residual program, CPU evaluation, WGSL, compile
+value, residual/, eval, handles, wgsl, scene
+          the seam, the residual program, CPU evaluation, whole-track values and their memo,
+          WGSL, compile
 ```
 
 `parse` depends on the kernel, `builtin`, `modules` and `host`; `host` on `parse` (a file's

@@ -1,9 +1,18 @@
 //! CPU evaluation of a residual program for values of its inputs: the frame stage at run time,
 //! every stage in tests. Nodes outside loops are computed once, in order; a loop runs its body's
-//! nodes as often as its count says. Also the tabulation of a scene's signals over a track, once
-//! per edit, which the frame stage reads. Knows the residual program, not WGSL.
+//! nodes as often as its count says. Also, once per edit, the whole-track values of a scene,
+//! through a memo the host keeps, and the tabulation of its signals over a track, both of which
+//! the frame stage reads. Knows the residual program and module constants' realisations, not
+//! WGSL. Over 300 lines: one evaluator and the tabulation it feeds.
 
-use crate::residual::{NodeId, Op, Program, Residual, SignalParameter, Stage};
+use nagelfluh_module::Value;
+
+pub use crate::handles::{TrackError, TrackInputs, TrackMemo};
+use crate::{
+    builtin::module_constant,
+    handles::track_values,
+    residual::{NodeId, Op, Program, Residual, SignalParameter, Stage},
+};
 
 /// Signals are tabulated at this rate, in samples per second, and read with linear
 /// interpolation; four samples per frame at 60 frames per second.
@@ -25,12 +34,15 @@ pub struct Tables {
     pub step_seconds: f32,
     /// One table per `Residual::signals`, in order.
     pub values: Vec<Vec<f32>>,
+    /// One value per `Residual::handles`, in order.
+    pub handles: Vec<Value>,
 }
 
-/// No tables: a signal read without them is 0.
+/// No tables: a signal read without them is 0, a whole-track value read without them 0.
 pub static NO_TABLES: Tables = Tables {
     step_seconds: 1.0 / TABLE_RATE,
     values: Vec::new(),
+    handles: Vec::new(),
 };
 
 impl Tables {
@@ -92,14 +104,49 @@ pub fn tabulate(
     let mut tables = Tables {
         step_seconds,
         values: Vec::new(),
+        handles: Vec::new(),
     };
+    tabulate_signals(residual, samples, features, knobs, &mut tables);
+    tables
+}
+
+/// `tabulate`, the whole-track values computed first, before the signals, which may read them:
+/// each through `memo`, its inputs' values from `inputs`.
+pub fn tabulate_with(
+    residual: &Residual,
+    duration_seconds: f32,
+    features: Features,
+    knobs: &[f32],
+    inputs: TrackInputs,
+    memo: &mut TrackMemo,
+) -> Result<Tables, TrackError> {
+    let step_seconds = 1.0 / TABLE_RATE;
+    let samples = (duration_seconds.max(0.0) * TABLE_RATE).ceil() as usize + 1;
+    let mut tables = Tables {
+        step_seconds,
+        values: Vec::new(),
+        handles: track_values(&residual.handles, inputs, memo)?,
+    };
+    tabulate_signals(residual, samples, features, knobs, &mut tables);
+    Ok(tables)
+}
+
+/// Tabulates each signal into `tables`, in order, so a signal reads the tables before it.
+fn tabulate_signals(
+    residual: &Residual,
+    samples: usize,
+    features: Features,
+    knobs: &[f32],
+    tables: &mut Tables,
+) {
+    let step_seconds = tables.step_seconds;
     for signal in &residual.signals {
         let input: Vec<f32> = (0..samples)
             .map(|k| {
                 let inputs = Inputs {
                     givens: &no_givens,
                     features,
-                    tables: &tables,
+                    tables,
                     knobs,
                 };
                 let time = k as f32 * step_seconds;
@@ -119,7 +166,6 @@ pub fn tabulate(
         let values = signal.filter.run(&parameters, step_seconds, &input);
         tables.values.push(values);
     }
-    tables
 }
 
 /// Computes every node outside loop bodies up to stage `last`, in order, and the bodies as
@@ -166,6 +212,9 @@ impl Evaluation<'_, '_> {
         let value = match &node.op {
             Op::Constant(x) => vec![*x],
             Op::Input(input) => vec![(self.inputs.givens)(&input.name, input.component)],
+            Op::Primitive(_) if node.children.iter().any(|&c| self.is_handle(c)) => {
+                self.read_handles(id)
+            }
             // The arguments fit: lowering asked the primitive for their widths. A primitive that
             // fails on numbers it takes gives no value.
             Op::Primitive(primitive) => {
@@ -192,8 +241,40 @@ impl Evaluation<'_, '_> {
                 vec![self.inputs.knobs.get(*index).copied().unwrap_or(*value)]
             }
             Op::SignalTime => vec![self.signal_time],
+            Op::Handle(_) => Vec::new(),
         };
         self.values[id] = value;
+    }
+
+    fn is_handle(&self, id: NodeId) -> bool {
+        matches!(self.program.nodes[id].op, Op::Handle(_))
+    }
+
+    /// A primitive reading whole-track values, by its CPU realisation: 0 when they are not
+    /// computed, NaN when it fails.
+    fn read_handles(&self, id: NodeId) -> Vec<f32> {
+        let node = &self.program.nodes[id];
+        let Op::Primitive(primitive) = &node.op else {
+            return Vec::new();
+        };
+        let arguments: Option<Vec<Value>> = node
+            .children
+            .iter()
+            .map(|&c| match self.program.nodes[c].op {
+                Op::Handle(i) => self.inputs.tables.handles.get(i).cloned(),
+                _ => Some(Value::Number(
+                    self.values[c].iter().map(|&x| f64::from(x)).collect(),
+                )),
+            })
+            .collect();
+        let Some(arguments) = arguments else {
+            return vec![0.0; node.width];
+        };
+        let computed = module_constant(primitive.as_ref()).map(|c| c.compute_values(&arguments));
+        match computed {
+            Some(Ok(numbers)) => numbers.into_iter().map(|x| x as f32).collect(),
+            _ => vec![f32::NAN; node.width],
+        }
     }
 
     /// Runs the body `count` times from the initial state; the value is the final state. A

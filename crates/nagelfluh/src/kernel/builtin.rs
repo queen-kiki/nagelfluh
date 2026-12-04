@@ -1,16 +1,21 @@
-//! Builtins: functions over numbers the host provides (`add`, `sin`, `length`), as atoms in
-//! function position. A builtin is curried: each application takes one argument, a flat tuple of
-//! numbers, until it has `arity` of them. Its domain on an argument on level L is `Num*` on that
-//! level (`repeated.rs`), so fit, `dom` and the reports work as for closures; an argument whose
+//! Builtins: functions the host provides (`add`, `sin`, `length`), as atoms in function
+//! position. A builtin is curried: each application takes one argument until it has `arity` of
+//! them. A parameter takes a flat tuple of numbers, its domain on an argument on level L `Num*`
+//! on that level (`repeated.rs`), or one value of a base type the language cannot look into
+//! (`Primitive::parameter_type`), its domain that type on that level; so fit, `dom` and the
+//! reports work as for closures. The result is numbers, or one value of such a type
+//! (`Primitive::result_type`), which the kernel never computes. An argument whose
 //! atoms are on several levels is `MixedLevels` and gives `!`, widths it does not take are
 //! `WrongWidths` and give `!`.
 //!
 //! One definition, three behaviours, per component (or per whole vector when the primitive is not
-//! componentwise): number literals compute to a literal on their level; a base type among them
-//! gives the base type on that level; otherwise the result is a value not known yet that
+//! componentwise): number literals compute to a literal on their level (when the result is
+//! numbers and the host does not supply it); a base type among them gives the result's base type
+//! on that level; otherwise the result is a value not known yet that
 //! remembers how it was made (`computed.rs`). What a builtin computes is a `Primitive`, an open
 //! set the host fills; this file knows none of them. A hole lifted for checking counts as the
-//! base type: what is plugged in there is some number.
+//! base type: what is plugged in there is some number. Over 300 lines: application, its three
+//! behaviours and the parameter and result types are one definition.
 
 use std::{
     any::Any,
@@ -30,6 +35,7 @@ use super::{
     lift::lift_normal_form,
     literal::{BaseType, Literal},
     number::{Number, num_type, number},
+    opaque::OpaqueType,
     repeated::repeated,
     sum::sum,
     term::{Symbol, Term},
@@ -56,6 +62,27 @@ pub trait Primitive: Any + Debug + Send + Sync {
     fn supplied(&self) -> bool {
         false
     }
+    /// The type atom, on level 1, of parameter `index` when it takes one value of a base type
+    /// that is not numbers; `None` when it takes numbers. The default: numbers.
+    fn parameter_type(&self, _index: usize) -> Option<Term> {
+        None
+    }
+    /// The type atom, on level 1, of the result when it is one value of a base type that is not
+    /// numbers; `None` when it is numbers. The default: numbers.
+    fn result_type(&self) -> Option<Term> {
+        None
+    }
+}
+
+/// Whether the kernel computes `primitive` on literals: not when the host supplies it, and not
+/// when its result is not numbers.
+fn computes(primitive: &dyn Primitive) -> bool {
+    !primitive.supplied() && primitive.result_type().is_none()
+}
+
+/// `type_atom`, a type on level 1, on `level`, at least 1.
+pub(super) fn type_on(type_atom: &Term, level: u32) -> Term {
+    (1..level).fold(type_atom.clone(), |t, _| lift_normal_form(&t))
 }
 
 /// A primitive that could not compute on widths it takes.
@@ -106,15 +133,19 @@ pub fn builtin(primitive: Arc<dyn Primitive>) -> Term {
     Term::new(Builtin { primitive }, Vec::new())
 }
 
-/// What a builtin holding `held` takes: `Num*` on the level of what it holds, level 0 when it
+/// What a builtin holding `held` takes next, on the level of what it holds, level 0 when it
 /// holds nothing.
-pub(super) fn builtin_domain(held: &[Term]) -> Term {
-    domain_on(one_level(held, &[]).unwrap_or(0))
+pub(super) fn builtin_domain(builtin: &Builtin, held: &[Term]) -> Term {
+    let level = one_level(held, &[]).unwrap_or(0);
+    domain_on(builtin.primitive.as_ref(), held.len(), level)
 }
 
-/// `Num*` for arguments on `level`.
-fn domain_on(level: u32) -> Term {
-    repeated(&num_type(level + 1))
+/// What parameter `index` of `primitive` takes for arguments on `level`: `Num*`, or its type.
+fn domain_on(primitive: &dyn Primitive, index: usize, level: u32) -> Term {
+    match primitive.parameter_type(index) {
+        Some(type_atom) => type_on(&type_atom, level + 1),
+        None => repeated(&num_type(level + 1)),
+    }
 }
 
 /// The one level of the atoms of `held` and `word`; 0 when they have none, `None` when several.
@@ -147,7 +178,8 @@ pub(super) fn apply_builtin(
             taken.push(word_term);
             continue;
         };
-        let fitting = part(&word_term, &domain_on(level))?;
+        let domain = domain_on(builtin.primitive.as_ref(), held.len(), level);
+        let fitting = part(&word_term, &domain)?;
         exact &= fitting.exact;
         for fitted in alternatives(&fitting.term) {
             values.push(take(builtin, held, fitted, level)?);
@@ -219,7 +251,9 @@ enum Known {
 fn known(runs: &[Alternative]) -> Known {
     let atoms = || runs.iter().flatten();
     let type_like = |a: &Term| {
-        a.get::<BaseType<Number>>().is_some() || a.get::<Hole>().is_some_and(|(h, ())| h.up > 0)
+        a.get::<BaseType<Number>>().is_some()
+            || a.get::<OpaqueType>().is_some()
+            || a.get::<Hole>().is_some_and(|(h, ())| h.up > 0)
     };
     if atoms().any(type_like) {
         return Known::BaseType;
@@ -243,7 +277,7 @@ pub(super) fn combine(
     level: u32,
 ) -> Result<Vec<Term>, PrimitiveError> {
     match known(runs) {
-        Known::Numbers(numbers) if !primitive.supplied() => {
+        Known::Numbers(numbers) if computes(primitive.as_ref()) => {
             let computed = primitive.compute(&numbers)?;
             if computed.len() != width {
                 return Err(PrimitiveError {
@@ -253,7 +287,10 @@ pub(super) fn combine(
             }
             Ok(computed.into_iter().map(|x| number(x, level)).collect())
         }
-        Known::BaseType => Ok(vec![num_type(level); width]),
+        Known::BaseType => Ok(match primitive.result_type() {
+            Some(type_atom) => vec![type_on(&type_atom, level); width],
+            None => vec![num_type(level); width],
+        }),
         Known::Numbers(_) | Known::NotYet => {
             let arguments: Vec<Term> = runs
                 .iter()

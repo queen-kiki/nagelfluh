@@ -17,6 +17,10 @@ pub enum LowerError {
     SignalReadsInput { identity: u64 },
     #[error("knob setting {name} unknown or of the wrong kind")]
     KnobSetting { name: String },
+    #[error("{found} is not known once per edit")]
+    NotPerEdit { found: String },
+    #[error("whole-track value {found} where a number is needed")]
+    Handle { found: String },
     #[error("{primitive} does not take arguments of sizes {widths:?}")]
     Mismatch {
         primitive: String,

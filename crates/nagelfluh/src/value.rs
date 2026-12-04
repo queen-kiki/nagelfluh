@@ -1,6 +1,8 @@
 //! The seam between evaluation and lowering: what lowering sees of a value a program gave on
 //! unknowns. A value is a number, a tuple of values, an input (an unknown number, by identity),
-//! a computed node (a primitive on values, maybe one component of a vector result), a number of
+//! a handle (an unknown value of a base type the language cannot look into, by identity), a
+//! computed node (a primitive on values, maybe one component of a vector result, maybe one value
+//! of such a base type), a number of
 //! the final state of a loop, a knob, a filtered signal read at a time, or something lowering
 //! does not take, said as printed. The residual program sees values only
 //! through this module; a different kernel provides the same `Value` and `View`.
@@ -9,7 +11,7 @@ use std::{ops::Range, sync::Arc};
 
 use crate::kernel::{
     Boxed, Builtin, Closure, Computed, Filter, FilterFunction, Filtered, Iterate, Knob, Literal,
-    LoopOutput, Named, Number, Primitive, Term, Text, Unknown, alternatives, num_type,
+    LoopOutput, Named, Number, OpaqueType, Primitive, Term, Text, Unknown, alternatives, num_type,
 };
 
 /// A value: a normal form of the kernel. Cheap to clone; shared by reference.
@@ -24,6 +26,9 @@ pub enum View {
     Tuple(Vec<Value>),
     /// A number not known until the program runs, by the identity of its unknown.
     Input(u64),
+    /// One value of a base type the language cannot look into (a whole-track value), not known
+    /// until the program runs, by the identity of its unknown.
+    Handle(u64),
     /// A primitive applied to values of which one is not known; `component` picks one number
     /// of a wider result.
     Computed {
@@ -157,10 +162,13 @@ fn atom_view(atom: Term) -> View {
     if let Some((literal, ())) = atom.get::<Literal<Number>>() {
         return View::Number(literal.value.0 as f32);
     }
-    if let Some((unknown, ())) = atom.get::<Unknown>()
-        && unknown.type_atom == num_type(1)
-    {
-        return View::Input(unknown.identity);
+    if let Some((unknown, ())) = atom.get::<Unknown>() {
+        if unknown.type_atom == num_type(1) {
+            return View::Input(unknown.identity);
+        }
+        if unknown.type_atom.get::<OpaqueType>().is_some() {
+            return View::Handle(unknown.identity);
+        }
     }
     if let Some((computed, arguments)) = atom.get::<Computed>() {
         return View::Computed {
