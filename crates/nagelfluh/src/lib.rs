@@ -6,6 +6,7 @@ pub mod editor;
 pub mod environment;
 pub mod eval;
 pub mod given;
+pub mod hole;
 pub mod iterate;
 pub mod kernel;
 pub mod knob;

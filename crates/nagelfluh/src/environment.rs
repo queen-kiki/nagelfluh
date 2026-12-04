@@ -6,7 +6,9 @@
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use nagelfluh_module::{Declaration, GivenStage, Kind, LoadError, Module, Type, Width, load};
+use nagelfluh_module::{
+    ColourRole, Declaration, GivenStage, Kind, LoadError, Module, Type, Width, load,
+};
 
 use crate::{
     builtin::Builtin,
@@ -59,6 +61,8 @@ pub struct Environment {
     definitions: HashMap<String, Term>,
     /// The givens of the loaded modules, by name, with their types, in load order.
     given_types: Vec<(String, Type)>,
+    /// The colour role each base type's declaration states, by the type's name.
+    type_roles: HashMap<String, ColourRole>,
     /// The module that declared each constant, by the constant's name.
     constant_modules: HashMap<String, String>,
     /// Names of the features of the track, each a function of time in seconds.
@@ -90,6 +94,7 @@ impl Environment {
             definitions: HashMap::new(),
             given_types: Vec::new(),
             constant_modules: HashMap::new(),
+            type_roles: HashMap::new(),
             features: features.to_vec(),
         };
         for module in &loaded.modules {
@@ -109,6 +114,7 @@ impl Environment {
                 self.constant_modules.insert(name.clone(), module.into());
             }
             Kind::TypeFormer(former) => {
+                self.type_roles.insert(name.clone(), declaration.colour);
                 self.types.insert(name, former.widths);
             }
             Kind::Given(given) => {
@@ -147,18 +153,24 @@ impl Environment {
         Ok(term)
     }
 
+    /// The colour role a base type's declaration states; a number's for a name it does not know.
+    pub fn type_role(&self, name: &str) -> ColourRole {
+        self.type_roles.get(name).copied().unwrap_or_default()
+    }
+
     /// A loaded module's constant by name.
     pub fn constant(&self, name: &str) -> Option<Arc<Builtin>> {
         self.constants.get(name).cloned()
     }
 
-    /// The first given whose type is the base type `ty` (`audio` for `Sound`).
-    pub fn given_of_type(&self, ty: &str) -> Option<String> {
+    /// The givens whose type is the base type `ty` (`audio` for `Sound`).
+    pub fn givens_of_type(&self, ty: &str) -> Vec<String> {
         let matches = |t: &Type| matches!(t, Type::Named { name, .. } if name == ty);
         self.given_types
             .iter()
-            .find(|(_, t)| matches(t))
+            .filter(|(_, t)| matches(t))
             .map(|(n, _)| n.clone())
+            .collect()
     }
 
     /// The declared constants by module, for a list of what can be added.

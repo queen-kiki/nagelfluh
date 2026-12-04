@@ -509,18 +509,7 @@ pub struct Call {
 
 /// The outline of a source.
 pub fn outline(src: &str) -> Result<Outline, Vec<SyntaxError>> {
-    let tokens = Tok::lexer(src)
-        .spanned()
-        .map(|(tok, span)| (tok.unwrap_or(Tok::Error), SimpleSpan::from(span)));
-    let input = Stream::from_iter(tokens).map((src.len()..src.len()).into(), |x| x);
-    let ast = grammar().parse(input).into_result().map_err(|errs| {
-        errs.iter()
-            .map(|e| SyntaxError {
-                message: e.to_string(),
-                span: e.span().into_range(),
-            })
-            .collect::<Vec<_>>()
-    })?;
+    let ast = parsed(src)?;
     let mut definitions = Vec::new();
     let mut at = &ast;
     while let Ast::Def(name, span, _, value, body, value_span, statement) = at {
@@ -542,6 +531,89 @@ pub fn outline(src: &str) -> Result<Outline, Vec<SyntaxError>> {
         result,
         result_call,
     })
+}
+
+/// The syntax of a source, names unresolved.
+fn parsed(src: &str) -> Result<Ast<'_>, Vec<SyntaxError>> {
+    let tokens = Tok::lexer(src)
+        .spanned()
+        .map(|(tok, span)| (tok.unwrap_or(Tok::Error), SimpleSpan::from(span)));
+    let input = Stream::from_iter(tokens).map((src.len()..src.len()).into(), |x| x);
+    grammar().parse(input).into_result().map_err(|errs| {
+        errs.iter()
+            .map(|e| SyntaxError {
+                message: e.to_string(),
+                span: e.span().into_range(),
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+/// Where the top-level definition `name` is written: its own name and every use it reaches. A
+/// parameter, an inner definition or a later top-level definition of the same name hides it
+/// beneath; a record's label and a field after a dot are not uses.
+pub fn uses_of(src: &str, name: &str) -> Result<Vec<std::ops::Range<usize>>, Vec<SyntaxError>> {
+    let ast = parsed(src)?;
+    let mut uses = Vec::new();
+    Uses { name, found: false }.walk(&ast, true, false, &mut uses);
+    uses.sort_by_key(|span| span.start);
+    Ok(uses)
+}
+
+/// The walk of `uses_of`: whether the definition has been met.
+struct Uses<'n> {
+    name: &'n str,
+    found: bool,
+}
+
+impl Uses<'_> {
+    fn walk(&mut self, ast: &Ast, top: bool, hidden: bool, out: &mut Vec<std::ops::Range<usize>>) {
+        let name = self.name;
+        let hides = |x: &str| hidden || x == name;
+        match ast {
+            Ast::Name(x, span) => {
+                if *x == self.name && !hidden && self.found {
+                    out.push(span.into_range());
+                }
+            }
+            Ast::Lam(x, _, body) => self.walk(body, false, hides(x), out),
+            Ast::LamOf(x, _, ty, body) => {
+                self.walk(ty, false, hidden, out);
+                self.walk(body, false, hides(x), out);
+            }
+            Ast::Pi(x, _, domain, codomain) => {
+                self.walk(domain, false, hidden, out);
+                self.walk(codomain, false, x.is_some_and(hides), out);
+            }
+            Ast::Def(x, span, ty, value, body, _, _) => {
+                if let Some(ty) = ty {
+                    self.walk(ty, false, hidden, out);
+                }
+                self.walk(value, false, hidden, out);
+                let target = top && *x == self.name && !self.found;
+                if target {
+                    self.found = true;
+                    out.push(span.into_range());
+                }
+                let hidden = hidden || (*x == self.name && !target);
+                self.walk(body, top, hidden, out);
+            }
+            Ast::Result(body, _) | Ast::Boxed(body, _) | Ast::Labelled(_, _, body) => {
+                self.walk(body, false, hidden, out)
+            }
+            Ast::Field(record, _, _) => self.walk(record, false, hidden, out),
+            Ast::App(f, a, _) | Ast::Proj(f, a) => {
+                self.walk(f, false, hidden, out);
+                self.walk(a, false, hidden, out);
+            }
+            Ast::Tup(elements) => {
+                for element in elements {
+                    self.walk(element, false, hidden, out);
+                }
+            }
+            Ast::Knob(..) | Ast::Nat(_) | Ast::Float(_) | Ast::Lit(_) | Ast::Builtin(..) => {}
+        }
+    }
 }
 
 /// The call an expression is, if it applies a name to arguments written one by one.
@@ -644,6 +716,10 @@ fn resolve<'s>(
     Ok(match ast {
         Ast::Name(n, span) => match scope.iter().rev().position(|b| b == n) {
             Some(i) => Term::new(Param(i as i32), ()),
+            None if *n == crate::hole::HOLE => Term::new(
+                crate::hole::Hole(Hint::new(crate::hole::HOLE, span.into_range())),
+                (),
+            ),
             None => environment.lookup(n, span.into_range()).ok_or(*span)?,
         },
         Ast::Builtin(n, span) => environment.lookup(n, span.into_range()).ok_or(*span)?,

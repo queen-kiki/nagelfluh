@@ -382,3 +382,81 @@ fn an_argument_of_the_wrong_type_is_reported_at_the_argument_with_the_parameter_
     assert_eq!(error.message, "gain: expected Num 1, found Wave");
     assert_eq!(&src[error.span.unwrap()], "wave");
 }
+
+#[test]
+fn a_node_is_coloured_by_its_type_declaration_role() {
+    use nagelfluh::editor::{Live, NodeKind};
+    let kind_with = |colour: ColourRole| {
+        let mut module = waves(Arc::default());
+        module.declarations[0].colour = colour;
+        let environment = Environment::with_modules(vec![module], &[]).unwrap();
+        let graph = nagelfluh::scene::editor_graph(
+            "w = louder 2.0 wave; length p - level w t",
+            &environment,
+        )
+        .unwrap();
+        (graph.nodes[0].kind, graph.nodes[0].live)
+    };
+    assert_eq!(
+        kind_with(ColourRole::Signal),
+        (NodeKind::Signal, Live::Curve)
+    );
+    assert_eq!(
+        kind_with(ColourRole::Track),
+        (NodeKind::Track, Live::Nothing)
+    );
+}
+
+/// A module with one constant, `counted`, that doubles its argument when folded and counts
+/// its calls.
+fn counting(calls: Arc<std::sync::atomic::AtomicUsize>) -> Module {
+    let compute: nagelfluh_module::Compute = Arc::new(move |a| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Value::scalar(2.0 * a[0].numbers().unwrap_or(&[0.0])[0]))
+    });
+    let constant = Constant {
+        parameters: vec![Parameter {
+            name: "x".into(),
+            ty: Type::num(1),
+            control: Control::default(),
+        }],
+        result: Type::num(1),
+        typing: None,
+        componentwise: false,
+        realisations: Realisations {
+            fold: Some(compute.clone()),
+            frame: Some(compute),
+            ..Realisations::default()
+        },
+    };
+    Module {
+        name: "counting".into(),
+        requires: vec![],
+        declarations: vec![Declaration {
+            name: "counted".into(),
+            kind: Kind::Constant(constant),
+            tooltip: None,
+            colour: ColourRole::Number,
+        }],
+    }
+}
+
+#[test]
+fn a_shared_value_is_evaluated_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let environment = Environment::with_modules(vec![counting(calls.clone())], &[]).unwrap();
+    let source = "a = counted 1.5; b = a + a; f = (x : Num 1) => x * a + b; length p - f a - f b";
+    let term = parse_in(source, &environment).unwrap().unwrap();
+    nagelfluh::scene::lower_in(&term, &environment).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_value_shared_at_two_depths_prints_with_its_variable_at_each() {
+    // `s` reads `y`: index 0 beside the inner λ, index 1 inside it.
+    let source = "(y : Num 1) => (s = y * y; (s, (x : Num 1) => x + s))";
+    let term = parse_in(source, &environment()).unwrap().unwrap();
+    let printed = nagelfluh::kernel::normalize(&term).to_string();
+    assert_eq!(printed, "λ. (mul(0, 0), λ. add(0, mul(1, 1)))");
+}

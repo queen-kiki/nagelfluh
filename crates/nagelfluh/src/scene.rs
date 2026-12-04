@@ -31,6 +31,9 @@ pub enum CompileError {
     Type(#[from] TypeError),
     #[error(transparent)]
     Lower(#[from] LowerError),
+    /// The program checks but has holes: inputs not connected yet, where each is.
+    #[error("{} not connected", if .0.len() == 1 { "1 input".to_owned() } else { format!("{} inputs", .0.len()) })]
+    Open(Vec<Option<Range<usize>>>),
 }
 
 impl CompileError {
@@ -40,6 +43,10 @@ impl CompileError {
             CompileError::Syntax(errors) => errors
                 .iter()
                 .map(|e| (Some(e.span.clone()), e.message.clone()))
+                .collect(),
+            CompileError::Open(holes) => holes
+                .iter()
+                .map(|span| (span.clone(), "not connected".to_owned()))
                 .collect(),
             other => vec![(other.span(), other.to_string())],
         }
@@ -89,7 +96,8 @@ pub fn editor_graph(
         .ok_or(CompileError::Empty)?;
     session(|| {
         let mut checker = checker_in(environment);
-        Ok(crate::editor::graph(&term, &mut checker)?)
+        let roles = |name: &str| environment.type_role(name);
+        Ok(crate::editor::graph(&term, &mut checker, &roles)?)
     })
 }
 
@@ -121,6 +129,14 @@ pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, Comp
             message: format!("a distance is a Num 1, found {}", checker.show(&ty)),
             span: term.span(),
         })?;
+        if !checker.holes().is_empty() {
+            let holes = checker
+                .holes()
+                .iter()
+                .map(|(span, _)| span.clone())
+                .collect();
+            return Err(CompileError::Open(holes));
+        }
         Ok(lower_scene(&Value::evaluate(term))?)
     })
 }

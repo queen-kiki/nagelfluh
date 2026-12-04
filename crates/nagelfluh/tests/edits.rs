@@ -118,7 +118,7 @@ fn disconnecting_without_a_previous_value_gives_the_default_as_a_knob() {
     .unwrap();
     assert_eq!(
         changed_lines(&after),
-        ["level  =  smooth knob 0.0 bass t;   // spacing and comments stay"]
+        ["level  =  smooth _ bass t;   // spacing and comments stay"]
     );
 }
 
@@ -128,7 +128,7 @@ fn a_node_is_added_with_a_fresh_name_and_deleted_again() {
         callee: name("abs"),
     })
     .unwrap();
-    assert_eq!(changed_lines(&added), ["abs_1 = abs (knob 0.0);"]);
+    assert_eq!(changed_lines(&added), ["abs_1 = abs _;"]);
     let back = apply(
         &added,
         &Edit::Delete {
@@ -141,16 +141,37 @@ fn a_node_is_added_with_a_fresh_name_and_deleted_again() {
 }
 
 #[test]
-fn a_node_that_is_read_is_not_deleted() {
-    let refused = edited(Edit::Delete {
+fn deleting_a_node_that_is_read_leaves_holes_where_it_was_read() {
+    let after = edited(Edit::Delete {
         definition: name("level"),
-    });
+    })
+    .unwrap();
     assert_eq!(
-        refused,
-        Err(EditError::InUse {
-            definition: name("level"),
-            readers: name("gain")
-        })
+        after,
+        "// a scene to edit
+pos = p;
+   // spacing and comments stay
+gain = max 0.5 _;
+size = clamp gain 0.1 2.0;
+length p - size
+"
+    );
+    let environment = environment();
+    let graph = nagelfluh::scene::editor_graph(&after, &environment).unwrap();
+    assert_eq!(
+        graph.nodes[1].inputs[1].feed,
+        nagelfluh::editor::Feed::Missing
+    );
+    assert_eq!(
+        {
+            let term = nagelfluh::parse::parse_in(&after, &environment)
+                .unwrap()
+                .unwrap();
+            nagelfluh::scene::lower_in(&term, &environment)
+                .unwrap_err()
+                .to_string()
+        },
+        "1 input not connected"
     );
 }
 
@@ -221,4 +242,77 @@ fn a_plain_literal_set_negative_is_parenthesised() {
         &environment(),
     );
     assert_eq!(edited.as_deref(), Ok("r = max (-0.5) 0.1; length p - r"));
+}
+
+#[test]
+fn rename_leaves_a_parameter_a_label_and_an_inner_definition_of_the_same_name() {
+    let source = "size = 0.3;
+grow = (size : Num 1) => size * 2.0;
+rec = (size: size, other: 1.0);
+inner = (x : Num 1) => (size = x; size + 1.0);
+length p - grow size - rec.size - inner size";
+    let edited = apply(
+        source,
+        &Edit::Rename {
+            from: name("size"),
+            to: name("radius"),
+        },
+        &environment(),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "radius = 0.3;
+grow = (size : Num 1) => size * 2.0;
+rec = (size: radius, other: 1.0);
+inner = (x : Num 1) => (size = x; size + 1.0);
+length p - grow radius - rec.size - inner radius"
+    );
+}
+
+#[test]
+fn a_source_added_after_its_target_is_moved_up_on_connect() {
+    let added = edited(Edit::Add {
+        callee: name("abs"),
+    })
+    .unwrap();
+    let connected = apply(
+        &added,
+        &Edit::Connect {
+            definition: name("level"),
+            argument: 0,
+            source: name("abs_1"),
+        },
+        &environment(),
+    )
+    .unwrap();
+    assert_eq!(
+        connected,
+        "// a scene to edit
+pos = p;
+abs_1 = abs _;
+level  =  smooth abs_1 bass t;   // spacing and comments stay
+gain = max 0.5 level;
+size = clamp gain 0.1 2.0;
+length p - size
+"
+    );
+}
+
+#[test]
+fn a_wired_row_of_an_expression_takes_the_new_source() {
+    let source = "a = 0.2; b = 0.3; c = a * 2.0 + a; length p - c";
+    let replaced = apply(
+        source,
+        &Edit::Replace {
+            definition: name("c"),
+            from: name("a"),
+            source: name("b"),
+        },
+        &environment(),
+    );
+    assert_eq!(
+        replaced.as_deref(),
+        Ok("a = 0.2; b = 0.3; c = b * 2.0 + b; length p - c")
+    );
 }

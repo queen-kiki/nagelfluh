@@ -195,16 +195,55 @@ impl AppliedTyping for Typing {
     }
 
     fn infer(&self, arguments: &[Term], cx: &mut Checker) -> Result<Term, TypeError> {
-        let mut bridge = Bridge::default();
-        let mut types = Vec::new();
+        let is_hole = |a: &Term| a.get::<crate::hole::Hole>().is_some();
+        let mut known = Vec::new();
         for argument in arguments {
-            let ty = cx.infer(argument)?;
-            let module_type = bridge.to_module(&ty, cx);
-            types.push(module_type.ok_or_else(|| cx.mismatch(&"a number", &cx.show(&ty)))?);
+            known.push(match is_hole(argument) {
+                true => None,
+                false => Some(cx.infer(argument)?),
+            });
+        }
+        // A hole takes the type of the first argument that is not one; with holes alone, the
+        // narrowest number the constant accepts (`length _` takes a `Num 1`, `cross _ _` `Num 3`s).
+        let candidates: Vec<Term> = match known.iter().flatten().next() {
+            Some(ty) => vec![ty.clone()],
+            None => (1..=HOLE_WIDEST).map(crate::kernel::num_type).collect(),
+        };
+        let mut failed = None;
+        for hole_type in candidates {
+            let types: Vec<Term> = known
+                .iter()
+                .map(|ty| ty.clone().unwrap_or_else(|| hole_type.clone()))
+                .collect();
+            match self.result_of(&types, cx) {
+                Ok(result) => {
+                    for argument in arguments.iter().filter(|a| is_hole(a)) {
+                        cx.check(argument, &hole_type)?;
+                    }
+                    return Ok(result);
+                }
+                Err(error) => failed = Some(error),
+            }
+        }
+        Err(failed.expect("at least one candidate type"))
+    }
+}
+
+/// The widest number a hole is tried at when nothing beside it says its width.
+const HOLE_WIDEST: i64 = 4;
+
+impl Typing {
+    /// The constant's result type for arguments of `types`.
+    fn result_of(&self, types: &[Term], cx: &mut Checker) -> Result<Term, TypeError> {
+        let mut bridge = Bridge::default();
+        let mut module_types = Vec::new();
+        for ty in types {
+            let module_type = bridge.to_module(ty, cx);
+            module_types.push(module_type.ok_or_else(|| cx.mismatch(&"a number", &cx.show(ty)))?);
         }
         let result = self
             .0
-            .result_type(&types)
+            .result_type(&module_types)
             .map_err(|message| cx.error(message))?;
         bridge
             .to_kernel(&result)

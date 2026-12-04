@@ -29,6 +29,8 @@ pub struct Checker {
     /// The function that adds two `Nat`s, if a module offers one: the width of a tuple of
     /// variable widths is their sum through it, so it is the same term as `m + n` written.
     nat_add: Option<Term>,
+    /// The holes met so far: where each is written and the type expected of it, as shown.
+    holes: Vec<(Option<Range<usize>>, String)>,
 }
 
 impl Checker {
@@ -147,6 +149,17 @@ impl Checker {
     }
 
     /// A type value as printed in a message.
+    /// Notes a hole at `span` where `expected` is needed.
+    pub fn open(&mut self, span: Option<Range<usize>>, expected: &Term) {
+        let shown = self.show(expected);
+        self.holes.push((span, shown));
+    }
+
+    /// The holes met so far: where each is written and the type expected of it.
+    pub fn holes(&self) -> &[(Option<Range<usize>>, String)] {
+        &self.holes
+    }
+
     pub fn show(&self, ty: &Term) -> String {
         self.quote(ty).to_string()
     }

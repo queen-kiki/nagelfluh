@@ -121,12 +121,12 @@ and re-tabulates what depends on it. `Residual::knobs` lists them (place, value,
 application of a declared constant (an operator, a reader, a filter, a host's function) has the
 constant's parameters as rows, each with its type, its control, and its feed: another node, a
 knob (the inline control), a plain literal, a function's parameter, or a larger expression as
-text. A value is one node with its text unless it is one application of a declared constant or
-of a function definition; then it has rows, and each argument that is a definition's name is a
+text. A value is one node with its text unless it is one application of a declared constant
+other than `+ - * /` or of a function definition; then it has rows, and each argument that is a definition's name is a
 wire (an applied function definition also has a wire from the definition). Records print as
 records (`(z: 1.0, dr: 2.0)`). Rows of an application carry the position of their argument. A function definition carries its inside as an inner graph with its
 parameters as boundaries. Per node: the type, the kind for colouring (field, number, signal,
-track, record, function), what it can show live (a value per frame, a whole-track curve,
+track, record, function, from the colour role a module declares for a base type), what it can show live (a value per frame, a whole-track curve,
 nothing), and a probe: the program up to the definition, returning it, which
 `scene::lower_probe` lowers so a host can show the value.
 
@@ -141,13 +141,20 @@ value and statement, and each argument of a call.
 |---|---|
 | `SetValue` | the literal, or the literal of a knob |
 | `ToKnob`, `FromKnob` | `0.3` to `knob 0.3` and back |
-| `Connect` | the argument becomes the source's name; refused when the source is defined after the target |
-| `Disconnect` | the argument becomes the text given, else the parameter's default as a knob |
-| `Add` | `callee_N = callee ..;` after the last definition, numbers as knobs at their defaults, a track parameter fed by a given of its type |
-| `Delete` | the statement; refused while something reads it |
-| `Rename` | every use as a name, outside comments and after no dot; refused when the new name is used |
+| `Connect` | the argument becomes the source's name, whatever was there; a source written after the target moves up to just before it, refused when it reads something written between |
+| `Replace` | in an expression, every use of one definition becomes the source |
+| `Disconnect` | the argument becomes the text given, else the parameter's default as a knob, else a hole |
+| `Add` | `callee_N = callee ..;` after the last definition: a parameter with a default a knob at it, an input of a base type the one given or definition of that type if there is exactly one, else a hole |
+| `Delete` | the statement; where it was read there is a hole |
+| `Rename` | the definition and every use it reaches (`parse::uses_of`): not a parameter, an inner definition or a label of the same name; refused when the new name is used |
 
-Rename does not see shadowing: a parameter or label of the same name is renamed too.
+## Holes
+
+`_` is an input not connected yet. It checks against any type, and the checker keeps the type
+expected of it (`Checker::holes`); in arithmetic it takes the type of the first argument that is
+not a hole, or the narrowest number the operator accepts. A program with holes is checked and has
+an editor graph (a hole is a row fed `Missing`), but it is not lowered: compiling it gives
+`CompileError::Open`, "2 inputs not connected", with each hole's place.
 
 ## Program of a scene
 

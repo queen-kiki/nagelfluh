@@ -11,6 +11,7 @@ use nagelfluh_module::{Type, Value as ModuleValue};
 use crate::{
     editor::RESULT,
     environment::Environment,
+    hole::HOLE,
     parse::{Call, Outline, outline},
     scene::editor_graph,
 };
@@ -34,18 +35,27 @@ pub enum Edit {
         argument: usize,
         source: String,
     },
-    /// The argument becomes `previous` if given, else the parameter's default as a knob.
+    /// The argument becomes `previous` if given, else the parameter's default as a knob, else a
+    /// hole.
     Disconnect {
         definition: String,
         argument: usize,
         previous: Option<String>,
     },
-    /// A new definition applying `callee`, its numbers as knobs at their defaults.
+    /// A new definition applying `callee`: numbers as knobs at their defaults, an input of a
+    /// base type the one given or definition of that type, else a hole.
     Add { callee: String },
-    /// Removes a definition nothing reads.
+    /// Removes a definition; where it was read there is a hole.
     Delete { definition: String },
     /// Renames a definition and every use of it.
     Rename { from: String, to: String },
+    /// In the value of `definition`, every use of the definition `from` becomes `source`: a
+    /// cable dropped on a row of an expression node.
+    Replace {
+        definition: String,
+        from: String,
+        source: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -62,30 +72,19 @@ pub enum EditError {
     NotANumber(String),
     #[error("{0} is not a knob")]
     NotAKnob(String),
-    #[error("{from} is defined after {target}; move it up first")]
+    #[error("{from} reads something defined after {target}")]
     DefinedLater { from: String, target: String },
-    #[error("{definition} is read by {readers}")]
-    InUse { definition: String, readers: String },
     #[error("{0} is taken")]
     Taken(String),
     #[error("no declaration {0}")]
     NoDeclaration(String),
-    #[error("{parameter} has no default")]
-    NoDefault { parameter: String },
-    #[error("{parameter} needs a {ty}; nothing given has that type")]
-    NoInput { parameter: String, ty: String },
     #[error("{0}")]
     Type(String),
 }
 
 /// The source after `edit`, checked; or why the edit cannot be made.
 pub fn apply(source: &str, edit: &Edit, environment: &Environment) -> Result<String, EditError> {
-    let outline = outline(source).map_err(|e| {
-        EditError::Syntax(
-            e.first()
-                .map_or("syntax error".into(), |e| e.message.clone()),
-        )
-    })?;
+    let outline = outline(source).map_err(syntax)?;
     let edited = match edit {
         Edit::SetValue {
             definition,
@@ -104,7 +103,7 @@ pub fn apply(source: &str, edit: &Edit, environment: &Environment) -> Result<Str
             definition,
             argument,
             source: from,
-        } => connect(source, &outline, definition, *argument, from)?,
+        } => connect(source, definition, *argument, from)?,
         Edit::Disconnect {
             definition,
             argument,
@@ -120,9 +119,23 @@ pub fn apply(source: &str, edit: &Edit, environment: &Environment) -> Result<Str
         Edit::Add { callee } => add(source, &outline, callee, environment)?,
         Edit::Delete { definition } => delete(source, &outline, definition)?,
         Edit::Rename { from, to } => rename(source, &outline, from, to)?,
+        Edit::Replace {
+            definition,
+            from,
+            source: with,
+        } => replace(source, definition, from, with)?,
     };
     editor_graph(&edited, environment).map_err(|e| EditError::Type(e.to_string()))?;
     Ok(edited)
+}
+
+/// The first of a source's syntax errors.
+fn syntax(errors: Vec<crate::parse::SyntaxError>) -> EditError {
+    EditError::Syntax(
+        errors
+            .first()
+            .map_or("syntax error".into(), |e| e.message.clone()),
+    )
 }
 
 /// `source` with `span` replaced by `text`.
@@ -237,23 +250,49 @@ fn from_knob(
     }
 }
 
+/// The source with the definition `from` written before `target`: as it is when it already is,
+/// else its statement moved up to just before `target`'s. Refused when `from` reads a definition
+/// written from `target` on, which would then come after it.
+fn defined_before(source: &str, from: &str, target: &str) -> Result<String, EditError> {
+    let outline = outline(source).map_err(syntax)?;
+    let position = |name: &str| outline.definitions.iter().position(|d| d.name == name);
+    let from_at = position(from).ok_or_else(|| EditError::NoDefinition(from.into()))?;
+    let to_at = match position(target) {
+        Some(to_at) if target != RESULT && from_at >= to_at => to_at,
+        _ => return Ok(source.to_owned()),
+    };
+    let moved = &outline.definitions[from_at];
+    let reads_between = outline.definitions[to_at..from_at].iter().any(|d| {
+        let uses = crate::parse::uses_of(source, &d.name).unwrap_or_default();
+        uses.iter().any(|u| moved.value_span.contains(&u.start))
+    });
+    if from_at == to_at || reads_between {
+        return Err(EditError::DefinedLater {
+            from: from.into(),
+            target: target.into(),
+        });
+    }
+    let statement = moved.statement_span.clone();
+    // The separator after the statement goes with it: its newline, or one space on a shared line.
+    let end = statement.end + usize::from(source[statement.end..].starts_with(['\n', ' ']));
+    let text = format!("{}\n", &source[statement.clone()]);
+    let at = outline.definitions[to_at].statement_span.start;
+    let mut edited = source.to_owned();
+    edited.replace_range(statement.start..end, "");
+    edited.insert_str(at, &text);
+    Ok(edited)
+}
+
 fn connect(
     source: &str,
-    outline: &Outline,
     definition: &str,
     argument: usize,
     from: &str,
 ) -> Result<String, EditError> {
-    let position = |name: &str| outline.definitions.iter().position(|d| d.name == name);
-    let from_at = position(from).ok_or_else(|| EditError::NoDefinition(from.into()))?;
-    if definition != RESULT && position(definition).is_some_and(|to_at| from_at >= to_at) {
-        return Err(EditError::DefinedLater {
-            from: from.into(),
-            target: definition.into(),
-        });
-    }
-    let span = argument_span(outline, definition, argument)?;
-    Ok(replaced(source, span, from))
+    let source = defined_before(source, from, definition)?;
+    let outline = crate::parse::outline(&source).map_err(syntax)?;
+    let span = argument_span(&outline, definition, argument)?;
+    Ok(replaced(&source, span, from))
 }
 
 fn disconnect(
@@ -269,9 +308,10 @@ fn disconnect(
         Some(text) => text.to_owned(),
         None => {
             let call = call_of(outline, definition)?;
-            let constant = environment
-                .constant(&call.head)
-                .ok_or_else(|| EditError::NoDeclaration(call.head.clone()))?;
+            // A function definition's parameter has no declared default.
+            let Some(constant) = environment.constant(&call.head) else {
+                return Ok(replaced(source, span, HOLE));
+            };
             let parameter =
                 constant
                     .constant
@@ -281,31 +321,46 @@ fn disconnect(
                         definition: definition.into(),
                         argument,
                     })?;
-            default_knob(
-                &parameter.name,
-                &parameter.ty,
-                parameter.control.default.as_ref(),
-            )?
+            default_knob(&parameter.ty, parameter.control.default.as_ref())
         }
     };
     Ok(replaced(source, span, &text))
 }
 
 /// A parameter's default as a knob.
-fn default_knob(
-    parameter: &str,
-    ty: &Type,
-    default: Option<&ModuleValue>,
-) -> Result<String, EditError> {
+fn default_knob(ty: &Type, default: Option<&ModuleValue>) -> String {
     let number = default.and_then(|d| d.numbers().map(|n| n[0]));
     match (ty, number) {
-        (Type::Nat, Some(x)) => Ok(format!("knob {}", x.round() as i64)),
-        (Type::Nat, None) => Ok("knob 0".into()),
-        (Type::Num(_), Some(x)) => Ok(format!("knob {x:?}")),
-        (Type::Num(_), None) => Ok("knob 0.0".into()),
-        _ => Err(EditError::NoDefault {
-            parameter: parameter.into(),
-        }),
+        (Type::Nat, Some(x)) => knob(x, true),
+        (Type::Num(_), Some(x)) => knob(x, false),
+        _ => HOLE.into(),
+    }
+}
+
+/// A knob at `value`, written the way the lexer reads it back; a hole for a value with no
+/// literal.
+fn knob(value: f32, whole: bool) -> String {
+    crate::knob::literal(value, whole).map_or_else(|| HOLE.into(), |text| format!("knob {text}"))
+}
+
+/// What an input of base type `ty` is connected to when a node is added: the one given or
+/// definition of that type, if there is exactly one; else a hole. Conservative on purpose: two
+/// candidates, or none, leave the choice to the person.
+fn only_of_type(source: &str, ty: &str, environment: &Environment) -> String {
+    let givens = environment.givens_of_type(ty);
+    let definitions: Vec<String> = editor_graph(source, environment)
+        .map(|graph| {
+            graph
+                .nodes
+                .into_iter()
+                .filter(|node| node.ty == ty && node.key != RESULT)
+                .map(|node| node.key)
+                .collect()
+        })
+        .unwrap_or_default();
+    match (givens.as_slice(), definitions.as_slice()) {
+        ([one], []) | ([], [one]) => one.clone(),
+        _ => HOLE.into(),
     }
 }
 
@@ -321,15 +376,8 @@ fn add(
     let mut arguments = Vec::new();
     for parameter in &constant.constant.parameters {
         let argument = match &parameter.ty {
-            Type::Named { name, .. } => {
-                environment
-                    .given_of_type(name)
-                    .ok_or_else(|| EditError::NoInput {
-                        parameter: parameter.name.clone(),
-                        ty: name.clone(),
-                    })?
-            }
-            ty => default_knob(&parameter.name, ty, parameter.control.default.as_ref())?,
+            Type::Named { name, .. } => only_of_type(source, name, environment),
+            ty => default_knob(ty, parameter.control.default.as_ref()),
         };
         let argument = if argument.contains(' ') {
             format!("({argument})")
@@ -390,30 +438,24 @@ fn delete(source: &str, outline: &Outline, definition: &str) -> Result<String, E
         .find(|d| d.name == definition)
         .ok_or_else(|| EditError::NoDefinition(definition.into()))?;
     let statement = found.statement_span.clone();
-    let readers: Vec<String> = outline
-        .definitions
-        .iter()
-        .filter(|d| {
-            d.name != definition && !uses(&source[d.value_span.clone()], definition).is_empty()
-        })
-        .map(|d| d.name.clone())
-        .chain(
-            (!uses(&source[outline.result.clone()], definition).is_empty())
-                .then(|| RESULT.to_owned()),
-        )
-        .collect();
-    if !readers.is_empty() {
-        return Err(EditError::InUse {
-            definition: definition.into(),
-            readers: readers.join(", "),
-        });
+    let end = statement.end + usize::from(source[statement.end..].starts_with('\n'));
+    // Every use of it becomes a hole, then the statement goes: one edit.
+    let uses = crate::parse::uses_of(source, definition).map_err(syntax)?;
+    let mut edited = source.to_owned();
+    let mut cut = Some(statement.start..end);
+    for span in uses.into_iter().rev() {
+        if let Some(statement) = cut.clone().filter(|s| s.start > span.start) {
+            edited.replace_range(statement, "");
+            cut = None;
+        }
+        if !(statement.start..end).contains(&span.start) {
+            edited.replace_range(span, HOLE);
+        }
     }
-    let end = if source[statement.end..].starts_with('\n') {
-        statement.end + 1
-    } else {
-        statement.end
-    };
-    Ok(replaced(source, statement.start..end, ""))
+    if let Some(statement) = cut {
+        edited.replace_range(statement, "");
+    }
+    Ok(edited)
 }
 
 fn rename(source: &str, outline: &Outline, from: &str, to: &str) -> Result<String, EditError> {
@@ -423,9 +465,31 @@ fn rename(source: &str, outline: &Outline, from: &str, to: &str) -> Result<Strin
     if !uses(source, to).is_empty() {
         return Err(EditError::Taken(to.into()));
     }
+    let spans = crate::parse::uses_of(source, from).map_err(syntax)?;
     let mut edited = source.to_owned();
-    for span in uses(source, from).into_iter().rev() {
+    for span in spans.into_iter().rev() {
         edited.replace_range(span, to);
+    }
+    Ok(edited)
+}
+
+fn replace(source: &str, definition: &str, from: &str, with: &str) -> Result<String, EditError> {
+    let source = &defined_before(source, with, definition)?;
+    let outline = &crate::parse::outline(source).map_err(syntax)?;
+    let value = match definition == RESULT {
+        true => outline.result.clone(),
+        false => outline
+            .definitions
+            .iter()
+            .find(|d| d.name == definition)
+            .ok_or_else(|| EditError::NoDefinition(definition.into()))?
+            .value_span
+            .clone(),
+    };
+    let spans = crate::parse::uses_of(source, from).map_err(syntax)?;
+    let mut edited = source.to_owned();
+    for span in spans.into_iter().rev().filter(|s| value.contains(&s.start)) {
+        edited.replace_range(span, with);
     }
     Ok(edited)
 }

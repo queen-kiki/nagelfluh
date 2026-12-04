@@ -1,8 +1,8 @@
 //! The program as the node editor sees it: plain data built from the checked program. Every
 //! definition (and the result) is a node keyed by its name, stable across edits that do not
 //! rename it. A definition whose value is one application of a declared constant (an analysis
-//! operator, a reader, a filter, a host's function) has the constant's parameters as rows; any
-//! other value (plain arithmetic, a tuple, a mixture) is one node showing its text, with a row per
+//! operator, a reader, a filter, `clamp`, a host's function) has the constant's parameters as
+//! rows; any other value (`+ - * /`, a tuple, a mixture) is one node showing its text, with a row per
 //! definition it reads and per knob in it. A definition whose value is a function has an inner
 //! graph with its parameters as boundaries. Knows the kernel's terms and the checker; nothing of
 //! a UI. Over 300 lines: one projection of a program, its rows, feeds and text, which share the
@@ -10,7 +10,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use nagelfluh_module::Control;
+use nagelfluh_module::{ColourRole, Control};
 
 use crate::{
     builtin::{Builtin, Prim},
@@ -87,6 +87,8 @@ pub enum Feed {
     Literal(String),
     /// A larger expression, as text.
     Expression(String),
+    /// A hole: nothing connected yet; the row's type says what it needs.
+    Missing,
 }
 
 /// What a node makes, for its colour.
@@ -122,12 +124,20 @@ pub struct EditorWire {
     pub input: usize,
 }
 
-/// The editor's graph of a parsed program, checked with `checker` (whose `add` adds widths).
-pub fn graph(term: &Term, checker: &mut Checker) -> Result<EditorGraph, TypeError> {
+/// The colour role a module declared for a base type, by the type's name.
+pub type TypeRoles<'a> = &'a dyn Fn(&str) -> ColourRole;
+
+/// The editor's graph of a parsed program, checked with `checker` (whose `add` adds widths);
+/// `roles` gives the declared colour role of the modules' base types.
+pub fn graph(
+    term: &Term,
+    checker: &mut Checker,
+    roles: TypeRoles,
+) -> Result<EditorGraph, TypeError> {
     let mut graph = EditorGraph::default();
     let mut scope = Vec::new();
     let mut chain = Vec::new();
-    walk(term, &mut scope, &mut chain, checker, &mut graph)?;
+    walk(term, &mut scope, &mut chain, checker, roles, &mut graph)?;
     Ok(graph)
 }
 
@@ -155,6 +165,7 @@ fn walk(
     scope: &mut Vec<Bound>,
     chain: &mut Chain,
     cx: &mut Checker,
+    roles: TypeRoles,
     graph: &mut EditorGraph,
 ) -> Result<(), TypeError> {
     if let Some((lam, body, value)) = definition(term) {
@@ -168,6 +179,7 @@ fn walk(
             scope,
             chain,
             cx,
+            roles,
         );
         let pixel = node.kind == NodeKind::Field;
         let parameters = node
@@ -184,14 +196,14 @@ fn walk(
         let evaluated = cx.evaluate(&value);
         let body = body.clone();
         let result = cx.under(ty, Some(evaluated), |cx, _| {
-            walk(&body, scope, chain, cx, graph)
+            walk(&body, scope, chain, cx, roles, graph)
         });
         scope.pop();
         chain.pop();
         return result;
     }
     let ty = cx.infer(term)?;
-    let mut result = node(RESULT, term, &ty, term.span(), scope, chain, cx);
+    let mut result = node(RESULT, term, &ty, term.span(), scope, chain, cx, roles);
     result.probe = None;
     graph.nodes.push(result);
     graph.outputs.push(RESULT.into());
@@ -214,6 +226,8 @@ fn unannotated(value: &Term) -> Term {
 }
 
 /// The node of a definition or the result.
+// What a node needs of its surroundings is these eight; a struct for them would be built once here.
+#[allow(clippy::too_many_arguments)]
 fn node(
     key: &str,
     value: &Term,
@@ -222,12 +236,15 @@ fn node(
     scope: &[Bound],
     chain: &Chain,
     cx: &Checker,
+    roles: TypeRoles,
 ) -> EditorNode {
     let shown = cx.show(ty);
-    let kind = kind_of(ty, value, scope);
+    let kind = kind_of(ty, value, scope, roles);
+    let named = ty.get::<crate::module_types::NamedType>().is_some();
     let live = match kind {
         NodeKind::Number => Live::Frame,
-        NodeKind::Signal if shown == "Curve" => Live::Curve,
+        // A track value of a type declared as a signal can be sampled over the whole track.
+        NodeKind::Signal if named => Live::Curve,
         _ => Live::Nothing,
     };
     let (callee, inputs, text) = match call(value) {
@@ -375,9 +392,10 @@ fn constant_of(term: &Term) -> Option<Arc<Builtin>> {
     term.get::<Filtered>().map(|(f, _)| f.filter.clone())
 }
 
-/// Plain arithmetic: a constant with a computed typing rule (arithmetic and vectors).
+/// Plain arithmetic: an operator the source writes as a symbol (`+`, `-`, `*`, `/`), which
+/// folds into its node's text. Every other constant applied in full gets rows.
 fn is_arithmetic(builtin: &Builtin) -> bool {
-    builtin.constant.typing.is_some()
+    INFIX.iter().any(|(name, _)| *name == builtin.name)
 }
 
 /// What feeds an argument row.
@@ -394,6 +412,9 @@ fn feed(argument: &Term, scope: &[Bound]) -> Feed {
             value: knob.value,
             span: knob.hint.span.clone(),
         };
+    }
+    if argument.get::<crate::hole::Hole>().is_some() {
+        return Feed::Missing;
     }
     if let Some((Float(x), ())) = argument.get::<Float>() {
         return Feed::Literal(format!("{x:?}"));
@@ -586,7 +607,7 @@ fn names(scope: &[Bound]) -> Vec<String> {
 }
 
 /// A node's kind, by its type and what it reads.
-fn kind_of(ty: &Term, value: &Term, scope: &[Bound]) -> NodeKind {
+fn kind_of(ty: &Term, value: &Term, scope: &[Bound], roles: TypeRoles) -> NodeKind {
     if ty.get::<Pi>().is_some() {
         return NodeKind::Signal;
     }
@@ -594,10 +615,9 @@ fn kind_of(ty: &Term, value: &Term, scope: &[Bound]) -> NodeKind {
         return NodeKind::Record;
     }
     if let Some((named, _)) = ty.get::<crate::module_types::NamedType>() {
-        return if &*named.name == "Curve" {
-            NodeKind::Signal
-        } else {
-            NodeKind::Track
+        return match roles(&named.name) {
+            ColourRole::Signal => NodeKind::Signal,
+            _ => NodeKind::Track,
         };
     }
     if reads_position(value, 0, scope) {
