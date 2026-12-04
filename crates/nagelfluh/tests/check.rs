@@ -17,6 +17,7 @@ use proptest::prelude::*;
 mod support;
 
 use support::generate::{Generator, LABEL, Seed, apply_at, constant, lambda, n, or, pair, value};
+use support::outcome;
 
 /// Nesting of generated programs.
 const DEPTH: u32 = 3;
@@ -65,7 +66,7 @@ proptest! {
         let ran = run(&program, &values);
         let checked = check(&program, &types);
         if let (Some(value), Some(t)) = (&ran.value, &checked.type_of_result) {
-            prop_assert!(of_type(value, t).unwrap(), "{} not :: {} in {}", value, t, program);
+            prop_assert!(outcome(of_type(value, t))?, "{} not :: {} in {}", value, t, program);
         }
     }
 

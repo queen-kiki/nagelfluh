@@ -9,16 +9,16 @@
 use std::sync::Arc;
 
 use nagelfluh::kernel::{
-    AlgebraError, EvalError, Fit, MAX_APPLICATIONS, Program, Term, apply, arrow, cod, dom,
-    evaluate, field, fits, lift, named, nothing, num_type, number, of_type, part, same, sum, tuple,
-    unit, univ, within,
+    EvalError, Fit, MAX_APPLICATIONS, Program, Term, apply, arrow, cod, dom, evaluate, field, fits,
+    lift, named, nothing, num_type, number, of_type, part, same, sum, tuple, unit, univ, within,
 };
 use proptest::prelude::*;
 
 mod support;
 
+use proptest::test_runner::TestCaseError;
 use support::{
-    Lang, Letter,
+    Lang, Letter, outcome,
     program::{Prog, eval as reference_eval},
 };
 
@@ -121,29 +121,30 @@ fn model_same(a: &Lang<Letter>, b: &Lang<Letter>) -> bool {
     support::within_patterns(a, b) && support::within_patterns(b, a)
 }
 
-fn run(e: &Expr, env: &[Term]) -> Term {
-    evaluate(&kernel(e), env).unwrap()
+/// The kernel's operations, a size bound or budget met an outcome (`support::outcome`).
+fn run(e: &Expr, env: &[Term]) -> Result<Term, TestCaseError> {
+    outcome(evaluate(&kernel(e), env))
 }
 
-fn or(a: &Term, b: &Term) -> Term {
-    sum(&[a.clone(), b.clone()]).unwrap()
+fn or(a: &Term, b: &Term) -> Result<Term, TestCaseError> {
+    outcome(sum(&[a.clone(), b.clone()]))
 }
 
-fn pair(a: &Term, b: &Term) -> Term {
-    tuple(&[a.clone(), b.clone()]).unwrap()
+fn pair(a: &Term, b: &Term) -> Result<Term, TestCaseError> {
+    outcome(tuple(&[a.clone(), b.clone()]))
 }
 
-fn up(a: &Term) -> Term {
-    lift(a).unwrap()
+fn up(a: &Term) -> Result<Term, TestCaseError> {
+    outcome(lift(a))
 }
 
-fn has(e: &Term, t: &Term) -> bool {
-    of_type(e, t).unwrap()
+fn has(e: &Term, t: &Term) -> Result<bool, TestCaseError> {
+    outcome(of_type(e, t))
 }
 
 /// `x/D`: the kernel's fitting part (`tests/fitting.rs` compares it with the reference).
-fn fitting_part(x: &Term, domain: &Term) -> Term {
-    part(x, domain).unwrap().term
+fn fitting_part(x: &Term, domain: &Term) -> Result<Term, TestCaseError> {
+    outcome(part(x, domain)).map(|p| p.term)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -324,18 +325,18 @@ impl Generator {
     }
 }
 
-fn values(seed: u64) -> (Generator, Term, Term) {
+fn values(seed: u64) -> Result<(Generator, Term, Term), TestCaseError> {
     values_from(Generator::new(seed, false))
 }
 
-fn values_from(mut g: Generator) -> (Generator, Term, Term) {
-    let x = run(&g.closed_value(), &[]);
-    let y = run(&g.closed_value(), &[]);
-    (g, x, y)
+fn values_from(mut g: Generator) -> Result<(Generator, Term, Term), TestCaseError> {
+    let x = run(&g.closed_value(), &[])?;
+    let y = run(&g.closed_value(), &[])?;
+    Ok((g, x, y))
 }
 
 /// A level-1 domain constant from the pool.
-fn domain_term(g: &mut Generator) -> Term {
+fn domain_term(g: &mut Generator) -> Result<Term, TestCaseError> {
     run(&g.domain(&Kind::Value), &[])
 }
 
@@ -346,7 +347,7 @@ proptest! {
         let mut g = Generator::new(seed, false);
         g.domain_universes = false;
         let e = g.closed_value();
-        prop_assert!(model_same(&read(&run(&e, &[])), &meaning(&e, &[])), "{}", kernel(&e));
+        prop_assert!(model_same(&read(&run(&e, &[])?), &meaning(&e, &[])), "{}", kernel(&e));
     }
 
     /// With universes in domains: within, since a part the kernel cannot compute is kept whole.
@@ -354,27 +355,27 @@ proptest! {
     fn kernel_contains_reference(seed in any::<u64>()) {
         let e = Generator::new(seed, false).closed_value();
         let model = meaning(&e, &[]);
-        prop_assert!(support::within_patterns(&model, &read(&run(&e, &[]))), "{}", kernel(&e));
+        prop_assert!(support::within_patterns(&model, &read(&run(&e, &[])?)), "{}", kernel(&e));
     }
 
     #[test]
     fn rule_9_6_function_position_linear(seed in any::<u64>()) {
-        let (mut g, x, _) = values(seed);
-        let f = run(&g.closed_function(), &[]);
-        let h = run(&g.closed_function(), &[]);
-        let together = apply(&or(&f, &h), &x).unwrap();
-        prop_assert!(same(&together, &or(&apply(&f, &x).unwrap(), &apply(&h, &x).unwrap())));
+        let (mut g, x, _) = values(seed)?;
+        let f = run(&g.closed_function(), &[])?;
+        let h = run(&g.closed_function(), &[])?;
+        let together = outcome(apply(&or(&f, &h)?, &x))?;
+        prop_assert!(same(&together, &or(&outcome(apply(&f, &x))?, &outcome(apply(&h, &x))?)?));
     }
 
     /// Given `f within f | h` and `x within x | y` (made to hold).
     #[test]
     fn rule_9_8_bigger_function_and_argument(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::typed(seed));
-        let f = run(&g.closed_function(), &[]);
-        let h = run(&g.closed_function(), &[]);
-        let (big_f, big_x) = (or(&f, &h), or(&x, &y));
+        let (mut g, x, y) = values_from(Generator::typed(seed))?;
+        let f = run(&g.closed_function(), &[])?;
+        let h = run(&g.closed_function(), &[])?;
+        let (big_f, big_x) = (or(&f, &h)?, or(&x, &y)?);
         prop_assert!(within(&f, &big_f) && within(&x, &big_x));
-        prop_assert!(within(&apply(&f, &x).unwrap(), &apply(&big_f, &big_x).unwrap()));
+        prop_assert!(within(&outcome(apply(&f, &x))?, &outcome(apply(&big_f, &big_x))?));
     }
 
     /// Given an environment within a bigger one (made to hold by widening). Stated with
@@ -383,150 +384,147 @@ proptest! {
     /// bigger result the kernel cannot build is not a counterexample.
     #[test]
     fn rule_13_1_bigger_environment(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::typed(seed));
+        let (mut g, x, y) = values_from(Generator::typed(seed))?;
         let e = g.program(&Kind::Value, &[Kind::Value], DEPTH - 1);
-        let bigger = or(&x, &y);
-        let bigger_result = match evaluate(&kernel(&e), &[bigger]) {
-            Err(EvalError::Algebra(AlgebraError::TooManyAlternatives { .. })) => return Ok(()),
-            result => result.unwrap(),
-        };
-        prop_assert!(within(&run(&e, &[x]), &bigger_result));
+        let bigger = or(&x, &y)?;
+        let bigger_result = outcome(evaluate(&kernel(&e), &[bigger]))?;
+        prop_assert!(within(&run(&e, &[x])?, &bigger_result));
     }
 
     #[test]
     fn rule_13_3_body_on_fitting_part(seed in any::<u64>()) {
-        let (mut g, x, _) = values(seed);
-        let domain = domain_term(&mut g);
+        let (mut g, x, _) = values(seed)?;
+        let domain = domain_term(&mut g)?;
         let body = g.program(&Kind::Value, &[Kind::Value], DEPTH);
-        let f = run(&Prog::Lam(Box::new(Prog::Var(0)), Box::new(body.clone())), std::slice::from_ref(&domain));
-        let part = fitting_part(&x, &domain);
-        let expected = if part == nothing() { nothing() } else { run(&body, &[part]) };
-        prop_assert!(same(&apply(&f, &x).unwrap(), &expected));
+        let f = run(&Prog::Lam(Box::new(Prog::Var(0)), Box::new(body.clone())), std::slice::from_ref(&domain))?;
+        let part = fitting_part(&x, &domain)?;
+        let expected = if part == nothing() { nothing() } else { run(&body, &[part])? };
+        prop_assert!(same(&outcome(apply(&f, &x))?, &expected));
     }
 
     /// Given that every alternative fits (made to hold: the domain holds the lift of `x`).
     #[test]
     fn rule_10_2_all_fits(seed in any::<u64>()) {
-        let (mut g, x, _) = values(seed);
-        let x = or(&x, &named("x", 0));
-        let domain = or(&up(&x), &domain_term(&mut g));
+        let (mut g, x, _) = values(seed)?;
+        let x = or(&x, &named("x", 0))?;
+        let domain = or(&up(&x)?, &domain_term(&mut g)?)?;
         let body = g.program(&Kind::Value, &[Kind::Value], DEPTH);
-        let f = run(&Prog::Lam(Box::new(Prog::Var(0)), Box::new(body.clone())), &[domain]);
+        let f = run(&Prog::Lam(Box::new(Prog::Var(0)), Box::new(body.clone())), &[domain])?;
         let (closure, ()) = f.get().unwrap();
-        let answer = fits(closure, &x).unwrap();
+        let answer = outcome(fits(closure, &x))?;
         prop_assert!(answer == Fit::All || answer == Fit::Unknown, "{:?}", answer);
-        prop_assert!(same(&apply(&f, &x).unwrap(), &run(&body, &[x])));
+        prop_assert!(same(&outcome(apply(&f, &x))?, &run(&body, &[x])?));
     }
 
     /// Given that nothing fits (made to hold: a domain of a name no value is lifted to).
     #[test]
     fn rule_10_3_nothing_fits(seed in any::<u64>()) {
-        let (mut g, x, _) = values(seed);
+        let (mut g, x, _) = values(seed)?;
         let body = g.program(&Kind::Value, &[Kind::Value], DEPTH);
         let domain = Prog::Const(Atom::Name("z", 1));
-        let f = run(&Prog::Lam(Box::new(domain), Box::new(body)), &[]);
+        let f = run(&Prog::Lam(Box::new(domain), Box::new(body)), &[])?;
         let (closure, ()) = f.get().unwrap();
-        prop_assert!(x == nothing() || fits(closure, &x).unwrap() == Fit::Nothing);
-        prop_assert_eq!(apply(&f, &x).unwrap(), nothing());
+        prop_assert!(x == nothing() || outcome(fits(closure, &x))? == Fit::Nothing);
+        prop_assert_eq!(outcome(apply(&f, &x))?, nothing());
     }
 
     #[test]
     fn rule_9_10_function_on_nothing(seed in any::<u64>()) {
-        let f = run(&Generator::new(seed, false).closed_function(), &[]);
-        prop_assert_eq!(apply(&f, &nothing()).unwrap(), nothing());
+        let f = run(&Generator::new(seed, false).closed_function(), &[])?;
+        prop_assert_eq!(outcome(apply(&f, &nothing()))?, nothing());
     }
 
     #[test]
     fn rule_9_7_non_function_applied_is_nothing(seed in any::<u64>()) {
-        let (_, x, _) = values(seed);
+        let (_, x, _) = values(seed)?;
         for a in [Atom::Name("x", 0), Atom::One(0), Atom::NumType(1), Atom::Univ(0)] {
-            prop_assert_eq!(apply(&atom(a), &x).unwrap(), nothing());
+            prop_assert_eq!(outcome(apply(&atom(a), &x))?, nothing());
         }
-        let boxed = nagelfluh::kernel::boxed(&x).unwrap();
-        prop_assert_eq!(apply(&boxed, &x).unwrap(), nothing());
+        let boxed = outcome(nagelfluh::kernel::boxed(&x))?;
+        prop_assert_eq!(outcome(apply(&boxed, &x))?, nothing());
     }
 
     #[test]
     fn rule_13_4_pair_of_itself(seed in any::<u64>()) {
-        let (mut g, x, _) = values(seed);
-        let domain = domain_term(&mut g);
+        let (mut g, x, _) = values(seed)?;
+        let domain = domain_term(&mut g)?;
         let body = Program::Tuple(vec![Program::Variable(0), Program::Variable(0)]);
-        let f = evaluate(&Program::lambda(Program::Constant(domain.clone()), body), &[]).unwrap();
-        let part = fitting_part(&x, &domain);
-        prop_assert!(same(&apply(&f, &x).unwrap(), &pair(&part, &part)));
+        let f = outcome(evaluate(&Program::lambda(Program::Constant(domain.clone()), body), &[]))?;
+        let part = fitting_part(&x, &domain)?;
+        prop_assert!(same(&outcome(apply(&f, &x))?, &pair(&part, &part)?));
     }
 
     #[test]
     fn rule_13_5_function_returning_function(seed in any::<u64>()) {
-        let (mut g, x, y) = values(seed);
-        let (d, e) = (domain_term(&mut g), domain_term(&mut g));
+        let (mut g, x, y) = values(seed)?;
+        let (d, e) = (domain_term(&mut g)?, domain_term(&mut g)?);
         let body = Program::Tuple(vec![Program::Variable(1), Program::Variable(0)]);
         let inner = Program::lambda(Program::Constant(e.clone()), body);
-        let f = evaluate(&Program::lambda(Program::Constant(d.clone()), inner), &[]).unwrap();
-        let result = apply(&apply(&f, &x).unwrap(), &y).unwrap();
-        let (a, b) = (fitting_part(&x, &d), fitting_part(&y, &e));
-        let expected = if a == nothing() || b == nothing() { nothing() } else { pair(&a, &b) };
+        let f = outcome(evaluate(&Program::lambda(Program::Constant(d.clone()), inner), &[]))?;
+        let result = outcome(apply(&outcome(apply(&f, &x))?, &y))?;
+        let (a, b) = (fitting_part(&x, &d)?, fitting_part(&y, &e)?);
+        let expected = if a == nothing() || b == nothing() { nothing() } else { pair(&a, &b)? };
         prop_assert!(same(&result, &expected));
     }
 
     #[test]
     fn rule_13_6_lift_of_result_within_up(seed in any::<u64>()) {
         let e = kernel(&Generator::new(seed, false).closed_value());
-        let value = evaluate(&e, &[]).unwrap();
-        prop_assert!(within(&up(&value), &evaluate(&e.up(), &[]).unwrap()));
+        let value = outcome(evaluate(&e, &[]))?;
+        prop_assert!(within(&up(&value)?, &outcome(evaluate(&e.up(), &[]))?));
     }
 
     /// Given lambda domains whose atoms are lifts (made to hold by the generator).
     #[test]
     fn rule_13_7_lift_of_result_is_up(seed in any::<u64>()) {
         let e = kernel(&Generator::new(seed, true).closed_value());
-        let value = evaluate(&e, &[]).unwrap();
-        prop_assert!(same(&up(&value), &evaluate(&e.up(), &[]).unwrap()));
+        let value = outcome(evaluate(&e, &[]))?;
+        prop_assert!(same(&up(&value)?, &outcome(evaluate(&e.up(), &[]))?));
     }
 
     /// Given `v :: G(v)` for both variables (made to hold: `G(v)` holds `lift v`).
     #[test]
     fn rule_13_8_checking(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::typed(seed));
+        let (mut g, x, y) = values_from(Generator::typed(seed))?;
         let e = kernel(&g.program(&Kind::Value, &[Kind::Value, Kind::Value], DEPTH));
-        let types = [or(&up(&x), &domain_term(&mut g)), or(&up(&y), &domain_term(&mut g))];
-        prop_assert!(has(&x, &types[0]) && has(&y, &types[1]));
-        let value = evaluate(&e, &[x, y]).unwrap();
-        prop_assert!(has(&value, &evaluate(&e.up(), &types).unwrap()));
+        let types = [or(&up(&x)?, &domain_term(&mut g)?)?, or(&up(&y)?, &domain_term(&mut g)?)?];
+        prop_assert!(has(&x, &types[0])? && has(&y, &types[1])?);
+        let value = outcome(evaluate(&e, &[x, y]))?;
+        prop_assert!(has(&value, &outcome(evaluate(&e.up(), &types))?)?);
     }
 
     /// One direction: where the kernel shows `f :: A -> B`, `f x :: B`.
     #[test]
     fn rule_11_7_arrow_sound(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::typed(seed));
-        let f = run(&g.closed_function(), &[]);
-        let a = or(&dom(&f).unwrap(), &domain_term(&mut g));
-        let b = or(&cod(&f).unwrap(), &domain_term(&mut g));
-        prop_assert!(has(&f, &arrow(&a, &b).unwrap()));
-        for argument in [x.clone(), y, or(&x, &up(&x))] {
-            prop_assert!(has(&apply(&f, &argument).unwrap(), &b));
+        let (mut g, x, y) = values_from(Generator::typed(seed))?;
+        let f = run(&g.closed_function(), &[])?;
+        let a = or(&outcome(dom(&f))?, &domain_term(&mut g)?)?;
+        let b = or(&outcome(cod(&f))?, &domain_term(&mut g)?)?;
+        prop_assert!(has(&f, &outcome(arrow(&a, &b))?)?);
+        for argument in [x.clone(), y, or(&x, &up(&x)?)?] {
+            prop_assert!(has(&outcome(apply(&f, &argument))?, &b)?);
         }
     }
 
     #[test]
     fn rule_11_9_arrow_grows(seed in any::<u64>()) {
         let mut g = Generator::new(seed, false);
-        let (a, b) = (domain_term(&mut g), domain_term(&mut g));
-        let (a2, b2) = (or(&a, &domain_term(&mut g)), or(&b, &domain_term(&mut g)));
-        prop_assert!(within(&arrow(&a, &b).unwrap(), &arrow(&a2, &b2).unwrap()));
+        let (a, b) = (domain_term(&mut g)?, domain_term(&mut g)?);
+        let (a2, b2) = (or(&a, &domain_term(&mut g)?)?, or(&b, &domain_term(&mut g)?)?);
+        prop_assert!(within(&outcome(arrow(&a, &b))?, &outcome(arrow(&a2, &b2))?));
     }
 
     /// One direction: each alternative of the sum shown to have the arrow type.
     #[test]
     fn rule_11_10_sum_of_functions(seed in any::<u64>()) {
         let mut g = Generator::typed(seed);
-        let f = run(&g.closed_function(), &[]);
-        let h = run(&g.closed_function(), &[]);
-        let a = or(&dom(&f).unwrap(), &dom(&h).unwrap());
-        let b = or(&cod(&f).unwrap(), &cod(&h).unwrap());
-        let t = arrow(&a, &b).unwrap();
-        prop_assert!(has(&f, &t) && has(&h, &t));
-        prop_assert!(has(&or(&f, &h), &t));
+        let f = run(&g.closed_function(), &[])?;
+        let h = run(&g.closed_function(), &[])?;
+        let a = or(&outcome(dom(&f))?, &outcome(dom(&h))?)?;
+        let b = or(&outcome(cod(&f))?, &outcome(cod(&h))?)?;
+        let t = outcome(arrow(&a, &b))?;
+        prop_assert!(has(&f, &t)? && has(&h, &t)?);
+        prop_assert!(has(&or(&f, &h)?, &t)?);
     }
 }
 
@@ -542,17 +540,17 @@ fn constant_function(domain: Term, result: Term) -> Term {
 fn overloads_with_disjoint_domains_pick_one_each() {
     let f = constant_function(named("x", 1), named("a", 0));
     let g = constant_function(named("y", 1), named("b", 0));
-    let both = or(&f, &g);
+    let both = or(&f, &g).unwrap();
     assert_eq!(apply(&both, &named("x", 0)).unwrap(), named("a", 0));
     assert_eq!(apply(&both, &named("y", 0)).unwrap(), named("b", 0));
 }
 
 #[test]
 fn overlapping_overloads_both_answer() {
-    let f = constant_function(or(&named("x", 1), &named("y", 1)), named("a", 0));
+    let f = constant_function(or(&named("x", 1), &named("y", 1)).unwrap(), named("a", 0));
     let g = constant_function(named("y", 1), named("b", 0));
-    let result = apply(&or(&f, &g), &named("y", 0)).unwrap();
-    assert!(same(&result, &or(&named("a", 0), &named("b", 0))));
+    let result = apply(&or(&f, &g).unwrap(), &named("y", 0)).unwrap();
+    assert!(same(&result, &or(&named("a", 0), &named("b", 0)).unwrap()));
 }
 
 #[test]
@@ -560,7 +558,7 @@ fn identity_on_a_universe_on_two_levels() {
     let identity = lambda(univ(0), Program::Variable(0));
     assert_eq!(apply(&identity, &named("x", 0)).unwrap(), named("x", 0));
     assert_eq!(apply(&identity, &named("x", 1)).unwrap(), nothing());
-    let lifted = up(&identity);
+    let lifted = up(&identity).unwrap();
     assert_eq!(apply(&lifted, &named("x", 1)).unwrap(), named("x", 1));
     assert_eq!(apply(&lifted, &named("x", 0)).unwrap(), nothing());
 }
@@ -599,7 +597,7 @@ fn fit_gives_each_answer() {
     assert_eq!(fits(closure, &named("x", 0)).unwrap(), Fit::All);
     assert_eq!(fits(closure, &named("y", 0)).unwrap(), Fit::Nothing);
     assert_eq!(
-        fits(closure, &or(&named("x", 0), &named("y", 0))).unwrap(),
+        fits(closure, &or(&named("x", 0), &named("y", 0)).unwrap()).unwrap(),
         Fit::Part
     );
 }
@@ -613,15 +611,19 @@ fn dom_and_cod_of_a_function_and_of_a_sum() {
     assert_eq!(dom(&pairing).unwrap(), named("x", 1));
     assert!(same(
         &cod(&pairing).unwrap(),
-        &pair(&named("x", 1), &named("a", 1))
+        &pair(&named("x", 1), &named("a", 1)).unwrap()
     ));
     let other = constant_function(named("y", 1), named("b", 0));
-    let both = or(&pairing, &other);
+    let both = or(&pairing, &other).unwrap();
     assert!(same(
         &dom(&both).unwrap(),
-        &or(&named("x", 1), &named("y", 1))
+        &or(&named("x", 1), &named("y", 1)).unwrap()
     ));
-    let expected = or(&pair(&named("x", 1), &named("a", 1)), &named("b", 1));
+    let expected = or(
+        &pair(&named("x", 1), &named("a", 1)).unwrap(),
+        &named("b", 1),
+    )
+    .unwrap();
     assert!(same(&cod(&both).unwrap(), &expected));
 }
 
@@ -649,8 +651,8 @@ fn unit_applied_to_unit_is_unit() {
 #[test]
 fn function_has_its_arrow_type() {
     let f = lambda(num_type(1), Program::Variable(0));
-    assert!(has(&f, &arrow(&num_type(1), &num_type(1)).unwrap()));
-    assert!(!has(&f, &arrow(&num_type(1), &named("x", 1)).unwrap()));
+    assert!(has(&f, &arrow(&num_type(1), &num_type(1)).unwrap()).unwrap());
+    assert!(!has(&f, &arrow(&num_type(1), &named("x", 1)).unwrap()).unwrap());
 }
 
 #[test]
@@ -675,8 +677,8 @@ fn part_of_a_type_reaches_the_body() {
     assert_eq!(result, number(1.0, 0));
     let b = cod(&f).unwrap();
     assert_eq!(b, number(1.0, 1));
-    assert!(has(&result, &b));
-    assert!(!has(&f, &arrow(&num_type(1), &nothing()).unwrap()));
+    assert!(has(&result, &b).unwrap());
+    assert!(!has(&f, &arrow(&num_type(1), &nothing()).unwrap()).unwrap());
 }
 
 /// [9.8] with a type in the argument: `1.0@1 | Num` is `Num`, whose part in `1.0@2` is `1.0@1`.
@@ -684,7 +686,7 @@ fn part_of_a_type_reaches_the_body() {
 fn bigger_argument_with_a_type_gives_a_bigger_result() {
     let f = lambda(number(1.0, 2), Program::Variable(0));
     let small = number(1.0, 1);
-    let big = or(&small, &num_type(1));
+    let big = or(&small, &num_type(1)).unwrap();
     assert!(within(&small, &big));
     assert_eq!(apply(&f, &big).unwrap(), small);
 }

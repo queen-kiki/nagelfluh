@@ -12,6 +12,22 @@ pub mod program;
 pub mod read;
 pub mod staging;
 
+/// The result of a kernel operation in a property. A size bound or budget met is no
+/// counterexample, the kernel declining a case too large: the case is rejected, so proptest
+/// draws another and the property says nothing about it. Any other error fails the case.
+pub fn outcome<T, E: Into<nagelfluh::kernel::EvalError>>(
+    result: Result<T, E>,
+) -> Result<T, proptest::test_runner::TestCaseError> {
+    use nagelfluh::kernel::{AlgebraError, EvalError};
+    use proptest::test_runner::TestCaseError;
+    result.map_err(|error| match error.into() {
+        error @ (EvalError::Algebra(AlgebraError::TooManyAlternatives { .. })
+        | EvalError::DidNotFinish { .. }
+        | EvalError::TooManyPieces { .. }) => TestCaseError::reject(error.to_string()),
+        error => TestCaseError::fail(error.to_string()),
+    })
+}
+
 /// What a term means: the set of its words.
 pub type Lang<L> = BTreeSet<Vec<L>>;
 

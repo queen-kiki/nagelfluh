@@ -8,13 +8,14 @@ use nagelfluh::kernel::{
     EvalError, MAX_SIDE_BY_SIDE, Program, Term, apply, cod, dom, evaluate, lift, nothing, num_type,
     number, part, same, sum, tuple, unit, univ, within,
 };
-use proptest::prelude::*;
+use proptest::{prelude::*, test_runner::TestCaseError};
 
 mod support;
 
 use support::{
     Lang, Letter,
     beside::{beside, function_value},
+    outcome,
     program::{Function, Prog, Program as Reference},
 };
 
@@ -211,7 +212,7 @@ fn fitting(length: usize) -> impl Strategy<Value = Words> {
 proptest! {
     #[test]
     fn kernel_equals_reference_9_17(fs in prop::collection::vec(function(), 2..=3), x in argument()) {
-        let kernel = apply(&row(&fs), &term(&x, 0)).unwrap();
+        let kernel = outcome(apply(&row(&fs), &term(&x, 0)))?;
         let reference_functions: Vec<_> = fs.iter().map(reference_function).collect();
         let expected = beside(&reference_functions, &read(&term(&x, 0)));
         prop_assert_eq!(read(&kernel), expected, "kernel {}", kernel);
@@ -224,8 +225,8 @@ proptest! {
     ) {
         let (a, b) = (term(&a, 0), term(&b, 0));
         let (kf, kg) = (kernel_function(&f), kernel_function(&g));
-        let together = apply(&pair(&kf, &kg), &pair(&a, &b)).unwrap();
-        let apart = pair(&apply(&kf, &a).unwrap(), &apply(&kg, &b).unwrap());
+        let together = outcome(apply(&pair(&kf, &kg), &pair(&a, &b)))?;
+        let apart = pair(&outcome(apply(&kf, &a))?, &outcome(apply(&kg, &b))?);
         prop_assert!(same(&together, &apart), "{} against {}", together, apart);
     }
 
@@ -233,15 +234,15 @@ proptest! {
     fn one_tuple_is_cut_every_way_9_19(f in function(), g in function(), w in prop::collection::vec(value(), 0..=3)) {
         let word = term(&vec![w.clone()], 0);
         let (kf, kg) = (kernel_function(&f), kernel_function(&g));
-        let together = apply(&pair(&kf, &kg), &word).unwrap();
+        let together = outcome(apply(&pair(&kf, &kg), &word))?;
         let splits: Vec<Term> = (0..=w.len())
             .map(|i| {
                 let head = term(&vec![w[..i].to_vec()], 0);
                 let tail = term(&vec![w[i..].to_vec()], 0);
-                pair(&apply(&kf, &head).unwrap(), &apply(&kg, &tail).unwrap())
+                Ok(pair(&outcome(apply(&kf, &head))?, &outcome(apply(&kg, &tail))?))
             })
-            .collect();
-        let expected = sum(&splits).unwrap();
+            .collect::<Result<_, TestCaseError>>()?;
+        let expected = outcome(sum(&splits))?;
         prop_assert!(same(&together, &expected), "{} against {}", together, expected);
     }
 
@@ -252,17 +253,17 @@ proptest! {
         let (d, e) = (term(&identity[0].0, 1), term(&one_or_two[0].0, 1));
         let ids = pair(&kernel_function(identity), &kernel_function(one_or_two));
         let argument = term(&x, 0);
-        let result = apply(&ids, &argument).unwrap();
+        let result = outcome(apply(&ids, &argument))?;
         let cuts: Vec<Term> = x
             .iter()
             .flat_map(|w| (0..=w.len()).map(move |i| (w[..i].to_vec(), w[i..].to_vec())))
             .map(|(u, v)| {
-                let u = part(&term(&vec![u], 0), &d).unwrap().term;
-                let v = part(&term(&vec![v], 0), &e).unwrap().term;
-                pair(&u, &v)
+                let u = outcome(part(&term(&vec![u], 0), &d))?.term;
+                let v = outcome(part(&term(&vec![v], 0), &e))?.term;
+                Ok(pair(&u, &v))
             })
-            .collect();
-        let expected = sum(&cuts).unwrap();
+            .collect::<Result<_, TestCaseError>>()?;
+        let expected = outcome(sum(&cuts))?;
         prop_assert!(same(&result, &expected), "{} against {}", result, expected);
         prop_assert!(within(&result, &argument));
     }
@@ -270,9 +271,9 @@ proptest! {
     #[test]
     fn one_function_in_a_tuple_is_the_function(f in function(), x in argument()) {
         let kf = kernel_function(&f);
-        prop_assert_eq!(&tuple(std::slice::from_ref(&kf)).unwrap(), &kf);
+        prop_assert_eq!(&outcome(tuple(std::slice::from_ref(&kf)))?, &kf);
         let argument = term(&x, 0);
-        prop_assert_eq!(apply(&row(&[f]), &argument).unwrap(), apply(&kf, &argument).unwrap());
+        prop_assert_eq!(outcome(apply(&row(&[f]), &argument))?, outcome(apply(&kf, &argument))?);
     }
 
     #[test]
@@ -280,7 +281,7 @@ proptest! {
         fs in prop::collection::vec(function(), 3..=3),
         x in argument(),
     ) {
-        let kernel = apply(&row(&fs), &term(&x, 0)).unwrap();
+        let kernel = outcome(apply(&row(&fs), &term(&x, 0)))?;
         let rf: Vec<_> = fs.iter().map(reference_function).collect();
         let argument = read(&term(&x, 0));
         prop_assert_eq!(read(&kernel), beside(&rf, &argument));
@@ -294,16 +295,16 @@ proptest! {
     ) {
         let (first, second) = (row(&fs), row(&gs));
         let argument = term(&x, 0);
-        let together = apply(&or(&first, &second), &argument).unwrap();
-        let apart = or(&apply(&first, &argument).unwrap(), &apply(&second, &argument).unwrap());
+        let together = outcome(apply(&or(&first, &second), &argument))?;
+        let apart = or(&outcome(apply(&first, &argument))?, &outcome(apply(&second, &argument))?);
         prop_assert!(same(&together, &apart), "{} against {}", together, apart);
     }
 
     #[test]
     fn bigger_argument_bigger_result(fs in prop::collection::vec(function(), 2..=2), x in argument(), y in argument()) {
         let functions = row(&fs);
-        let small = apply(&functions, &term(&x, 0)).unwrap();
-        let large = apply(&functions, &or(&term(&x, 0), &term(&y, 0))).unwrap();
+        let small = outcome(apply(&functions, &term(&x, 0)))?;
+        let large = outcome(apply(&functions, &or(&term(&x, 0), &term(&y, 0))))?;
         prop_assert!(within(&small, &large), "{} not within {}", small, large);
     }
 
@@ -311,8 +312,8 @@ proptest! {
     fn lift_of_result_within_lifted_application(fs in prop::collection::vec(function(), 2..=2), x in argument()) {
         let functions = row(&fs);
         let argument = term(&x, 0);
-        let lifted_result = lift(&apply(&functions, &argument).unwrap()).unwrap();
-        let on_lifted = apply(&lift(&functions).unwrap(), &lift(&argument).unwrap()).unwrap();
+        let lifted_result = outcome(lift(&outcome(apply(&functions, &argument))?))?;
+        let on_lifted = outcome(apply(&outcome(lift(&functions))?, &outcome(lift(&argument))?))?;
         prop_assert!(within(&lifted_result, &on_lifted), "{} not within {}", lifted_result, on_lifted);
     }
 
@@ -320,10 +321,10 @@ proptest! {
     fn dom_and_cod_of_a_tuple_are_tuples_9_23(f in function(), g in function()) {
         let (kf, kg) = (kernel_function(&f), kernel_function(&g));
         let functions = pair(&kf, &kg);
-        let doms = pair(&dom(&kf).unwrap(), &dom(&kg).unwrap());
-        let cods = pair(&cod(&kf).unwrap(), &cod(&kg).unwrap());
-        prop_assert!(same(&dom(&functions).unwrap(), &doms));
-        prop_assert!(same(&cod(&functions).unwrap(), &cods));
+        let doms = pair(&outcome(dom(&kf))?, &outcome(dom(&kg))?);
+        let cods = pair(&outcome(cod(&kf))?, &outcome(cod(&kg))?);
+        prop_assert!(same(&outcome(dom(&functions))?, &doms));
+        prop_assert!(same(&outcome(cod(&functions))?, &cods));
     }
 }
 

@@ -293,11 +293,13 @@ proptest! {
         prop_assert!(same(&lookup(&label(name, level, &e), name), &e));
     }
 
-    /// When `a` and `b` each have a tuple.
+    /// When `a` and `b` each have a tuple: one that has none, `!`, is taken as `()`, since most
+    /// generated terms with a projection or lookup are `!` and rejecting them exhausts proptest's
+    /// rejects.
     #[test]
     fn rule_8_9_label_twice((a, b) in pair(), n in 0u32..2, m in 0u32..2) {
-        let (a, b) = (kernel(&a), kernel(&b));
-        prop_assume!(!is_empty(&a) && !is_empty(&b));
+        let some_tuple = |t: Term| if is_empty(&t) { unit() } else { t };
+        let (a, b) = (some_tuple(kernel(&a)), some_tuple(kernel(&b)));
         let t = tup(&label("l", n, &a), &label("l", m, &b));
         prop_assert!(same(&lookup(&t, "l"), &or(&a, &b)));
     }

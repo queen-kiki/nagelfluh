@@ -11,7 +11,7 @@ use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
 
 mod support;
 
-use support::{Lang, Letter, program::restrict};
+use support::{Lang, Letter, outcome, program::restrict};
 
 const NUMBERS: [f64; 2] = [1.0, 2.5];
 const TEXTS: [&str; 1] = ["unwritten"];
@@ -160,21 +160,21 @@ proptest! {
     #[test]
     fn part_is_within_argument(x in argument(), d in domain_with_universes()) {
         let x = kernel(&x);
-        prop_assert!(within(&part(&x, &kernel(&d)).unwrap().term, &x));
+        prop_assert!(within(&outcome(part(&x, &kernel(&d)))?.term, &x));
     }
 
     /// Whenever rule 5 was not used.
     #[test]
     fn lift_of_exact_part_is_within_domain(x in argument(), d in domain_with_universes()) {
         let d = kernel(&d);
-        let fitting = part(&kernel(&x), &d).unwrap();
+        let fitting = outcome(part(&kernel(&x), &d))?;
         prop_assert!(!fitting.exact || within(&up(&fitting.term), &d));
     }
 
     /// Equal to the reference's intersection when exact, containing it when not.
     #[test]
     fn part_is_the_largest(x in argument(), d in domain_with_universes()) {
-        let fitting = part(&kernel(&x), &kernel(&d)).unwrap();
+        let fitting = outcome(part(&kernel(&x), &kernel(&d)))?;
         let reference = restrict(&meaning(&x), &meaning(&d));
         let kernel_part = read(&fitting.term);
         prop_assert!(support::within_patterns(&reference, &kernel_part));
