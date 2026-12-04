@@ -17,7 +17,7 @@
 //! proj      := primary ("." index)*
 //! index     := nat | name ("@" nat)?
 //! primary   := number | text | name | "#" name | "!" | "(" ")" | "(" term ")" | "{" term? "}"
-//!            | "Univ" nat | "given" primary | knob
+//!            | "Univ" nat | "given" primary | knob | "_"
 //! knob      := "knob" "-"? number ("(" setting ("," setting)* ")")?
 //! setting   := name ":" ("-"? number | text)
 //!            | name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
@@ -77,6 +77,8 @@ pub enum Ast<'s> {
     Universe(u32),
     Lift(Box<Ast<'s>>),
     Given(Box<Ast<'s>>, Span),
+    /// `_`, an input not connected yet.
+    Hole(Span),
     /// `knob 0.3 (max: 1.0)`: its value, the span of the value, and the settings of its
     /// control.
     Knob {
@@ -296,6 +298,7 @@ where
             text,
             given,
             knob,
+            just(Token::Hole).map_with(|_, e| Ast::Hole(span(e))),
             universe,
             bare,
             just(Token::Bang).to(Ast::Nothing),

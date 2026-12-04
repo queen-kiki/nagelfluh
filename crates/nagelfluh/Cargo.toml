@@ -77,6 +77,10 @@ path = "tests/signal.rs"
 name = "knobs"
 path = "tests/knobs.rs"
 
+[[test]]
+name = "holes"
+path = "tests/holes.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"

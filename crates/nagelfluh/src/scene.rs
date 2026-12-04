@@ -10,10 +10,11 @@ use nagelfluh_module::{GivenStage, Kind, Module, Type, Width};
 use crate::{
     eval::{self, Features, Givens, Inputs, Tables, Values},
     kernel::{
-        Boxed, Finding, Identities, Named, Ran, Severity, Term, Unknown, alternatives, num_type,
+        Boxed, Finding, FindingKind, Identities, Named, Ran, Severity, Term, Unknown, alternatives,
+        num_type,
     },
     parse::{
-        Parsed, Supply, SupplyError, SyntaxError, environment_with_features, evaluate_parsed,
+        Parsed, Span, Supply, SupplyError, SyntaxError, environment_with_features, evaluate_parsed,
         parse_file, render_errors, render_findings, unknowns_of_givens,
     },
     residual::{Bound, Input, LowerError, Parameter, Residual, Stage, lower},
@@ -68,6 +69,13 @@ pub enum CompileError {
         parsed: Box<Parsed>,
         findings: Vec<Finding>,
     },
+    /// The program has holes: it is checked, not lowered. All its findings.
+    #[error("{} holes", .holes.len())]
+    Open {
+        holes: Vec<OpenHole>,
+        parsed: Box<Parsed>,
+        findings: Vec<Finding>,
+    },
     #[error("input {found} is not a label over numbers")]
     InputShape { found: String },
     #[error("no source for input {label}")]
@@ -91,10 +99,20 @@ impl CompileError {
     pub fn render(&self, source: &str) -> String {
         match self {
             CompileError::Syntax(errors) => render_errors(source, errors),
-            CompileError::Check { parsed, findings } => render_findings(source, parsed, findings),
+            CompileError::Check { parsed, findings }
+            | CompileError::Open {
+                parsed, findings, ..
+            } => render_findings(source, parsed, findings),
             other => other.to_string(),
         }
     }
+}
+
+/// A hole of a program: where it is written, and the types the check expects of it, as printed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenHole {
+    pub span: Span,
+    pub expected: Vec<String>,
 }
 
 /// A compiled scene, and the warnings and notes of its check.
@@ -106,7 +124,7 @@ pub struct Compiled {
 }
 
 /// Parses `source` with the features of a track named `features` in its environment, checks
-/// it, runs it on unknowns of its givens bound to `sources`, and lowers its value, which must be
+/// it (a program with holes stops here, `CompileError::Open`), runs it on unknowns of its givens bound to `sources`, and lowers its value, which must be
 /// one number.
 pub fn compile(
     source: &str,
@@ -116,6 +134,9 @@ pub fn compile(
     let environment = environment_with_features(features);
     let parsed = parse_file(source, &environment).map_err(CompileError::Syntax)?;
     let checked = evaluate_parsed(&parsed, Supply::Types)?;
+    if !parsed.holes.is_empty() {
+        return Err(open(parsed, checked.findings));
+    }
     let findings = without_errors(&parsed, checked.findings)?;
     let givens = unknowns_of_givens(&parsed, &mut Identities::new())?;
     let inputs = bind(&givens, sources)?;
@@ -141,6 +162,30 @@ pub fn compile(
         parsed,
         findings,
     })
+}
+
+/// The open error of a program with holes: each hole with what the check expects of it.
+fn open(parsed: Parsed, findings: Vec<Finding>) -> CompileError {
+    let holes = parsed
+        .holes
+        .iter()
+        .map(|&place| OpenHole {
+            span: parsed.span(place).unwrap_or_default(),
+            expected: findings
+                .iter()
+                .filter(|f| f.place == Some(place))
+                .filter_map(|f| match &f.kind {
+                    FindingKind::HoleExpects { expected } => Some(expected.to_string()),
+                    _ => None,
+                })
+                .collect(),
+        })
+        .collect();
+    CompileError::Open {
+        holes,
+        parsed: Box::new(parsed),
+        findings,
+    }
 }
 
 /// The findings, when none is an error.

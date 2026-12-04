@@ -21,7 +21,7 @@
 //! In rules 2 and 3 a piece of the domain is covered or held by a lifted atom, so it sits on
 //! level 1 or above and has a `lower`; where `lower` gives nothing anyway, rule 4 applies.
 //! Knows the alternatives view and the hooks `lift`, `lower`, `holds`, `covers_run`,
-//! `part_within`; of the kinds of atom boxes (`level_pure`), universes (`against_universe`) and
+//! `part_within`; of the kinds of atom holes (all of the argument, whatever the domain), boxes (`level_pure`), universes (`against_universe`) and
 //! run types (`each_atom_within`).
 
 use super::{
@@ -29,6 +29,8 @@ use super::{
         AlgebraError, Alternative, Former, alternatives, covers, from_alternatives, push_new,
     },
     boxed::Boxed,
+    hole::Hole,
+    lift::lower_normal_form,
     repeated::Repeated,
     term::Term,
     universe::Universe,
@@ -68,6 +70,16 @@ pub fn part(argument: &Term, domain: &Term) -> Result<Part, AlgebraError> {
     let mut exact = true;
     for (position, word) in alternatives(argument).into_iter().enumerate() {
         let at = || Former::Fit { part: position };
+        if let [atom] = word.as_slice()
+            && let Some((hole, ())) = atom.get::<Hole>()
+        {
+            let whole = from_alternatives(domain.clone());
+            hole.expects(&whole);
+            for filled in hole_filled(hole, word.clone(), &whole) {
+                push_new(&mut words, filled, at())?;
+            }
+            continue;
+        }
         for piece in &domain {
             match word_part(&word, piece) {
                 WordPart::Words(found) => {
@@ -146,6 +158,18 @@ fn each_atom_within(word: &[Term], content: &Term) -> WordPart {
 
 /// An atom that covers the run of length 0 covers runs of other lengths too (a universe), so
 /// the positions of a word holding it are not fixed.
+/// What a hole is as an argument of `domain`: when checking, the values of the domain, one level
+/// down, so the check goes on with the type expected there; a domain of runs, or in a run on
+/// values, the hole itself.
+fn hole_filled(hole: &Hole, word: Alternative, domain: &Term) -> Vec<Alternative> {
+    let lowered = (hole.up > 0)
+        .then(|| lower_normal_form(domain))
+        .flatten()
+        .map(|lowered| alternatives(&lowered))
+        .filter(|words| !words.is_empty() && !words.iter().flatten().any(covers_runs));
+    lowered.unwrap_or_else(|| vec![word])
+}
+
 fn covers_runs(atom: &Term) -> bool {
     atom.covers_run(&[])
 }

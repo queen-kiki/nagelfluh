@@ -63,12 +63,13 @@ pub struct Given {
 }
 
 /// A parsed program: free variable `i` from the outside is given `i`; place `p` is written at
-/// `places[p]`.
+/// `places[p]`; `holes` are the places of its holes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub program: Program,
     pub givens: Vec<Given>,
     pub places: Vec<Span>,
+    pub holes: Vec<Place>,
 }
 
 impl Parsed {
@@ -202,6 +203,7 @@ fn resolved(ast: &grammar::Ast, environment: &Environment) -> Result<Parsed, Vec
         program: resolved.program,
         givens: resolved.givens,
         places: resolved.places,
+        holes: resolved.holes,
     })
 }
 

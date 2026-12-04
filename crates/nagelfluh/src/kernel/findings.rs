@@ -8,10 +8,11 @@
 use std::cell::RefCell;
 
 use super::{
-    alternatives::{AlgebraError, within},
+    alternatives::{AlgebraError, alternatives, within},
     apply::Fit,
     evaluation::EvalError,
     fitting::Part,
+    hole::Hole,
     program::Place,
     sum::{nothing, sum},
     term::Term,
@@ -66,6 +67,8 @@ pub enum FindingKind {
     ParameterNotKnown,
     /// A filter's parameter, its time or its signal's value is not one number.
     NotOneNumber,
+    /// A hole, and the domain it met: what is expected of it.
+    HoleExpects { expected: Term },
     /// A limit of the kernel, not a fault of the program; evaluation went on with a larger
     /// result.
     CannotCheck,
@@ -96,7 +99,9 @@ impl FindingKind {
             FindingKind::PartDropped
             | FindingKind::LabelMissingInSome
             | FindingKind::PastTheEndOfSome => Severity::Warning,
-            FindingKind::CannotTell | FindingKind::CannotCheck => Severity::Note,
+            FindingKind::CannotTell
+            | FindingKind::CannotCheck
+            | FindingKind::HoleExpects { .. } => Severity::Note,
         }
     }
 }
@@ -165,9 +170,11 @@ impl Applied {
         })
     }
 
-    /// How much of `argument` was taken.
+    /// How much of `argument` was taken; a hole fits whatever it was taken as.
     pub fn fit(&self, argument: &Term) -> Fit {
-        if !self.exact {
+        if is_hole(argument) {
+            Fit::All
+        } else if !self.exact {
             Fit::Unknown
         } else if self.taken == nothing() && *argument != nothing() {
             Fit::Nothing
@@ -176,6 +183,13 @@ impl Applied {
         } else {
             Fit::Part
         }
+    }
+}
+
+fn is_hole(term: &Term) -> bool {
+    match alternatives(term).as_slice() {
+        [word] => matches!(word.as_slice(), [atom] if atom.get::<Hole>().is_some()),
+        _ => false,
     }
 }
 
@@ -235,6 +249,15 @@ pub(super) fn record(kind: FindingKind) {
         if let Some(r) = r.as_mut().filter(|r| r.quiet == 0) {
             let place = r.place;
             add(r, place, kind);
+        }
+    });
+}
+
+/// Records `kind` at `place`, wherever evaluation is.
+pub(super) fn record_at(place: Place, kind: FindingKind) {
+    RECORDER.with_borrow_mut(|r| {
+        if let Some(r) = r.as_mut().filter(|r| r.quiet == 0) {
+            add(r, Some(place), kind);
         }
     });
 }

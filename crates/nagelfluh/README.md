@@ -74,9 +74,9 @@ the fixed levels of `Field` and `GetAt` by one.
 
 | finding | severity |
 |---|---|
-| `NothingFits`, `NotAFunction`, `NoCut`, `LabelMissing`, `PastTheEnd`, `LabelOverLevels`, `Stopped` | error |
+| `NothingFits`, `NotAFunction`, `NoCut`, `LabelMissing`, `PastTheEnd`, `LabelOverLevels`, `Stopped`, `ParameterNotKnown`, `NotOneNumber` | error |
 | `PartDropped`, `LabelMissingInSome`, `PastTheEndOfSome` | warning |
-| `CannotTell`, `CannotCheck` | note |
+| `CannotTell`, `CannotCheck`, `HoleExpects` | note |
 
 | former | file | builds |
 |---|---|---|
@@ -155,7 +155,28 @@ the count is:
   number a `LoopOutput`: count, initial state, body and the fresh unknowns, interned.
   `substitute` unrolls it once the count is a known whole number.
 
-`tests/iterate.rs` checks the three behaviours, the findings, and staging through a loop.
+`tests/iterate.rs` checks the three behaviours, the findings, and staging through a loop. A
+known count unrolls on a budget of its own, `MAX_UNROLLED_APPLICATIONS` (2^20), not the one of
+`MAX_APPLICATIONS`; a `Program` drops without recursion, so deep programs do not overflow.
+
+## Features, filters and knobs
+
+- A feature of a track (`rms`, `mel_2`) is a builtin whose `Primitive` says `supplied`: it never
+  computes, also not on literals, and gives a computed unknown of the feature and the time
+  (`modules/features.rs`). Which features exist is the caller's list, given to `compile`.
+- A filter (`kernel/filter.rs`, `smooth seconds signal time`, `envelope attack release signal
+  time`) is an atom in function position over a host's `Filter`, like `iterate`. Its signal is
+  applied once to a fresh unknown time and kept; the value is a `Filtered` number holding the
+  filter, its parameters, that value, the fresh time and the time read. Parameters must be
+  literals or knobs (`ParameterNotKnown` otherwise); a signal value, time or parameter that is
+  not one number is `NotOneNumber`. On types it is `Num`. `modules/filters.rs` has the two filters.
+- A knob (`kernel/knob.rs`, `knob 0.3 (min: 0.1, max: 0.6, step: 0.01, unit: "s", label: "size")`)
+  is its own atom, identified by where it is written, holding its written value and the settings
+  as a record. It lifts to `Num` and never folds.
+- A hole (`kernel/hole.rs`, `_`) fits any domain, all of it, and notes the domain at its place
+  (`HoleExpects`, taken down to a type of values); when checking it then stands for the type
+  expected there. A program with holes is checked, not lowered: `CompileError::Open` lists each
+  hole's span and expected types.
 
 ## Machinery
 
@@ -170,8 +191,8 @@ The general machinery of terms (`src/kernel/`):
   `MAX_PRINTED` characters.
 - `Hint`: a name and a source span, ignored by equality.
 
-The editor, givens, knobs, holes, signals and the filter module are kept in `src/` but
-are not compiled.
+The editor (`edit.rs`, `editor.rs`, `environment.rs`, `module_types.rs`) is kept in `src/` but
+is not compiled.
 
 ## Scenes
 
@@ -182,7 +203,7 @@ in = given (p: (Num, Num, Num), t: Num);
 provide length in.p - (0.5 + 0.1 * sin in.t)
 ```
 
-`scene::compile(source, sources)` parses, checks (`Supply::Types`; errors stop it, warnings and
+`scene::compile(source, sources, features)` parses with the features in the environment, checks (`Supply::Types`; errors stop it, warnings and
 notes come back in `Compiled::findings`), runs the program on unknowns, and lowers the value. Each
 given is a tuple of labels over numbers; the caller's `Source` per label says the name its numbers
 are read by, their count and their `Stage`. `sources_of(module)` reads them from a module's
@@ -196,21 +217,38 @@ givens; `modules::scene` declares `p` per pixel (the WGSL parameter `p`) and `t`
   A loop is `Op::Iterate` over its count and initial state, its body nodes over
   `Op::LoopState` nodes, its numbers `Op::Component`s of it; `Program::scopes` says which loop
   body a node is in. Loops run per pixel.
-- `eval.rs`: the program on the CPU, up to a stage (`Residual::frame`, `Residual::distance`); a
-  loop runs its body as often as its count, taken down to a whole number.
+- Lowering also gives the signals (`Residual::signals`: a filter, its parameters as numbers or
+  knobs, a program of `Op::SignalTime` and the features, the knobs it reads) and the knobs
+  (`Residual::knobs`: span, written value, `Control`). A feature is `Op::Feature`, a signal read
+  `Op::Filtered`, a knob `Op::Knob`, all at least frame stage; a feature or signal read at a pixel
+  time is `LowerError::TimeOfPixel`, a signal reading an input `SignalReadsInput`.
+- `eval.rs`: the program on the CPU, up to a stage (`Residual::frame_with`,
+  `Residual::distance_with`, with `Inputs`: givens, features, tables, knob values; `frame` and
+  `distance` with features and signals 0 and knobs as written). A loop runs its body as often as
+  its count; a count that is not a whole number of at least 0 gives NaN for every number of the
+  state, the run-time form of the kernel's `!`. `tabulate` (`Residual::tabulate`) samples each
+  signal's program over a track at `TABLE_RATE` (240 per second), runs its filter, and gives the
+  `Tables` read with linear interpolation.
 - `wgsl.rs`: the pixel stage as one WGSL function of the pixel sources and a uniform struct fed
-  by the frame-stage nodes it reads; a loop is a `for` up to `l<i>_count`, its state `var`s.
+  by the frame-stage nodes it reads (knobs, features and signal reads among them, so turning a
+  knob changes no WGSL); a loop is a `for` up to `l<i>_count`, its state `var`s, NaN after it
+  when the count is not whole.
 
 ```sh
 cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/sphere.nf
-cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/mandelbulb.nf
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/pulse.nf rms
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/kick_box.nf rms onset_strength
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/mandelbulb.nf mel_2
 ```
 
 `tests/evaluate.rs` states that lowering preserves meaning: for generated arithmetic scenes the
 residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
 with naga; `tests/scale.rs` compiles a chain of 2000 definitions, a loop unrolled 1024 times and
-two nested unrolled loops; `tests/mandelbulb.rs` checks `scenes/mandelbulb.nf` against the
-estimator written in Rust, unrolled and as a loop.
+two nested unrolled loops of 100 steps; `tests/mandelbulb.rs` checks `scenes/mandelbulb.nf`
+against the estimator written in Rust, unrolled and as a loop, and that its power follows the
+smoothed feature. `tests/signal.rs` checks filters on tables, their findings, and staging with
+features, filters and knobs against the scene computed in Rust; `tests/knobs.rs` knobs as
+uniforms, controls, loop counts and filter parameters; `tests/holes.rs` holes.
 
 ## Surface syntax
 
@@ -219,7 +257,8 @@ estimator written in Rust, unrolled and as a loop.
 givens (`given T`, each a free variable, the first written outermost, with the closed program of
 its type) and the span of every place. The grammar is in `parse/grammar.rs`. Names resolve to
 lambda parameters and definitions, else to the `Environment`, a table of names to normal forms;
-`core_environment()` holds `Num`, `Text`, the arithmetic builtins and `iterate`. `a + b` is `add a b`, `-a`
+`core_environment()` holds `Num`, `Text`, the arithmetic builtins, `iterate`, `smooth` and
+`envelope`; `environment_with_features(names)` adds features. `knob` and `_` are syntax. `a + b` is `add a b`, `-a`
 is `neg a`, with those names looked up in the environment. `#name` is the named atom on level 0. `evaluate_parsed` runs a
 parsed program with its givens supplied as values, types (a check) or unknowns. `print` writes a
 value so it parses back where it can, a computed unknown with the operators where it has one and,
@@ -231,9 +270,10 @@ when it occurs more than once, as `$1` after the root; `render_errors` and `rend
 ```text
 kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tuples, sums,
           the alternatives view and within; programs, closures, application, arrows; unknowns;
-          builtins over a Primitive, computed unknowns, run types; iterate and loops; interning
+          builtins over a Primitive, computed unknowns, run types; iterate and loops; filters
+          over a Filter; knobs; holes; interning
 builtin/  a module's constants as Primitives
-modules/  the arithmetic module and its table
+modules/  the arithmetic module and its table, the scene's inputs, features, filters
 parse/    surface syntax to programs, values to text, errors and findings rendered
 value, residual/, eval, wgsl, scene
           the seam, the residual program, CPU evaluation, WGSL, compile
@@ -241,7 +281,7 @@ value, residual/, eval, wgsl, scene
 
 `parse` depends on the kernel, `builtin` and `modules`; `builtin` on the kernel and
 `nagelfluh-module`; the kernel depends on nothing else in the workspace. Extension points: a new
-`Symbol`; a new `Primitive`, or a module whose constants `builtin` bridges.
+`Symbol`; a new `Primitive`, or a module whose constants `builtin` bridges; a new `Filter`.
 
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
 for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels

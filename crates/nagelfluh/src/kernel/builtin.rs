@@ -9,7 +9,8 @@
 //! componentwise): number literals compute to a literal on their level; a base type among them
 //! gives the base type on that level; otherwise the result is a value not known yet that
 //! remembers how it was made (`computed.rs`). What a builtin computes is a `Primitive`, an open
-//! set the host fills; this file knows none of them.
+//! set the host fills; this file knows none of them. A hole lifted for checking counts as the
+//! base type: what is plugged in there is some number.
 
 use std::{
     any::Any,
@@ -24,6 +25,7 @@ use super::{
     evaluation::{EvalError, spend_application},
     findings::{Applied, FindingKind, record},
     fitting::part,
+    hole::Hole,
     level::levels,
     lift::lift_normal_form,
     literal::{BaseType, Literal},
@@ -216,7 +218,10 @@ enum Known {
 
 fn known(runs: &[Alternative]) -> Known {
     let atoms = || runs.iter().flatten();
-    if atoms().any(|a| a.get::<BaseType<Number>>().is_some()) {
+    let type_like = |a: &Term| {
+        a.get::<BaseType<Number>>().is_some() || a.get::<Hole>().is_some_and(|(h, ())| h.up > 0)
+    };
+    if atoms().any(type_like) {
         return Known::BaseType;
     }
     let numbers: Option<Vec<Vec<f64>>> = runs

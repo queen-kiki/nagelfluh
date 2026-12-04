@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use crate::kernel::{
-    Program, Term, anything, boxed, field, knob, named, nothing, number, text, tuple, unit, univ,
+    Place, Program, Term, anything, boxed, field, hole, knob, named, nothing, number, text, tuple,
+    unit, univ,
 };
 
 use super::{
@@ -40,6 +41,7 @@ pub struct Resolved {
     pub program: Program,
     pub givens: Vec<Given>,
     pub places: Vec<Span>,
+    pub holes: Vec<Place>,
     pub errors: Vec<SyntaxError>,
 }
 
@@ -48,6 +50,7 @@ pub fn resolve(ast: &Ast, environment: &Environment) -> Resolved {
         environment,
         scope: Vec::new(),
         places: Vec::new(),
+        holes: Vec::new(),
         givens: Vec::new(),
         all_givens: count_givens(ast),
         in_given_type: false,
@@ -58,6 +61,7 @@ pub fn resolve(ast: &Ast, environment: &Environment) -> Resolved {
         program,
         givens: resolver.givens,
         places: resolver.places,
+        holes: resolver.holes,
         errors: resolver.errors,
     }
 }
@@ -66,6 +70,7 @@ struct Resolver<'a, 's> {
     environment: &'a Environment,
     scope: Vec<Binder<'a, 's>>,
     places: Vec<Span>,
+    holes: Vec<Place>,
     givens: Vec<Given>,
     /// The givens of the whole program, counted before resolving.
     all_givens: usize,
@@ -88,6 +93,12 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Universe(index) => constant(univ(*index)),
             Ast::Lift(inside) => Program::Lift(self.arc(inside)),
             Ast::Given(type_of, span) => self.given(type_of, span),
+            Ast::Hole(span) => {
+                let place =
+                    Place(u32::try_from(self.places.len()).expect("fewer places than characters"));
+                self.holes.push(place);
+                self.at(span, Program::Constant(hole(place)))
+            }
             Ast::Knob {
                 value,
                 span,
@@ -312,7 +323,8 @@ fn count_givens(ast: &Ast) -> usize {
         | Ast::Unit
         | Ast::Boxed(None)
         | Ast::Universe(_)
-        | Ast::Knob { .. } => 0,
+        | Ast::Knob { .. }
+        | Ast::Hole(_) => 0,
         Ast::Given(..) => 1,
         Ast::Boxed(Some(a))
         | Ast::Lift(a)
