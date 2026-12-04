@@ -27,6 +27,10 @@ impl Symbol for Named {
         Some(named(&self.name, self.level + 1))
     }
 
+    fn lower(&self, _: &()) -> Option<Term> {
+        Some(named(&self.name, self.level.checked_sub(1)?))
+    }
+
     fn on_level(&self, _: &(), level: u32) -> bool {
         self.level == level
     }

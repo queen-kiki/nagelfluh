@@ -1,11 +1,13 @@
 //! The box `{t}` (SPEC section 6): one atom, whatever is inside. A box node holds one
 //! alternative, a flat tuple of atoms, possibly empty; `boxed` passes sums through, so
-//! `{a | b}` is `{a} | {b}` and `{!}` is `!`. Knows the alternatives view, no kind of atom.
+//! `{a | b}` is `{a} | {b}` and `{!}` is `!`. Knows the alternatives view and the fitting part
+//! of a word, no kind of atom.
 
 use std::fmt::{self, Formatter};
 
 use super::{
     alternatives::{AlgebraError, Former, alternatives, covers, from_alternatives, push_new},
+    fitting::{AtomPart, WordPart, word_part},
     term::{Symbol, Term},
 };
 
@@ -34,6 +36,28 @@ impl Symbol for Boxed {
             Boxed,
             atoms.iter().map(Term::lift_atom).collect(),
         ))
+    }
+
+    fn lower(&self, atoms: &Vec<Term>) -> Option<Term> {
+        let lowered = atoms
+            .iter()
+            .map(Term::lower_atom)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Term::new(Boxed, lowered))
+    }
+
+    /// Against a box: the boxes of the part of this content within the domain's content
+    /// (`word_part`). Against any other atom: nothing.
+    fn part_within(&self, atoms: &Vec<Term>, domain: &Term) -> AtomPart {
+        let Some((Boxed, inside)) = domain.get::<Boxed>() else {
+            return AtomPart::Disjoint;
+        };
+        match word_part(atoms, inside) {
+            WordPart::Words(words) => {
+                AtomPart::Parts(words.into_iter().map(|w| Term::new(Boxed, w)).collect())
+            }
+            WordPart::Unknown => AtomPart::Unknown,
+        }
     }
 
     /// When everything it holds is; the empty box is on every level.

@@ -64,6 +64,10 @@ impl<K: LiteralKind> Symbol for Literal<K> {
         Some(literal::<K>(self.value.clone(), self.level + 1))
     }
 
+    fn lower(&self, _: &()) -> Option<Term> {
+        Some(literal::<K>(self.value.clone(), self.level.checked_sub(1)?))
+    }
+
     fn on_level(&self, _: &(), level: u32) -> bool {
         self.level == level
     }
@@ -83,6 +87,10 @@ impl<K: LiteralKind> Symbol for BaseType<K> {
 
     fn lift(&self, _: &()) -> Option<Term> {
         Some(base_type::<K>(self.level + 1))
+    }
+
+    fn lower(&self, _: &()) -> Option<Term> {
+        Some(base_type::<K>(self.level.checked_sub(1)?))
     }
 
     /// On the level of the literals it holds: a sum of them.

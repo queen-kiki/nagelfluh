@@ -1,5 +1,6 @@
 //! Terms and symbols in general.
 
+use super::fitting::AtomPart;
 use std::{
     any::Any,
     fmt::{self, Debug, Display, Formatter},
@@ -71,6 +72,19 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         None
     }
 
+    /// This atom one level down, the atom whose lift it is; `None` when it has none (a name or
+    /// literal on level 0, a universe `Univ 0`, a closure). The default: none.
+    fn lower(&self, _children: &Self::Children) -> Option<Term> {
+        None
+    }
+
+    /// The part of this atom, as an argument, whose lift is in the domain atom `domain`, when
+    /// neither equality nor `holds` decides it (`fitting.rs`): a box overlapping a box, a function
+    /// against a function. The default: they share nothing.
+    fn part_within(&self, _children: &Self::Children, _domain: &Term) -> AtomPart {
+        AtomPart::Disjoint
+    }
+
     /// Whether this atom, read as a type, holds the atom `other` beyond being equal to it (a
     /// base type holds its literals). The default: nothing beyond equality.
     fn holds(&self, _children: &Self::Children, _other: &Term) -> bool {
@@ -115,6 +129,8 @@ trait AnyNode: Any + Debug + Send + Sync {
     fn display(&self, f: &mut Formatter<'_>) -> fmt::Result;
     fn span(&self) -> Option<Range<usize>>;
     fn lift(&self) -> Option<Term>;
+    fn lower(&self) -> Option<Term>;
+    fn part_within(&self, domain: &Term) -> AtomPart;
     fn holds(&self, other: &Term) -> bool;
     fn covers_run(&self, run: &[Term]) -> bool;
     fn on_level(&self, level: u32) -> bool;
@@ -131,6 +147,14 @@ impl<S: Symbol> AnyNode for Node<S> {
 
     fn holds(&self, other: &Term) -> bool {
         self.sym.holds(&self.children, other)
+    }
+
+    fn lower(&self) -> Option<Term> {
+        self.sym.lower(&self.children)
+    }
+
+    fn part_within(&self, domain: &Term) -> AtomPart {
+        self.sym.part_within(&self.children, domain)
     }
 
     fn covers_run(&self, run: &[Term]) -> bool {
@@ -232,6 +256,16 @@ impl Term {
     /// This term as an atom one level up (`Symbol::lift`); an atom without levels is itself.
     pub fn lift_atom(&self) -> Term {
         self.0.lift().unwrap_or_else(|| self.clone())
+    }
+
+    /// This atom one level down (`Symbol::lower`).
+    pub fn lower_atom(&self) -> Option<Term> {
+        self.0.lower()
+    }
+
+    /// The part of this argument atom within the domain atom `domain` (`Symbol::part_within`).
+    pub fn part_within(&self, domain: &Term) -> AtomPart {
+        self.0.part_within(domain)
     }
 
     /// Whether this atom holds `other` beyond equality (`Symbol::holds`).

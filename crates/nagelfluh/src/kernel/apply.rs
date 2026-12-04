@@ -1,14 +1,16 @@
 //! Application `F X` (SPEC [9.3] to [9.13], `Term.beta` [13.3]) and fit (SPEC section 10).
 //! Each alternative of `F` is applied on its own and the results are summed [9.6]. A closure
-//! takes the alternatives of `X` that fit its domain, as one whole value; none fitting is `!`.
+//! takes the part of `X` that fits its domain (`fitting.rs`), as one whole value; `!` fitting
+//! gives `!`.
 //! `()` applied to an argument holding `()` is `()` [9.13]; any other single atom gives `!`.
 //! A tuple of two or more atoms is applied side by side, which is not built yet
 //! (`apply_side_by_side`). Knows closures and the alternatives view; no other kind of atom.
 
 use super::{
-    alternatives::{Alternative, alternatives, covers, from_alternatives, within},
+    alternatives::{AlgebraError, alternatives, within},
     closure::Closure,
     evaluation::{EvalError, spend_application, with_budget},
+    fitting::part,
     sum::{nothing, sum},
     term::Term,
     tuple::unit,
@@ -21,8 +23,10 @@ pub enum Fit {
     All,
     /// No alternative fits, and there is at least one.
     Nothing,
-    /// Some alternatives fit and some do not; those that do not are dropped.
+    /// Some of the argument fits and some does not; what does not is dropped.
     Part,
+    /// The kernel could not compute the part for some alternative and kept it whole.
+    Unknown,
 }
 
 /// What one alternative of a function position is, for application, `dom` and `cod`.
@@ -52,26 +56,17 @@ pub fn apply(function: &Term, argument: &Term) -> Result<Term, EvalError> {
 }
 
 /// How much of `argument` fits the domain of `function` (SPEC section 10).
-pub fn fits(function: &Closure, argument: &Term) -> Fit {
-    let all = alternatives(argument).len();
-    match fitting(&function.domain, argument).len() {
-        n if n == all => Fit::All,
-        0 => Fit::Nothing,
-        _ => Fit::Part,
-    }
-}
-
-/// The alternatives `u` of `argument` that fit `domain`: `lift u` within it, as the kernel can
-/// show it.
-fn fitting(domain: &Term, argument: &Term) -> Vec<Alternative> {
-    let domain = alternatives(domain);
-    alternatives(argument)
-        .into_iter()
-        .filter(|word| {
-            let lifted: Alternative = word.iter().map(Term::lift_atom).collect();
-            domain.iter().any(|wider| covers(wider, &lifted))
-        })
-        .collect()
+pub fn fits(function: &Closure, argument: &Term) -> Result<Fit, AlgebraError> {
+    let fitting = part(argument, &function.domain)?;
+    Ok(if !fitting.exact {
+        Fit::Unknown
+    } else if fitting.term == nothing() && *argument != nothing() {
+        Fit::Nothing
+    } else if within(argument, &fitting.term) {
+        Fit::All
+    } else {
+        Fit::Part
+    })
 }
 
 /// Application inside a running budget.
@@ -91,11 +86,11 @@ pub(super) fn apply_values(function: &Term, argument: &Term) -> Result<Term, Eva
 /// The body on the fitting part of `argument`, as one whole value [13.3].
 fn apply_closure(function: &Closure, argument: &Term) -> Result<Term, EvalError> {
     spend_application()?;
-    let part = fitting(&function.domain, argument);
-    if part.is_empty() {
+    let fitting = part(argument, &function.domain)?.term;
+    if fitting == nothing() {
         return Ok(nothing());
     }
-    function.result_on(&from_alternatives(part))
+    function.result_on(&fitting)
 }
 
 /// A tuple of `atoms` functions applied side by side [9.17]: where tuples of functions plug in.

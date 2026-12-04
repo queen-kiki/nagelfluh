@@ -33,6 +33,10 @@ impl Symbol for Universe {
         Some(univ(self.index + 1))
     }
 
+    fn lower(&self, _: &()) -> Option<Term> {
+        Some(univ(self.index.checked_sub(1)?))
+    }
+
     fn covers_run(&self, _: &(), run: &[Term]) -> bool {
         run.iter().all(|atom| atom.on_level(self.holds_level()))
     }

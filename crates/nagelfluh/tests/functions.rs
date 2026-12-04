@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use nagelfluh::kernel::{
-    EvalError, Fit, MAX_APPLICATIONS, Program, Term, alternatives, apply, arrow, cod, dom,
-    evaluate, field, fits, lift, named, nothing, num_type, number, of_type, same, sum, tuple, unit,
-    univ, within,
+    AlgebraError, EvalError, Fit, MAX_APPLICATIONS, Program, Term, apply, arrow, cod, dom,
+    evaluate, field, fits, lift, named, nothing, num_type, number, of_type, part, same, sum, tuple,
+    unit, univ, within,
 };
 use proptest::prelude::*;
 
@@ -141,14 +141,9 @@ fn has(e: &Term, t: &Term) -> bool {
     of_type(e, t).unwrap()
 }
 
-/// `x/D` computed through the alternatives view and `within`.
+/// `x/D`: the kernel's fitting part (`tests/fitting.rs` compares it with the reference).
 fn fitting_part(x: &Term, domain: &Term) -> Term {
-    let parts: Vec<Term> = alternatives(x)
-        .into_iter()
-        .map(|word| tuple(&word).unwrap())
-        .filter(|u| within(&up(u), domain))
-        .collect();
-    sum(&parts).unwrap()
+    part(x, domain).unwrap().term
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,13 +156,15 @@ fn function(argument: Kind, result: Kind) -> Kind {
     Kind::Fn(Box::new(argument), Box::new(result))
 }
 
-/// Programs from a seed; `proper` leaves level-0 atoms out of lambda domains, `universes`
-/// allows universes and base types in them.
+/// Programs from a seed. `proper` leaves level-0 atoms out of lambda domains. Universes may
+/// be in domains (`domain_universes`) and in values (`value_universes`); with universes in
+/// values there is no projection or label lookup, which meet them as an error, and no box,
+/// whose part in a universe the kernel does not compute when it holds one (rule 5).
 struct Generator {
     state: u64,
     proper: bool,
-    universes: bool,
-    higher_order: bool,
+    domain_universes: bool,
+    value_universes: bool,
 }
 
 impl Generator {
@@ -175,27 +172,19 @@ impl Generator {
         Generator {
             state: seed,
             proper,
-            universes: true,
-            higher_order: true,
+            domain_universes: true,
+            value_universes: false,
         }
     }
 
-    /// Without functions passed to functions either: a function argument fits an arrow whole
-    /// or not at all, so on types a bigger function may fit less (`fit_is_whole`).
-    fn first_order(seed: u64) -> Self {
+    /// For properties that evaluate programs on types: base types everywhere, and on odd seeds
+    /// universes in domains and values, else none (a projection of a parameter standing for a
+    /// universe would be `MeetsUniverse`).
+    fn typed(seed: u64) -> Self {
+        let universes = seed % 2 == 1;
         Generator {
-            higher_order: false,
-            ..Generator::without_universes(seed)
-        }
-    }
-
-    /// Without universes and base types in domains and values, for the properties that evaluate programs
-    /// on types: a projection of a parameter standing for a universe is an error
-    /// (`MeetsUniverse`), and a type atom that only partly fits a domain is dropped whole
-    /// (`fit_is_whole`).
-    fn without_universes(seed: u64) -> Self {
-        Generator {
-            universes: false,
+            domain_universes: universes,
+            value_universes: universes,
             ..Generator::new(seed, false)
         }
     }
@@ -233,8 +222,11 @@ impl Generator {
         let d = depth - 1;
         let v = |g: &mut Self| Box::new(g.program(&Kind::Value, scope, d));
         let to_value = function(Kind::Value, Kind::Value);
-        let choices = if self.higher_order { 11 } else { 10 };
-        match self.below(choices) {
+        let choice = match self.below(11) {
+            3 | 5 | 6 if self.value_universes => 2,
+            other => other,
+        };
+        match choice {
             0 => self.value_atom(),
             1 => Prog::Tup(v(self), v(self)),
             2 => Prog::Sum(v(self), v(self)),
@@ -291,10 +283,10 @@ impl Generator {
                 }
             }
             Kind::Fn(..) => {
-                let universes = std::mem::replace(&mut self.universes, false);
+                let universes = std::mem::replace(&mut self.domain_universes, false);
                 let argument_type = Prog::Lift(Box::new(self.domain(&Kind::Value)));
-                self.universes = universes;
-                let result_type = if self.universes {
+                self.domain_universes = universes;
+                let result_type = if self.domain_universes {
                     self.pick(&RESULT_TYPES)
                 } else {
                     self.pick(&RESULT_TYPES[1..])
@@ -307,7 +299,7 @@ impl Generator {
     fn value_atom(&mut self) -> Expr {
         let atoms: Vec<Atom> = VALUE_ATOMS
             .into_iter()
-            .filter(|a| self.universes || !matches!(a, Atom::NumType(_)))
+            .chain(self.value_universes.then_some(Atom::Univ(0)))
             .collect();
         self.pick(&atoms)
     }
@@ -318,7 +310,7 @@ impl Generator {
         }
         let atoms: Vec<Atom> = DOMAIN_ATOMS
             .into_iter()
-            .filter(|a| self.universes || !matches!(a, Atom::Univ(_) | Atom::NumType(_)))
+            .filter(|a| self.domain_universes || !matches!(a, Atom::Univ(_)))
             .collect();
         self.pick(&atoms)
     }
@@ -348,10 +340,21 @@ fn domain_term(g: &mut Generator) -> Term {
 }
 
 proptest! {
+    /// Equal without universes in domains, where the kernel's parts are exact for values.
     #[test]
     fn kernel_equals_reference(seed in any::<u64>()) {
-        let e = Generator::new(seed, false).closed_value();
+        let mut g = Generator::new(seed, false);
+        g.domain_universes = false;
+        let e = g.closed_value();
         prop_assert!(model_same(&read(&run(&e, &[])), &meaning(&e, &[])), "{}", kernel(&e));
+    }
+
+    /// With universes in domains: within, since a part the kernel cannot compute is kept whole.
+    #[test]
+    fn kernel_contains_reference(seed in any::<u64>()) {
+        let e = Generator::new(seed, false).closed_value();
+        let model = meaning(&e, &[]);
+        prop_assert!(support::within_patterns(&model, &read(&run(&e, &[]))), "{}", kernel(&e));
     }
 
     #[test]
@@ -366,7 +369,7 @@ proptest! {
     /// Given `f within f | h` and `x within x | y` (made to hold).
     #[test]
     fn rule_9_8_bigger_function_and_argument(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::first_order(seed));
+        let (mut g, x, y) = values_from(Generator::typed(seed));
         let f = run(&g.closed_function(), &[]);
         let h = run(&g.closed_function(), &[]);
         let (big_f, big_x) = (or(&f, &h), or(&x, &y));
@@ -374,14 +377,20 @@ proptest! {
         prop_assert!(within(&apply(&f, &x).unwrap(), &apply(&big_f, &big_x).unwrap()));
     }
 
-    /// Given an environment within a bigger one (made to hold by widening). First order and
-    /// without types: see `bigger_argument_with_a_type_gives_a_smaller_result`.
+    /// Given an environment within a bigger one (made to hold by widening). Stated with
+    /// `within`, which also covers parts kept whole by rule 5. One level shallower: with types
+    /// in the environment the deepest programs pass the size bound, which some still do: a
+    /// bigger result the kernel cannot build is not a counterexample.
     #[test]
     fn rule_13_1_bigger_environment(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::first_order(seed));
-        let e = g.program(&Kind::Value, &[Kind::Value], DEPTH);
+        let (mut g, x, y) = values_from(Generator::typed(seed));
+        let e = g.program(&Kind::Value, &[Kind::Value], DEPTH - 1);
         let bigger = or(&x, &y);
-        prop_assert!(within(&run(&e, &[x]), &run(&e, &[bigger])));
+        let bigger_result = match evaluate(&kernel(&e), &[bigger]) {
+            Err(EvalError::Algebra(AlgebraError::TooManyAlternatives { .. })) => return Ok(()),
+            result => result.unwrap(),
+        };
+        prop_assert!(within(&run(&e, &[x]), &bigger_result));
     }
 
     #[test]
@@ -404,7 +413,8 @@ proptest! {
         let body = g.program(&Kind::Value, &[Kind::Value], DEPTH);
         let f = run(&Prog::Lam(Box::new(Prog::Var(0)), Box::new(body.clone())), &[domain]);
         let (closure, ()) = f.get().unwrap();
-        prop_assert_eq!(fits(closure, &x), Fit::All);
+        let answer = fits(closure, &x).unwrap();
+        prop_assert!(answer == Fit::All || answer == Fit::Unknown, "{:?}", answer);
         prop_assert!(same(&apply(&f, &x).unwrap(), &run(&body, &[x])));
     }
 
@@ -416,7 +426,7 @@ proptest! {
         let domain = Prog::Const(Atom::Name("z", 1));
         let f = run(&Prog::Lam(Box::new(domain), Box::new(body)), &[]);
         let (closure, ()) = f.get().unwrap();
-        prop_assert!(x == nothing() || fits(closure, &x) == Fit::Nothing);
+        prop_assert!(x == nothing() || fits(closure, &x).unwrap() == Fit::Nothing);
         prop_assert_eq!(apply(&f, &x).unwrap(), nothing());
     }
 
@@ -477,7 +487,7 @@ proptest! {
     /// Given `v :: G(v)` for both variables (made to hold: `G(v)` holds `lift v`).
     #[test]
     fn rule_13_8_checking(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::first_order(seed));
+        let (mut g, x, y) = values_from(Generator::typed(seed));
         let e = kernel(&g.program(&Kind::Value, &[Kind::Value, Kind::Value], DEPTH));
         let types = [or(&up(&x), &domain_term(&mut g)), or(&up(&y), &domain_term(&mut g))];
         prop_assert!(has(&x, &types[0]) && has(&y, &types[1]));
@@ -488,7 +498,7 @@ proptest! {
     /// One direction: where the kernel shows `f :: A -> B`, `f x :: B`.
     #[test]
     fn rule_11_7_arrow_sound(seed in any::<u64>()) {
-        let (mut g, x, y) = values_from(Generator::first_order(seed));
+        let (mut g, x, y) = values_from(Generator::typed(seed));
         let f = run(&g.closed_function(), &[]);
         let a = or(&dom(&f).unwrap(), &domain_term(&mut g));
         let b = or(&cod(&f).unwrap(), &domain_term(&mut g));
@@ -509,7 +519,7 @@ proptest! {
     /// One direction: each alternative of the sum shown to have the arrow type.
     #[test]
     fn rule_11_10_sum_of_functions(seed in any::<u64>()) {
-        let mut g = Generator::first_order(seed);
+        let mut g = Generator::typed(seed);
         let f = run(&g.closed_function(), &[]);
         let h = run(&g.closed_function(), &[]);
         let a = or(&dom(&f).unwrap(), &dom(&h).unwrap());
@@ -586,10 +596,10 @@ fn self_application_did_not_finish() {
 fn fit_gives_each_answer() {
     let f = constant_function(named("x", 1), unit());
     let (closure, ()) = f.get().unwrap();
-    assert_eq!(fits(closure, &named("x", 0)), Fit::All);
-    assert_eq!(fits(closure, &named("y", 0)), Fit::Nothing);
+    assert_eq!(fits(closure, &named("x", 0)).unwrap(), Fit::All);
+    assert_eq!(fits(closure, &named("y", 0)).unwrap(), Fit::Nothing);
     assert_eq!(
-        fits(closure, &or(&named("x", 0), &named("y", 0))),
+        fits(closure, &or(&named("x", 0), &named("y", 0))).unwrap(),
         Fit::Part
     );
 }
@@ -655,35 +665,26 @@ fn checking_a_projection_of_a_universe_is_an_error() {
     ));
 }
 
-/// Disagrees with the model: fit keeps or drops whole alternatives, so `Num`, of which only
-/// `1.0` fits `1.0@1`, is dropped whole. The model restricts to the part of `Num` that fits.
-/// So `cod f` is `!`, the kernel shows `f :: Num -> !`, and `f 1.0 = 1.0` is not `:: !`:
-/// [11.7] and [13.8] fail for programs that apply functions to types. The same holds for a
-/// function passed to an arrow domain: the model keeps the steps that fit, the kernel the
-/// whole function or nothing. Needs a meet of an argument with a domain.
+/// The part of `Num` that fits `1.0@1` is `1.0`: `cod f` is `1.0@1`, and `f :: Num -> !` is
+/// not shown.
 #[test]
-#[ignore = "fit drops a type atom that only partly fits; arrow check unsound there"]
-fn fit_is_whole() {
+fn part_of_a_type_reaches_the_body() {
     let inner = Program::lambda(Program::Constant(number(1.0, 1)), Program::Variable(0));
     let f = lambda(num_type(1), Program::apply(inner, Program::Variable(0)));
     let result = apply(&f, &number(1.0, 0)).unwrap();
     assert_eq!(result, number(1.0, 0));
     let b = cod(&f).unwrap();
-    assert!(has(&f, &arrow(&num_type(1), &b).unwrap()));
+    assert_eq!(b, number(1.0, 1));
     assert!(has(&result, &b));
+    assert!(!has(&f, &arrow(&num_type(1), &nothing()).unwrap()));
 }
 
-/// Disagrees with the model [9.8]: `1.0@1 | Num` is `Num`, which as a whole does not fit
-/// `1.0@2`, so the bigger argument gives a smaller result. Same cause as above.
+/// [9.8] with a type in the argument: `1.0@1 | Num` is `Num`, whose part in `1.0@2` is `1.0@1`.
 #[test]
-#[ignore = "fit drops a type atom that only partly fits; application not monotone there"]
-fn bigger_argument_with_a_type_gives_a_smaller_result() {
+fn bigger_argument_with_a_type_gives_a_bigger_result() {
     let f = lambda(number(1.0, 2), Program::Variable(0));
     let small = number(1.0, 1);
     let big = or(&small, &num_type(1));
     assert!(within(&small, &big));
-    assert!(within(
-        &apply(&f, &small).unwrap(),
-        &apply(&f, &big).unwrap()
-    ));
+    assert_eq!(apply(&f, &big).unwrap(), small);
 }

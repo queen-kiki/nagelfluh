@@ -25,6 +25,10 @@ path = "tests/universes.rs"
 name = "functions"
 path = "tests/functions.rs"
 
+[[test]]
+name = "fitting"
+path = "tests/fitting.rs"
+
 [dependencies]
 ariadne = "0.6.0"
 chumsky = "0.14.2"

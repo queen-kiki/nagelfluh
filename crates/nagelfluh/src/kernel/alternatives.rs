@@ -32,6 +32,10 @@ pub enum Former {
     Get {
         part: usize,
     },
+    /// In `Fit`, `part` counts the alternatives of the argument.
+    Fit {
+        part: usize,
+    },
 }
 
 impl std::fmt::Display for Former {
@@ -43,6 +47,7 @@ impl std::fmt::Display for Former {
             Former::Box { part } => write!(f, "box at alternative {part}"),
             Former::Project { part } => write!(f, "projection at alternative {part}"),
             Former::Get { part } => write!(f, "label lookup at alternative {part}"),
+            Former::Fit { part } => write!(f, "fitting part at alternative {part}"),
         }
     }
 }

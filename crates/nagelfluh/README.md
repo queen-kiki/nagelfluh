@@ -57,9 +57,13 @@ lambda domain.
 | fit | `apply.rs` | `fits(closure, x)`: `Fit::All`, `Nothing` or `Part` |
 | `A -> B`, `dom`, `cod` | `function_type.rs` | `arrow(a, b)` is the closure of `(_ :: lift A) => B`; `dom` the written domain, `cod` the lifted body on the domain |
 
-Fit keeps or drops whole alternatives: a type atom (`Num`, a universe) or a function that fits a
-domain only in part is dropped whole, where the model keeps the part (see the ignored tests in
-`tests/functions.rs`).
+The fitting part (`fitting.rs`, `part(x, d)`) is the largest part of `x` whose lift is within
+`d`, built pair by pair of alternatives: covered whole, the domain one level down (`lower`,
+a hook on `Symbol`), position by position, a box against a box and a function against a
+function through `Symbol::part_within`. Where the kernel cannot compute it (a universe that
+would have to be divided, a box holding one, a function that neither fits an arrow nor shares
+no argument with it) it keeps the alternative whole and marks the part inexact; `fits` then
+answers `Fit::Unknown`. The kernel's results are then larger than the model's.
 
 A sum drops an alternative covered by another, in either order of writing. Terms print in the spec's notation; `,` binds tighter than `|`.
 
@@ -91,7 +95,7 @@ The kernel depends on nothing else in the workspace. Extension point: a new `Sym
 `tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
 for `lift`, literals, base types and `::` ([4.1] to [5.12]), `tests/boxes.rs` for boxes, labels
 and projection ([4.6], [6.1] to [6.5], [8.1] to [8.13]), `tests/universes.rs` for universes
-([7.1] to [7.9], and section 3 with universes in the terms), `tests/functions.rs` for
+([7.1] to [7.9], and section 3 with universes in the terms), `tests/fitting.rs` for the fitting part, `tests/functions.rs` for
 programs and functions (sections 9 to 13) against the reference interpreter
 `tests/support/program.rs`. The model is `tests/support/`.
 

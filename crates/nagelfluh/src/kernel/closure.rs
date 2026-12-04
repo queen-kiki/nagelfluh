@@ -11,6 +11,7 @@ use std::{
 use super::{
     alternatives::within,
     evaluation::{EvalError, evaluate, with_budget},
+    fitting::{AtomPart, part},
     lift::lift_normal_form,
     program::Program,
     sum::nothing,
@@ -115,6 +116,19 @@ impl Symbol for Closure {
         other
             .get::<Closure>()
             .is_some_and(|(narrower, ())| self.holds_as_arrow(narrower))
+    }
+
+    /// Against a closure `domain` the kernel cannot show `lift self` within: they share nothing
+    /// when no argument fits both domains, else unknown. The model would keep exactly the steps
+    /// of `self` that fit; the kernel does not build that function.
+    fn part_within(&self, _: &(), domain: &Term) -> AtomPart {
+        let Some((wider, ())) = domain.get::<Closure>() else {
+            return AtomPart::Disjoint;
+        };
+        match part(&self.domain, &wider.domain) {
+            Ok(shared) if shared.exact && shared.term == nothing() => AtomPart::Disjoint,
+            _ => AtomPart::Unknown,
+        }
     }
 
     /// Whether a function is in a universe is not specified (SPEC, "Not specified"): on none.

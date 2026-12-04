@@ -146,10 +146,25 @@ pub fn apply(f: &Lang<Letter>, x: &Lang<Letter>) -> Lang<Letter> {
     result
 }
 
-/// `X/D`: the words of `x` whose lift is in `domain`.
+/// `X/D`: the words of `x` whose lift is in `domain`, an intersection over finite sets. A
+/// function the kernel's rule neither shows within a function of the domain nor shows to share
+/// no argument with every one is kept, as the kernel keeps it.
 pub fn restrict(x: &Lang<Letter>, domain: &Lang<Letter>) -> Lang<Letter> {
     x.iter()
-        .filter(|u| within_patterns(&lift(&Lang::from([(*u).clone()]), up), domain))
+        .filter(|u| {
+            within_patterns(&lift(&Lang::from([(*u).clone()]), up), domain)
+                || undecided_function(u, domain)
+        })
         .cloned()
         .collect()
+}
+
+fn undecided_function(word: &[Letter], domain: &Lang<Letter>) -> bool {
+    let [Letter::Fun(function)] = word else {
+        return false;
+    };
+    domain.iter().any(|piece| match piece.as_slice() {
+        [Letter::Fun(wider)] => !restrict(&function.domain, &wider.domain).is_empty(),
+        _ => false,
+    })
 }
