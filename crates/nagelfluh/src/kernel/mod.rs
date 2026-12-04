@@ -8,11 +8,16 @@ mod alternatives;
 mod elim;
 mod eval;
 mod hint;
+mod lift;
+mod literal;
 mod named;
+mod number;
+mod of_type;
 mod param;
 mod print;
 mod sum;
 mod term;
+mod text;
 mod tuple;
 
 pub use alternatives::{
@@ -21,9 +26,14 @@ pub use alternatives::{
 pub use elim::{Elim, Intro};
 pub use eval::{deep, evaluate, evaluate_closed, session};
 pub use hint::Hint;
+pub use lift::lift;
+pub use literal::{BaseType, Literal, LiteralKind, base_type, literal};
 pub use named::{Named, named};
+pub use number::{Number, NumberValue, num_type, number};
+pub use of_type::of_type;
 pub use param::Param;
 pub use print::MAX_PRINTED;
 pub use sum::{Sum, nothing, sum};
 pub use term::{Children, Node, Symbol, Term};
+pub use text::{Text, TextValue, text, text_type};
 pub use tuple::{Tuple, tuple, unit};

@@ -1,5 +1,5 @@
 //! A named atom at a level, `x@n` (SPEC section 1): a base name and a natural number. An atom is
-//! one letter of a tuple. Knows nothing of tuples, sums or levels beyond holding one.
+//! one letter of a tuple. Knows nothing of tuples or sums.
 
 use std::{
     fmt::{self, Formatter},
@@ -20,6 +20,11 @@ impl Symbol for Named {
 
     fn display(&self, _: &(), f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}@{}", self.name, self.level)
+    }
+
+    /// `lift x@n = x@(n+1)` [4.5].
+    fn lift(&self, _: &()) -> Option<Term> {
+        Some(named(&self.name, self.level + 1))
     }
 }
 

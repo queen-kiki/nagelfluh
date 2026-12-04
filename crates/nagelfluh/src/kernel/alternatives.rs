@@ -13,8 +13,16 @@ pub const MAX_ALTERNATIVES: usize = 1024;
 /// The former whose result grew too large, and which of its parts did it (counted from 0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Former {
-    Tuple { part: usize },
-    Sum { part: usize },
+    Tuple {
+        part: usize,
+    },
+    Sum {
+        part: usize,
+    },
+    /// `part` counts the alternatives of the lifted term.
+    Lift {
+        part: usize,
+    },
 }
 
 impl std::fmt::Display for Former {
@@ -22,6 +30,7 @@ impl std::fmt::Display for Former {
         match self {
             Former::Tuple { part } => write!(f, "tuple at part {part}"),
             Former::Sum { part } => write!(f, "sum at part {part}"),
+            Former::Lift { part } => write!(f, "lift at alternative {part}"),
         }
     }
 }
@@ -52,9 +61,14 @@ fn atoms(term: &Term) -> Alternative {
 }
 
 /// Whether the alternative `wider` covers `narrower`: every tuple `narrower` stands for is one
-/// `wider` stands for. Atom by atom equality.
+/// `wider` stands for. Position by position, each atom of `wider` equals or holds the atom of
+/// `narrower` (`Term::holds`: a base type holds its literals).
 pub fn covers(wider: &[Term], narrower: &[Term]) -> bool {
-    wider == narrower
+    wider.len() == narrower.len()
+        && wider
+            .iter()
+            .zip(narrower)
+            .all(|(w, n)| w == n || w.holds(n))
 }
 
 /// `a within b`: every alternative of `a` is covered by some alternative of `b`.
@@ -70,13 +84,19 @@ pub fn same(a: &Term, b: &Term) -> bool {
     within(a, b) && within(b, a)
 }
 
-/// Adds `word` to `words` unless one there covers it; past `MAX_ALTERNATIVES` an error at `at`.
+/// Adds `word` to `words` unless one there covers it. Those `word` covers leave; `word` takes the
+/// place of the first of them, else goes last. Past `MAX_ALTERNATIVES` an error at `at`.
 pub(super) fn push_new(
     words: &mut Vec<Alternative>,
     word: Alternative,
     at: Former,
 ) -> Result<(), AlgebraError> {
     if words.iter().any(|w| covers(w, &word)) {
+        return Ok(());
+    }
+    if let Some(first) = words.iter().position(|w| covers(&word, w)) {
+        words.retain(|w| !covers(&word, w));
+        words.insert(first.min(words.len()), word);
         return Ok(());
     }
     if words.len() == MAX_ALTERNATIVES {

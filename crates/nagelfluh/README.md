@@ -13,13 +13,24 @@ term is a sum of alternatives, each a flat tuple of atoms.
 | `x@n` | `named.rs` | `named(name, level)` |
 | `a, b`, `()` | `tuple.rs` | `tuple(&[..])`, `unit()`: flattened, distributed over sums, `!` inside gives `!` |
 | `a \| b`, `!` | `sum.rs` | `sum(&[..])`, `nothing()`: no repeats, first written first |
+| `1.5`, `Num` | `number.rs` | `number(value, level)`, `num_type(level)`; numbers compare by bit pattern |
+| `"a"`, `Text` | `text.rs` | `text(value, level)`, `text_type(level)` |
+| `lift a` | `lift.rs` | `lift(term)`: every atom one level up |
+| `e :: T` | `of_type.rs` | `of_type(e, t)`: `lift e` within `t` |
+
+A literal is an atom with a value and a level; the base type of its kind holds every literal of
+that kind on the base type's own level, so a literal on level n has the base type on level n+1.
+`literal.rs` holds what is common to the kinds; a new kind is one `LiteralKind` in its own file.
+A literal prints with `@n` when its level is not 0, a base type when its level is not 1.
 
 `alternatives.rs` is the view the rest reads: `alternatives(term)`, `covers` (when one
-alternative covers another; atom by atom equality), `within(a, b)` and `same(a, b)` (within both
+alternative covers another: position by position, equal or held, as a base type holds its
+literals), `within(a, b)` and `same(a, b)` (within both
 ways; `==` on terms is structural and depends on the order of a sum). A normal form has at most
 `MAX_ALTERNATIVES` (1024) alternatives; more is `AlgebraError::TooManyAlternatives`, naming the
 former and the part. Any node that is neither a tuple nor a sum is an atom, so a new kind of atom
-is a new `Symbol`. Terms print in the spec's notation; `,` binds tighter than `|`.
+is a new `Symbol`; it states its own lift (`Symbol::lift`) and what it holds (`Symbol::holds`).
+A sum drops an alternative covered by another, in either order of writing. Terms print in the spec's notation; `,` binds tighter than `|`.
 
 ## Machinery
 
@@ -46,7 +57,8 @@ kernel/   Term, Symbol, Param, Elim/Intro, evaluation, printing, Hint; atoms, tu
 
 The kernel depends on nothing else in the workspace. Extension point: a new `Symbol`.
 
-`tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`.
+`tests/semiring.rs` checks the formers against the set model of the Lean file and the laws [2.1] to [3.9] with `proptest`; `tests/levels.rs` does the same
+for `lift`, literals, base types and `::` ([4.1] to [5.12]). The model is `tests/support/`.
 
 ## Commands
 

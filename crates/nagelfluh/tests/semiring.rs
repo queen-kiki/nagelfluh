@@ -1,6 +1,6 @@
 //! The semiring of tuples and sums and the order `within` (SPEC sections 2 and 3), against a
-//! reference: the set model of `Nagelfluh.lean` sections 1 to 3, written here over sets of
-//! words of atom indices, independent of the kernel.
+//! reference: the set model of `Nagelfluh.lean` sections 1 to 3 (`support`), over words of
+//! indices into a pool of atoms.
 
 use std::collections::BTreeSet;
 
@@ -10,44 +10,15 @@ use nagelfluh::kernel::{
 };
 use proptest::prelude::*;
 
-/// The model: a term is a set of words; a letter is an index into `POOL`.
+mod support;
+
+/// The model over letters that are indices into `POOL`.
 mod model {
-    use std::collections::BTreeSet;
-
-    pub type Lang = BTreeSet<Vec<usize>>;
-
-    /// `!`
-    pub fn zero() -> Lang {
-        Lang::new()
-    }
-
-    /// `()`
-    pub fn one() -> Lang {
-        Lang::from([Vec::new()])
-    }
+    pub use super::support::{one, sum, tup, within, zero};
+    pub type Lang = super::support::Lang<usize>;
 
     pub fn single(letter: usize) -> Lang {
-        Lang::from([vec![letter]])
-    }
-
-    /// `a | b`: the union.
-    pub fn sum(a: &Lang, b: &Lang) -> Lang {
-        a.union(b).cloned().collect()
-    }
-
-    /// `a, b`: every concatenation `u ++ v`.
-    pub fn tup(a: &Lang, b: &Lang) -> Lang {
-        let mut words = Lang::new();
-        for u in a {
-            for v in b {
-                words.insert(u.iter().chain(v).copied().collect());
-            }
-        }
-        words
-    }
-
-    pub fn within(a: &Lang, b: &Lang) -> bool {
-        a.is_subset(b)
+        super::support::letters(&[letter])
     }
 }
 

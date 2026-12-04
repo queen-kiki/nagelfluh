@@ -9,6 +9,10 @@ autoexamples = false
 name = "semiring"
 path = "tests/semiring.rs"
 
+[[test]]
+name = "levels"
+path = "tests/levels.rs"
+
 [dependencies]
 ariadne = "0.6.0"
 chumsky = "0.14.2"

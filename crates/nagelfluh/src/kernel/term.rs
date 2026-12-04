@@ -65,6 +65,18 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         None
     }
 
+    /// This node as an atom one level up (SPEC section 4). `None`: the atom has no level in it
+    /// and lifts to itself. Tuples and sums are lifted through their alternatives, not here.
+    fn lift(&self, _children: &Self::Children) -> Option<Term> {
+        None
+    }
+
+    /// Whether this atom, read as a type, holds the atom `other` beyond being equal to it (a
+    /// base type holds its literals). The default: nothing beyond equality.
+    fn holds(&self, _children: &Self::Children, _other: &Term) -> bool {
+        false
+    }
+
     /// The symbol's name in messages.
     fn name(&self) -> String {
         let full = std::any::type_name::<Self>();
@@ -89,11 +101,21 @@ trait AnyNode: Any + Debug + Send + Sync {
     fn step(self: Arc<Self>) -> Result<Term, Term>;
     fn display(&self, f: &mut Formatter<'_>) -> fmt::Result;
     fn span(&self) -> Option<Range<usize>>;
+    fn lift(&self) -> Option<Term>;
+    fn holds(&self, other: &Term) -> bool;
 }
 
 impl<S: Symbol> AnyNode for Node<S> {
     fn span(&self) -> Option<Range<usize>> {
         self.sym.span()
+    }
+
+    fn lift(&self) -> Option<Term> {
+        self.sym.lift(&self.children)
+    }
+
+    fn holds(&self, other: &Term) -> bool {
+        self.sym.holds(&self.children, other)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -182,6 +204,16 @@ impl Term {
     /// Where this node was written, if its symbol keeps it.
     pub fn span(&self) -> Option<Range<usize>> {
         self.0.span()
+    }
+
+    /// This term as an atom one level up (`Symbol::lift`); an atom without levels is itself.
+    pub fn lift_atom(&self) -> Term {
+        self.0.lift().unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether this atom holds `other` beyond equality (`Symbol::holds`).
+    pub fn holds(&self, other: &Term) -> bool {
+        self.0.holds(other)
     }
 
     /// Tries the symbol's rule once on this node as it is. `Err` holds the node when the rule
