@@ -233,9 +233,16 @@ per host and its value shared; a file's value is cached by the BLAKE3 hash of it
 the keys of the modules it used, so an edited module, or one using an edited module, is loaded
 again (`Host::loads` counts). A cycle is `ModuleError::Cycle` naming it. A module's program is
 taken without its places, so a finding inside one of its functions is reported where it is
-applied. A native module is a record of its declarations as bridged; its definitions are parsed
-as terms with the members before them and those of the modules it requires in scope; what does
-not map is `Host::unmapped`. `Host::members` lists the labels of a module's value, for an add menu. An unbound name a native module or a file loaded so far provides says so
+applied. A native module without givens is a record of its declarations as bridged; its
+definitions are parsed as terms with the members before them and those of the modules it
+requires in scope. A native module that declares givens is a function from the record of them,
+as a file with givens is: its definitions are a file whose givens are the module's, and
+everything it offers, constants and definitions alike, is a member of the record it gives
+(`a = audio (audio: in.sound); a.rms in.t`, `b = beat (beats: in.beats); b.beat_phase in.t`).
+One rule, because a value is a function or a record, not both. A module requiring it sees its
+constants, which need no given. What does not map is `Host::unmapped`. `Host::members` lists
+the labels of a module's value, or of the record a module with givens gives, for an add menu;
+`Host::givens_of` its givens and `Host::constant_of` a constant of it. An unbound name a native module or a file loaded so far provides says so
 (`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` (served from `modules::DIRECTORY`) holds signed distance functions, rotations and a
 smooth minimum. `tests/modules.rs` checks all of this.
 

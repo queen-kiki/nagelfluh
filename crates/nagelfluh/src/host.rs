@@ -82,11 +82,15 @@ struct Loaded {
     key: Key,
 }
 
-/// A native module's value and the declarations it does not map.
+/// A native module's value, the members a module requiring it sees (those that need no given),
+/// the names it offers, and the declarations it does not map.
 #[derive(Clone)]
 struct Native {
     members: Vec<(String, Term)>,
     value: Term,
+    offers: Vec<String>,
+    /// Its givens: each label and its base type, `None` for numbers.
+    givens: Vec<(String, Option<Term>)>,
     unmapped: Vec<(String, Unmapped)>,
 }
 
@@ -200,10 +204,30 @@ impl Host {
         Some(declared.colour)
     }
 
-    /// The labels of the module `name`'s value, in order: what `name.label` can read. Loads the
-    /// module.
+    /// The labels of the module `name`'s value, in order: what `name.label` can read; for a
+    /// native module with givens, what the record it gives for them offers. Loads the module.
     pub fn members(&self, name: &str) -> Result<Vec<String>, ModuleError> {
+        if let Some(module) = self.natives.get(name) {
+            return Ok(self.native(module)?.offers);
+        }
         Ok(labels(&self.load(name)?.0))
+    }
+
+    /// The givens of the native module `name`, each label with its base type (`None` for
+    /// numbers): what the record it is applied to holds. Empty for a module that is a record.
+    pub fn givens_of(&self, name: &str) -> Vec<(String, Option<Term>)> {
+        let module = self.natives.get(name);
+        module
+            .and_then(|m| self.native(m).ok())
+            .map_or_else(Vec::new, |n| n.givens)
+    }
+
+    /// The member `member` of the native module `name` that needs none of its givens: a type or
+    /// a constant.
+    pub fn constant_of(&self, name: &str, member: &str) -> Option<Term> {
+        let native = self.native(self.natives.get(name)?).ok()?;
+        let found = native.members.into_iter().find(|(m, _)| m == member);
+        found.map(|(_, term)| term)
     }
 
     /// The first module, by name, that provides `label`, among the native modules and the files
@@ -287,7 +311,7 @@ impl Host {
             state.loading.push(name.to_owned());
             state.frames.push(Vec::new());
         }
-        let value = evaluate_file(name, source, self);
+        let value = evaluate_file(name, source, &core_environment(), self);
         let mut state = self.state.borrow_mut();
         state.loading.pop();
         let mut uses = state.frames.pop().unwrap_or_default();
@@ -333,7 +357,9 @@ impl Host {
     }
 
     /// Each declaration in order: a definition is parsed and run with the members before it and
-    /// those of the required modules in scope.
+    /// those of the required modules in scope. A module that declares givens is a function from
+    /// the record of them, as a file with givens is: its definitions are a file whose givens are
+    /// the module's (`with_givens`).
     fn bridge_native(&self, module: &Module) -> Result<Native, ModuleError> {
         let mut environment = core_environment();
         for required in &module.requires {
@@ -341,10 +367,24 @@ impl Host {
                 environment.extend(self.native(other)?.members);
             }
         }
+        let givens: Vec<(&str, &nagelfluh_module::Given)> = module
+            .declarations
+            .iter()
+            .filter_map(|d| match &d.kind {
+                Kind::Given(given) => Some((d.name.as_str(), given)),
+                _ => None,
+            })
+            .collect();
         let mut members = Vec::new();
         let mut unmapped = Vec::new();
+        let mut definitions = Vec::new();
         for declaration in &module.declarations {
             let mapped = match &declaration.kind {
+                Kind::Given(_) if !givens.is_empty() => continue,
+                Kind::Definition { source } if !givens.is_empty() => {
+                    definitions.push((declaration.name.as_str(), source.as_str()));
+                    continue;
+                }
                 Kind::Definition { source } => definition(source, &environment),
                 _ => {
                     let types = |name: &str| {
@@ -362,15 +402,112 @@ impl Host {
                 Err(why) => unmapped.push((declaration.name.clone(), why)),
             }
         }
-        let value = record(&members).map_err(|error| ModuleError::Record {
+        let record_error = |error| ModuleError::Record {
             name: module.name.clone(),
             error,
-        })?;
+        };
+        let mut given_types: Vec<(String, Option<Term>)> = givens
+            .iter()
+            .map(|(name, given)| {
+                let base = match &given.ty {
+                    nagelfluh_module::Type::Named(ty) => environment.get(ty).cloned(),
+                    _ => None,
+                };
+                ((*name).to_owned(), base)
+            })
+            .collect();
+        let constants: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+        let mut offers: Vec<String> = constants.iter().map(|&n| n.to_owned()).collect();
+        let value = if givens.is_empty() {
+            given_types.clear();
+            record(&members).map_err(record_error)?
+        } else {
+            let source = givens_file(&givens, &constants, &definitions);
+            match source.and_then(|source| {
+                evaluate_file(&module.name, &source, &environment, self).map_err(unmapped_of)
+            }) {
+                Ok(function) => {
+                    offers.extend(definitions.iter().map(|(name, _)| (*name).to_owned()));
+                    function
+                }
+                Err(why) => {
+                    given_types.clear();
+                    unmapped.extend(givens.iter().map(|(n, _)| ((*n).to_owned(), why.clone())));
+                    unmapped.extend(
+                        definitions
+                            .iter()
+                            .map(|(n, _)| ((*n).to_owned(), why.clone())),
+                    );
+                    record(&members).map_err(record_error)?
+                }
+            }
+        };
         Ok(Native {
             members,
             value,
+            offers,
+            givens: given_types,
             unmapped,
         })
+    }
+}
+
+/// The label of the record of a native module's givens inside the file `givens_file` writes.
+const GIVENS_RECORD: &str = "module_givens";
+
+/// The file of a native module with givens: its givens stated as a file states them, each bound
+/// to its name, the definitions in order, and the record of the constants and the definitions
+/// provided.
+fn givens_file(
+    givens: &[(&str, &nagelfluh_module::Given)],
+    constants: &[&str],
+    definitions: &[(&str, &str)],
+) -> Result<String, Unmapped> {
+    let mut stated = Vec::new();
+    for (name, given) in givens {
+        let ty = type_source(&given.ty).ok_or_else(|| Unmapped::Function {
+            parameter: (*name).to_owned(),
+        })?;
+        stated.push(format!("{name}: {ty}"));
+    }
+    let mut lines = vec![format!("{GIVENS_RECORD} = given ({});", stated.join(", "))];
+    lines.extend(
+        givens
+            .iter()
+            .map(|(name, _)| format!("{name} = {GIVENS_RECORD}.{name};")),
+    );
+    lines.extend(
+        definitions
+            .iter()
+            .map(|(name, source)| format!("{name} = {source};")),
+    );
+    let provided: Vec<String> = constants
+        .iter()
+        .chain(definitions.iter().map(|(name, _)| name))
+        .map(|name| format!("{name}: {name}"))
+        .collect();
+    lines.push(format!("provide ({})", provided.join(", ")));
+    Ok(lines.join("\n"))
+}
+
+/// A declared type as source: numbers as `Num` or a tuple of them, a base type by its name in
+/// scope; `None` for a function.
+fn type_source(ty: &nagelfluh_module::Type) -> Option<String> {
+    use nagelfluh_module::Type;
+    match ty {
+        Type::Num(1) => Some("Num".into()),
+        Type::Num(width) => Some(format!("({})", vec!["Num"; *width].join(", "))),
+        Type::Named(name) => Some(name.clone()),
+        Type::Function { .. } => None,
+    }
+}
+
+/// Why the file of a native module's definitions failed, for each of its definitions.
+fn unmapped_of(error: ModuleError) -> Unmapped {
+    match error {
+        ModuleError::Syntax { errors, .. } => Unmapped::DefinitionSyntax { errors },
+        ModuleError::Check { findings, .. } => Unmapped::DefinitionRuns { findings },
+        _ => Unmapped::DefinitionRuns { findings: vec![] },
     }
 }
 
@@ -415,11 +552,15 @@ fn labels(value: &Term) -> Vec<String> {
         .collect()
 }
 
-/// A file's value: parsed with `host` for its `use`s, checked, and run; a function of the record
-/// of its givens when it has any.
-fn evaluate_file(name: &str, source: &str, host: &Host) -> Result<Term, ModuleError> {
-    let parsed =
-        parse_file(source, &core_environment(), host).map_err(|errors| syntax(name, errors))?;
+/// A file's value: parsed in `environment` with `host` for its `use`s, checked, and run; a
+/// function of the record of its givens when it has any.
+fn evaluate_file(
+    name: &str,
+    source: &str,
+    environment: &Environment,
+    host: &Host,
+) -> Result<Term, ModuleError> {
+    let parsed = parse_file(source, environment, host).map_err(|errors| syntax(name, errors))?;
     if !parsed.holes.is_empty() {
         return Err(ModuleError::Open { name: name.into() });
     }

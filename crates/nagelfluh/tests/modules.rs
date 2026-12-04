@@ -130,28 +130,42 @@ fn a_given_whose_type_uses_a_failed_use_reports_the_use_only() {
     );
 }
 
+/// `data` and `audio` map every declaration: types, constants, the given `audio` and the 336
+/// definitions of the prelude, which are members of the record `audio` gives for its given.
 #[test]
-fn data_and_audio_map_every_type_and_constant() {
-    let modules = [viz_data::module::module(), viz_audio::module::module()];
-    let host = modules
-        .iter()
-        .fold(Host::new(), |host, m| host.with_native(m.clone()));
-    for module in &modules {
-        let unmapped = host.unmapped(&module.name);
-        let offered = module
-            .declarations
-            .iter()
-            .filter(|d| matches!(d.kind, Kind::Type | Kind::Constant(_)));
-        for declaration in offered {
-            let why = unmapped.iter().find(|(name, _)| *name == declaration.name);
-            assert!(
-                why.is_none(),
-                "{}.{}: {why:?}",
-                module.name,
-                declaration.name
-            );
-        }
+fn data_and_audio_map_every_declaration() {
+    let host = Host::new()
+        .with_native(viz_data::module::module())
+        .with_native(viz_audio::module::module());
+    for module in ["data", "audio"] {
+        let unmapped = host.unmapped(module);
+        assert!(unmapped.is_empty(), "{module}: {unmapped:?}");
     }
+}
+
+/// A native module with givens is a function from their record; what it offers, constants and
+/// definitions, is read from the record it gives.
+#[test]
+fn a_native_module_with_givens_is_a_function_of_them() {
+    let host = Host::new()
+        .with_native(viz_data::module::module())
+        .with_native(viz_audio::module::module());
+    let members = host.members("audio").unwrap();
+    for offered in ["rms", "mel_2", "stft"] {
+        assert!(members.iter().any(|m| m == offered), "{offered}");
+    }
+    let source = "use audio;\nuse data;\n\
+        in = given (p: (Num, Num, Num), t: Num, sound: data.Sound);\n\
+        a = audio (audio: in.sound);\n\
+        provide length in.p - a.rms in.t - data.read (a.rms_curve 2048.0 512.0 in.sound) in.t";
+    let parsed = parse_file(source, &core_environment(), &host).unwrap();
+    let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    let errors: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|f| f.severity() == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

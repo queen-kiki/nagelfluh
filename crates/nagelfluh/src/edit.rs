@@ -464,16 +464,111 @@ fn only_of_type(source: &str, ty: &str, host: &Host) -> String {
 }
 
 fn add(source: &str, outline: &Outline, callee: &str, host: &Host) -> Result<String, EditError> {
+    if !host.givens_of(callee).is_empty() {
+        return Ok(add_applied(source, outline, callee, host));
+    }
+    if let Some((module, member)) = callee.split_once('.') {
+        if !host.givens_of(module).is_empty() {
+            return Ok(add_through_givens(source, outline, module, member, host));
+        }
+        if let Some(applied) = applied_module(outline, module, host) {
+            let arguments = host
+                .constant_of(&applied, member)
+                .map_or_else(Vec::new, |value| arguments_for(source, &value, host));
+            return Ok(insert(source, outline, member, callee, &arguments));
+        }
+    }
     let value =
         callee_value(callee, host).ok_or_else(|| EditError::NoDeclaration(callee.into()))?;
-    let arguments: Vec<String> = arguments_for(source, &value, host)
-        .into_iter()
-        .map(|a| match a.contains(' ') {
-            true => format!("({a})"),
-            false => a,
+    let arguments = arguments_for(source, &value, host);
+    let base = callee.rsplit('.').next().unwrap_or(callee);
+    let added = insert(source, outline, base, callee, &arguments);
+    Ok(match callee.split_once('.') {
+        Some((module, _)) => used(&added, module),
+        None => added,
+    })
+}
+
+/// The native module with givens the definition `name` applies, if it is one.
+fn applied_module(outline: &Outline, name: &str, host: &Host) -> Option<String> {
+    let definition = outline.definitions.iter().find(|d| d.name == name)?;
+    let head = &definition.value.call.as_ref()?.head;
+    (!host.givens_of(head).is_empty()).then(|| head.clone())
+}
+
+/// A native module with givens applied to the record of them, each the one input or definition
+/// of its type, else a hole: `audio_1 = audio (audio: in.sound);`.
+fn add_applied(source: &str, outline: &Outline, module: &str, host: &Host) -> String {
+    let fields: Vec<String> = host
+        .givens_of(module)
+        .iter()
+        .map(|(label, ty)| {
+            let argument = ty
+                .as_ref()
+                .map_or(HOLE.into(), |ty| only_of_type(source, &print(ty), host));
+            format!("{label}: {argument}")
         })
         .collect();
-    let base = callee.rsplit('.').next().unwrap_or(callee);
+    let record = format!("({})", fields.join(", "));
+    let added = insert(source, outline, module, module, &[record]);
+    used(&added, module)
+}
+
+/// A member of a native module with givens, read from the module applied: from the first
+/// definition that applies it, else from one added for it.
+fn add_through_givens(
+    source: &str,
+    outline: &Outline,
+    module: &str,
+    member: &str,
+    host: &Host,
+) -> String {
+    let applies = |outline: &Outline| {
+        let found = outline.definitions.iter().find(|d| {
+            d.value
+                .call
+                .as_ref()
+                .is_some_and(|call| call.head == module)
+        });
+        found.map(|d| d.name.clone())
+    };
+    let (source, holder) = match applies(outline) {
+        Some(holder) => (source.to_owned(), holder),
+        None => {
+            let applied = add_applied(source, outline, module, host);
+            let holder = applies(&crate::parse::outline(&applied)).unwrap_or_default();
+            (applied, holder)
+        }
+    };
+    let arguments = host
+        .constant_of(module, member)
+        .map_or_else(Vec::new, |value| arguments_for(&source, &value, host));
+    let callee = format!("{holder}.{member}");
+    insert(
+        &source,
+        &crate::parse::outline(&source),
+        member,
+        &callee,
+        &arguments,
+    )
+}
+
+/// `source` with `name_n = callee arguments;` after its last definition, `name_n` the first
+/// free name from `base`.
+fn insert(
+    source: &str,
+    outline: &Outline,
+    base: &str,
+    callee: &str,
+    arguments: &[String],
+) -> String {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|a| match a.contains(' ') && !a.starts_with('(') {
+            true => format!("({a})"),
+            false => a.clone(),
+        })
+        .collect();
     let environment = core_environment();
     let taken = |name: &str| {
         outline.definitions.iter().any(|d| d.name == name)
@@ -488,7 +583,7 @@ fn add(source: &str, outline: &Outline, callee: &str, host: &Host) -> Result<Str
         true => format!("{name} = {callee};"),
         false => format!("{name} = {callee} {};", arguments.join(" ")),
     };
-    let added = match (outline.definitions.last(), &outline.provided) {
+    match (outline.definitions.last(), &outline.provided) {
         (Some(last), _) => {
             let end = last.statement_span.end;
             replaced(source, end..end, &format!("\n{statement}"))
@@ -498,13 +593,16 @@ fn add(source: &str, outline: &Outline, callee: &str, host: &Host) -> Result<Str
             replaced(source, start..start, &format!("{statement}\n"))
         }
         (None, None) => format!("{source}{statement}\n"),
-    };
-    Ok(match callee.split_once('.') {
-        Some((module, _)) if !outline.uses.iter().any(|u| u.name == module) => {
-            with_use(&added, &crate::parse::outline(&added), module)
-        }
-        _ => added,
-    })
+    }
+}
+
+/// `source` with `use module;` unless it has it.
+fn used(source: &str, module: &str) -> String {
+    let outline = crate::parse::outline(source);
+    match outline.uses.iter().any(|u| u.name == module) {
+        true => source.to_owned(),
+        false => with_use(source, &outline, module),
+    }
 }
 
 /// `source` with `use module;` after its other `use` lines, or else after its header comment.
