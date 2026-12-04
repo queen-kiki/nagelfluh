@@ -125,6 +125,8 @@ impl<'s> Lowering<'s> {
         match value.view() {
             View::Number(x) => Ok(self.push(Op::Constant(x), vec![], 1, Stage::Constant, span)),
             View::Tuple(elements) => self.lower_tuple(&elements, span),
+            // A box only keeps a tuple from flattening; the program sees its contents.
+            View::Boxed(contents) => self.lower(&contents, span),
             View::Closure { name } => {
                 let name = name.as_deref().unwrap_or("λ").to_string();
                 Err(LowerError::Function {
@@ -146,6 +148,7 @@ impl<'s> Lowering<'s> {
             Neutral::Given(role) => self.lower_given(role, printed, span),
             Neutral::Builtin(builtin, arguments) => self.lower_prim(builtin, &arguments, span),
             Neutral::Project(tuple, index) => self.lower_projection(&tuple, &index, span),
+            Neutral::Field(record, label) => self.lower_field(&record, &label, span),
             Neutral::Iterate {
                 count,
                 function,
@@ -323,6 +326,7 @@ impl<'s> Lowering<'s> {
                 span: span.clone(),
             });
         }
+        let init_value = init.clone();
         let init = self.lower(init, span)?;
         let width = self.nodes[init].width;
         let init = self.scalars(init, span);
@@ -348,10 +352,7 @@ impl<'s> Lowering<'s> {
             })
             .collect();
         let state = self.lower_all(&givens, span)?;
-        let state_value = match width {
-            1 => givens[0].clone(),
-            _ => Value::tuple(givens),
-        };
+        let state_value = self.mirror(&init_value, &mut givens.into_iter(), span)?;
         let body = function.apply(&state_value);
         let next = self.lower(&body, span)?;
         if self.nodes[next].width != width {
@@ -370,6 +371,78 @@ impl<'s> Lowering<'s> {
         self.loops_made.push((count, init, function.id(), iterate));
         self.alive.push(function.clone());
         Ok(iterate)
+    }
+
+    /// A field of a record that is a loop's final state: its components, found from the layout
+    /// of the loop's initial state.
+    fn lower_field(
+        &mut self,
+        record: &Value,
+        label: &str,
+        span: &Span,
+    ) -> Result<NodeId, LowerError> {
+        let missing = || LowerError::NotAValue {
+            term: format!("field {label}"),
+            span: span.clone(),
+        };
+        let View::Neutral(Neutral::Iterate { init, .. }) = record.view() else {
+            return Err(missing());
+        };
+        let atoms = match init.view() {
+            View::Tuple(elements) => elements,
+            _ => vec![init.clone()],
+        };
+        let mut offset = 0;
+        let mut found = None;
+        for atom in &atoms {
+            let node = self.lower(atom, span)?;
+            let width = self.nodes[node].width;
+            if atom.label().as_deref() == Some(label) {
+                found = Some((offset, width));
+            }
+            offset += width;
+        }
+        let (start, width) = found.ok_or_else(missing)?;
+        let whole = self.lower(record, span)?;
+        let components: Vec<NodeId> = (start..start + width)
+            .map(|i| self.component(whole, i, span))
+            .collect();
+        match components.as_slice() {
+            [one] => Ok(*one),
+            _ => {
+                let stage = self.stage_of(&components);
+                Ok(self.push(Op::Tuple, components, width, stage, span))
+            }
+        }
+    }
+
+    /// A value of the same shape as `like` (its tuples, boxes and labels), whose numbers are
+    /// taken from `givens` in order: the state of a loop as its body sees it.
+    fn mirror(
+        &mut self,
+        like: &Value,
+        givens: &mut impl Iterator<Item = Value>,
+        span: &Span,
+    ) -> Result<Value, LowerError> {
+        match like.view() {
+            View::Tuple(elements) => {
+                let elements = elements
+                    .iter()
+                    .map(|e| self.mirror(e, givens, span))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::tuple(elements))
+            }
+            View::Boxed(contents) => Ok(like.rebox(self.mirror(&contents, givens, span)?)),
+            _ => {
+                let node = self.lower(like, span)?;
+                let width = self.nodes[node].width;
+                let taken: Vec<Value> = givens.take(width).collect();
+                Ok(match width {
+                    1 => taken[0].clone(),
+                    _ => Value::tuple(taken),
+                })
+            }
+        }
     }
 
     /// The child of a sample or a filter read: a time that does not depend on `p`.

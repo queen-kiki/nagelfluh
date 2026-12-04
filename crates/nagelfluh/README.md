@@ -17,10 +17,17 @@ own file for `iterate`), as a table at its top.
 | Π (`function.rs`) | `A : s1`, `x : A ⊢ B : s2` ⊢ `(x : A) -> B : s3` for `(s1, s2, s3)` in `(Type, Type, Type)`, `(Type, Kind, Kind)`, `(Kind, Kind, Kind)` | `x : A ⊢ b : B` ⊢ `x => b : (x : A) -> B` (checked), `(x : A) => b` (inferred) | `f a`, `a : A` ⊢ `B[a]` | a closure entered with `x = a` |
 | `Nat` (`nat.rs`) | `Nat : Type` | `0, 1, ..` | `iterate n f z : A` for `f : A -> A`, `z : A` | `iterate 0 f z = z`, `iterate (k+1) f z = iterate k f (f z)` |
 | `Num` (`tuple.rs`) | `Num n : Type` for `n : Nat` | `1.5 : Num 1`; `(a, b) : Num (m + n)` for `a : Num m`, `b : Num n`, flattened | `v.i : Num 1` for a literal `i` below the width | `(a0, .., ak).i = ai` |
+| boxes and records (`record.rs`) | `{A}`, `l: A`, and a tuple of types, are types | `{e} : {A}`, `l: e : l: A`; a tuple's type is the tuple of its atoms' types | `t.l` the contents of the box labelled `l`; `t.i` the atom at position i (a box stays a box); `unbox b` | `(.., l: e, ..).l = e`, `unbox {e} = e` |
 | `Bool` (`boolean.rs`) | `Bool : Type` | `true`, `false` | `if c a b : A` | `if true a b = a`, `if false a b = b` |
 | `Text` (`atom.rs`) | `Text : Type` | `"..."` | | |
 | track types (`track_types.rs`) | `Sound`, `Spectra`, `Events : Type`; `Curve n : Type` | none yet | none yet | |
 
+- A tuple is a flat sequence of atoms. `{e}` is one atom flattening does not look into; `l: e`
+  is a box with a name, part of its type. A tuple of labelled boxes is a record, written as a
+  type the same way: `(z: Num 3, dr: Num 1)`. Order is part of the type. Bare atoms may stand
+  beside labelled boxes; a box may hold a function. A label twice in one tuple would make a sum
+  (`(x: a, x: b)` has under `x` a sum of `a` and `b`); sums are not built yet, and the checker
+  says so.
 - There is no `(Kind, Type)` rule: a value cannot take a type as argument, so there is no
   polymorphism over types and no `Type : Type`.
 - A `Nat` counts as a `Num 1` in a tuple and as an argument of a builtin; `+` and `*` of `Nat`s
@@ -48,15 +55,16 @@ A term prints with its sharing: a subterm reached twice prints once, as `$1`, af
 
 ```text
 term    := (name (":" term)? "=" term ";")* tuple   definitions, each seen by the next
-tuple   := arrow ("," arrow)*                       tuple if there is at least one comma
+tuple   := element ("," element)*                   tuple if there is at least one comma
+element := label ":" arrow | arrow                  a labelled box, or an atom
 arrow   := sum ("->" arrow)?                        function type, right associative
 sum     := product (("+" | "-") product)*
 product := unary (("*" | "/") unary)*
 unary   := "-" unary | app
 app     := proj proj*                               application, left associative
 proj    := primary ("." index)*                     projection, binds tighter than application
-index   := nat | name | "(" term ")"
-primary := float | nat | string
+index   := nat | label | "(" term ")"
+primary := float | nat | string | "{" term "}"
          | name "=>" term                           λ, checked against a known function type
          | "(" name ":" term ")" "=>" term          λ with its parameter's type
          | "(" name ":" term ")" "->" term          dependent function type
@@ -67,6 +75,10 @@ primary := float | nat | string
   may stand wherever a term does. A file is a list of definitions followed by the result.
 - A λ needs its parameter's type where nothing gives it: bind it with a stated type
   (`f : Num 3 -> Num 1 = x => ..;`) or write the parameter's type (`(x : Num 3) => ..`).
+- `.name` after a term is a label projection; a computed position is written `.(i)`.
+- `(x : A) => b` and `(x : A) -> B` bind `x`; `(x: A, y: B)` (two or more fields) is a record.
+  A one-field record type in a function's domain cannot be written as `(x: A) -> B`, which is a
+  binder.
 - `a + b` is the builtin `add a b`, whatever `add` is bound to; `-a` is `neg a`.
 - `1.5` is a `Num 1`, `2` a `Nat`. After a dot, `0.1` is two indices: `t.0.1`.
 - `//` starts a comment.

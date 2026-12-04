@@ -1,5 +1,5 @@
-//! The mandelbulb of `scenes/mandelbulb.nf` against a direct Rust implementation of the same
-//! distance estimator.
+//! The mandelbulb of `tests/fixtures/mandelbulb.nf` against a direct Rust implementation of the
+//! same distance estimator. The fixture is a copy of the scene, so the scene can change.
 //!
 //! The literal count of 8 unrolls. The tests also replace it by 1, and by a count that is not
 //! known at checking, which lowers to a loop.
@@ -14,7 +14,7 @@ use nagelfluh::{
 /// order, so they agree to this much, relative to the distance.
 const MANDELBULB_TOLERANCE: f32 = 1e-4;
 
-const SOURCE: &str = include_str!("../scenes/mandelbulb.nf");
+const SOURCE: &str = include_str!("fixtures/mandelbulb.nf");
 const LITERAL_COUNT: &str = "iterations = 8;";
 
 /// A constant band level in dB, so its smoothing is the same constant: halfway between -70 and

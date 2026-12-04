@@ -11,7 +11,7 @@ use crate::{
     iterate::Iterate,
     kernel::{
         BoolType, Hint, Lam, LamOf, NatType, NumType, Param, Term, TextType, Truth, TypeSort,
-        if_term, nat_type,
+        if_term, nat_type, unbox_term,
     },
     signal::{Filtered, Filters, Sample},
     track_types::{CurveType, TrackType},
@@ -78,6 +78,7 @@ fn type_name(name: &str, hint: Hint) -> Option<Term> {
         "true" => atom(Term::new(Truth(true), ())),
         "false" => atom(Term::new(Truth(false), ())),
         "if" => atom(if_term(hint)),
+        "unbox" => atom(unbox_term(hint)),
         "Num" => atom(family(Term::new(NumType, [Term::new(Param(0), ())]), hint)),
         "Curve" => atom(family(
             Term::new(CurveType, [Term::new(Param(0), ())]),

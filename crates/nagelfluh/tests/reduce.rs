@@ -175,7 +175,7 @@ fn tuples() {
         ("((x => x) 1, 2)", "(1, 2)"),
         (
             "(x => (x, \"s\")) 1",
-            "type error: expected a number, found Text",
+            "type error: expected a number or a box, found Text",
         ),
         // A λ body reaches past the comma, application does not.
         (
@@ -200,7 +200,10 @@ fn projection() {
         ),
         ("(p => p.1) (1, 2)", "2"),
         // The index is a term and gets reduced.
-        ("(i => (7, 8).i) 0", "7"),
+        (
+            "(i => (7, 8).i) 0",
+            "type error: expected a record with i, found Num 2",
+        ),
         ("(7, 8).((x => x) 1)", "8"),
         // The projected element is reduced.
         ("(1, (x => x) 2).1", "2"),

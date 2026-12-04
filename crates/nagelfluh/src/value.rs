@@ -26,6 +26,8 @@ pub struct Value(Term);
 pub enum View {
     Number(f32),
     Tuple(Vec<Value>),
+    /// A box or a labelled box, and its contents.
+    Boxed(Value),
     /// A function, with the name it was written with.
     Closure {
         name: Option<Arc<str>>,
@@ -40,6 +42,8 @@ pub enum Neutral {
     Builtin(&'static Builtin, Vec<Value>),
     /// A component of a value that is not a tuple: the value and the index.
     Project(Value, Value),
+    /// The field with a label of a value that is not a tuple: the value and the label.
+    Field(Value, Arc<str>),
     /// `iterate count function init` with a count that is not a whole number.
     Iterate {
         count: Value,
@@ -78,6 +82,18 @@ impl Value {
         Value::evaluate(&Term::new(Tup, elements))
     }
 
+    /// The label of a labelled box.
+    pub fn label(&self) -> Option<Arc<str>> {
+        self.0
+            .get::<kernel::Labelled>()
+            .map(|(l, _)| l.label.clone())
+    }
+
+    /// This box, labelled the same, holding `contents` instead.
+    pub fn rebox(&self, contents: Value) -> Value {
+        Value(self.0.clone().map_children(&mut |_| contents.0.clone()))
+    }
+
     /// Identifies the value while it is alive: equal for the same shared value.
     pub fn id(&self) -> usize {
         self.0.address()
@@ -96,6 +112,9 @@ impl Value {
         if let Some((_, elements)) = term.get::<Tup>() {
             return View::Tuple(elements.iter().cloned().map(Value).collect());
         }
+        if let Some(contents) = kernel::box_contents(term) {
+            return View::Boxed(Value(contents.clone()));
+        }
         if let Some((Closure(hint), _)) = term.get::<Closure>() {
             return View::Closure {
                 name: hint.name.clone(),
@@ -112,6 +131,9 @@ impl Value {
         }
         if let Some((prim, arguments)) = term.get::<Prim>() {
             return Neutral::Builtin(prim.builtin, values(arguments));
+        }
+        if let Some((field, [tuple])) = term.get::<kernel::LabelProject>() {
+            return Neutral::Field(Value(tuple.clone()), field.label.clone());
         }
         if let Some((_, (tuple, [index]))) = term.get::<Project>() {
             return Neutral::Project(Value(tuple.clone()), Value(index.clone()));

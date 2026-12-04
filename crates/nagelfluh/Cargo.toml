@@ -25,6 +25,14 @@ name = "mandelbulb"
 path = "tests/mandelbulb.rs"
 
 [[test]]
+name = "records"
+path = "tests/records.rs"
+
+[[test]]
+name = "scenes"
+path = "tests/scenes.rs"
+
+[[test]]
 name = "signal"
 path = "tests/signal.rs"
 

@@ -2,14 +2,15 @@
 //!
 //! ```text
 //! term    := (name (":" term)? "=" term ";")* tuple   definitions, each seen by the next
-//! tuple   := arrow ("," arrow)*      tuple if there is at least one comma
+//! tuple   := element ("," element)*  tuple if there is at least one comma
+//! element := label ":" arrow | arrow a labelled box, or an atom
 //! arrow   := sum ("->" arrow)?       function type, right associative
 //! sum     := product (("+" | "-") product)*
 //! product := unary (("*" | "/") unary)*
 //! unary   := "-" unary | app
 //! app     := proj proj*              application, left associative
 //! proj    := primary ("." index)*    projection, left associative, binds tighter than application
-//! index   := nat | name | "(" term ")"
+//! index   := nat | label | "(" term ")"  a position, a label, or a computed position
 //! primary := float                   1.5
 //!          | nat                     42
 //!          | string                  "any text without a double quote"
@@ -17,6 +18,7 @@
 //!          | "(" name ":" term ")" "=>" term    λ with its parameter's type
 //!          | "(" name ":" term ")" "->" term    dependent function type
 //!          | name                    bound by an enclosing λ or definition, or in the environment
+//!          | "{" term "}"            a box: one atom a tuple does not flatten into
 //!          | "(" ")"                 the empty tuple
 //!          | "(" term ")"
 //! ```
@@ -33,7 +35,10 @@
 
 use crate::{
     environment::Environment,
-    kernel::{Ann, Apply, Float, Hint, Int, Lam, LamOf, Lit, Param, Pi, Project, Term, Tup},
+    kernel::{
+        Ann, Apply, Boxed, Float, Hint, Int, LabelProject, Labelled, Lam, LamOf, Lit, Param, Pi,
+        Project, Term, Tup,
+    },
 };
 use ariadne::{Label, Report, ReportKind, Source};
 use chumsky::{
@@ -79,6 +84,10 @@ enum Tok<'s> {
     Star,
     #[token("/")]
     Slash,
+    #[token("{")]
+    OpenBox,
+    #[token("}")]
+    CloseBox,
     #[token("(")]
     Open,
     #[token(")")]
@@ -99,6 +108,8 @@ impl std::fmt::Display for Tok<'_> {
             Tok::Float(x) => write!(f, "{x}"),
             Tok::Assign => write!(f, "="),
             Tok::Colon => write!(f, ":"),
+            Tok::OpenBox => write!(f, "{{"),
+            Tok::CloseBox => write!(f, "}}"),
             Tok::To => write!(f, "->"),
             Tok::Semicolon => write!(f, ";"),
             Tok::Plus => write!(f, "+"),
@@ -114,6 +125,12 @@ impl std::fmt::Display for Tok<'_> {
             Tok::Error => write!(f, "<error>"),
         }
     }
+}
+
+/// What follows a dot: positions, or a label.
+enum Step<'s> {
+    Positions(Vec<Ast<'s>>),
+    Label(&'s str, SimpleSpan),
 }
 
 /// A parsed term with its names unresolved. A name keeps its span for error messages.
@@ -140,6 +157,12 @@ enum Ast<'s> {
     App(Box<Ast<'s>>, Box<Ast<'s>>),
     Tup(Vec<Ast<'s>>),
     Proj(Box<Ast<'s>>, Box<Ast<'s>>),
+    /// `t.label`.
+    Field(Box<Ast<'s>>, &'s str, SimpleSpan),
+    /// `{e}`.
+    Boxed(Box<Ast<'s>>, SimpleSpan),
+    /// `label: e`.
+    Labelled(&'s str, SimpleSpan, Box<Ast<'s>>),
 }
 
 impl<'s> Ast<'s> {
@@ -207,7 +230,11 @@ where
         let binder = ident
             .map_with(|x, e| (x, e.span()))
             .then_ignore(just(Tok::Colon))
-            .then(term.clone())
+            .then(term.clone().try_map(|ty: Ast<'s>, span| match ty {
+                // `(x: a, y: b)` is a record, not a binder.
+                Ast::Tup(_) => Err(Rich::custom(span, "a record")),
+                ty => Ok(ty),
+            }))
             .delimited_by(just(Tok::Open), just(Tok::Close));
 
         let typed_lam = binder
@@ -229,6 +256,11 @@ where
 
         let paren = term.clone().delimited_by(just(Tok::Open), just(Tok::Close));
 
+        let boxed = term
+            .clone()
+            .delimited_by(just(Tok::OpenBox), just(Tok::CloseBox))
+            .map_with(|e, x| Ast::Boxed(Box::new(e), x.span()));
+
         // `lam` goes before `name` and `unit` before `paren`: both pairs start with the same
         // token, and `choice` takes the first alternative that succeeds.
         let primary = choice((
@@ -241,6 +273,7 @@ where
             name,
             unit,
             paren.clone(),
+            boxed,
         ))
         .boxed();
 
@@ -251,17 +284,20 @@ where
                 .collect::<Vec<_>>()
         });
 
-        // No `lam` here, its body would swallow the rest of the line: `t.i => i x`.
+        // After a dot: positions, a label, or a computed position in parentheses.
         let index = choice((
-            nat.map(|i| vec![i]),
-            split,
-            name.map(|i| vec![i]),
-            paren.map(|i| vec![i]),
+            nat.map(|i| Step::Positions(vec![i])),
+            split.map(Step::Positions),
+            ident.map_with(|l, e| Step::Label(l, e.span())),
+            paren.map(|i| Step::Positions(vec![i])),
         ));
 
         let proj = primary.foldl(
             just(Tok::Dot).ignore_then(index).repeated(),
-            |tuple, indices| indices.into_iter().fold(tuple, Ast::proj),
+            |tuple, step| match step {
+                Step::Positions(indices) => indices.into_iter().fold(tuple, Ast::proj),
+                Step::Label(label, span) => Ast::Field(Box::new(tuple), label, span),
+            },
         );
 
         let proj = proj.boxed();
@@ -311,7 +347,14 @@ where
             })
             .boxed();
 
-        let tuple = arrow
+        let element = ident
+            .map_with(|l, e| (l, e.span()))
+            .then_ignore(just(Tok::Colon))
+            .then(arrow.clone())
+            .map(|((label, span), e)| Ast::Labelled(label, span, Box::new(e)))
+            .or(arrow);
+
+        let tuple = element
             .separated_by(just(Tok::Comma))
             .at_least(1)
             .collect()
@@ -473,6 +516,20 @@ fn resolve<'s>(
                 .map(|c| resolve(c, scope))
                 .collect::<Result<Vec<_>, SimpleSpan>>()?,
         ),
+        Ast::Field(tuple, label, span) => {
+            let hint = Hint::new(label, span.into_range());
+            let label = (*label).into();
+            Term::new(LabelProject { label, hint }, [resolve(tuple, scope)?])
+        }
+        Ast::Boxed(contents, span) => Term::new(
+            Boxed(Hint::new("{}", span.into_range())),
+            [resolve(contents, scope)?],
+        ),
+        Ast::Labelled(label, span, contents) => {
+            let hint = Hint::new(label, span.into_range());
+            let label = (*label).into();
+            Term::new(Labelled { label, hint }, [resolve(contents, scope)?])
+        }
         Ast::Proj(l, r) => Term::new(
             Project::default(),
             (resolve(l, scope)?, [resolve(r, scope)?]),
