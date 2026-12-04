@@ -166,11 +166,14 @@ impl Builtin {
             && let Some(domains) = self.declared_domains()
         {
             // Declared types: a curried function of those types, which applies partly too.
-            return domains.into_iter().rev().fold(node, |body, domain| {
-                Term::new(
-                    LamOf(hint.clone()),
-                    (domain, Term::new(Lam(hint.clone()), body)),
-                )
+            let names = self.constant.parameters.iter().map(|p| p.name.clone());
+            let named: Vec<(Term, String)> = domains.into_iter().zip(names).collect();
+            return named.into_iter().rev().fold(node, |body, (domain, name)| {
+                let hint = Hint {
+                    name: Some(name.as_str().into()),
+                    span: hint.span.clone(),
+                };
+                Term::new(LamOf(hint.clone()), (domain, Term::new(Lam(hint), body)))
             });
         }
         let function = (0..arity).fold(node, |body, _| Term::new(Lam(hint.clone()), body));

@@ -74,6 +74,8 @@ pub struct Inputs<'a> {
     pub time: f32,
     pub features: Features<'a>,
     pub tables: &'a Tables,
+    /// The knobs' current values by index; a knob beyond them reads its boxed value.
+    pub knobs: &'a [f32],
 }
 
 /// A declared given's component at the moment computed, by name and component.
@@ -112,6 +114,7 @@ pub fn tabulate(
                     time,
                     features,
                     tables: &tables,
+                    knobs: &[],
                 };
                 let values = evaluate(&signal.program, &inputs, Stage::Pixel);
                 values[signal.program.result][0]
@@ -248,6 +251,9 @@ impl Evaluation<'_, '_> {
                 builtin.apply_values(&arguments).unwrap_or_default()
             }
             Op::Handle(_) => Vec::new(),
+            Op::Knob { index, value } => {
+                vec![self.inputs.knobs.get(*index).copied().unwrap_or(*value)]
+            }
             Op::Builtin(builtin) => {
                 let arguments: Vec<&[f32]> = node
                     .children

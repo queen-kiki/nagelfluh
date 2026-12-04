@@ -11,7 +11,8 @@
 //! app     := proj proj*              application, left associative
 //! proj    := primary ("." index)*    projection, left associative, binds tighter than application
 //! index   := nat | label | "(" term ")"  a position, a label, or a computed position
-//! primary := float                   1.5
+//! primary := "knob" number overrides?   a knob: `knob 0.3 (min: 0.0, max: 1.0, step: 0.01)`
+//!          | float                   1.5
 //!          | nat                     42
 //!          | string                  "any text without a double quote"
 //!          | name "=>" term          λ, the body reaches as far right as it can; "↦" works too
@@ -33,12 +34,15 @@
 //! free names into the terms of the `Environment`, ariadne renders the errors.
 //! Over 300 lines: one grammar and its name resolution.
 
+use nagelfluh_module::Control;
+
 use crate::{
     environment::Environment,
     kernel::{
         Ann, Apply, Boxed, Float, Hint, Int, LabelProject, Labelled, Lam, LamOf, Lit, Param, Pi,
         Project, Term, Tup,
     },
+    knob::Knob,
 };
 use ariadne::{Label, Report, ReportKind, Source};
 use chumsky::{
@@ -127,6 +131,29 @@ impl std::fmt::Display for Tok<'_> {
     }
 }
 
+/// A value written in a knob's overrides.
+#[derive(Clone)]
+enum Override<'s> {
+    Number(f32),
+    Text(&'s str),
+}
+
+/// The control a knob's overrides give; an unknown field is an error.
+fn knob_overrides(overrides: &[(&str, Override)]) -> Result<Control, ()> {
+    let mut control = Control::default();
+    for (field, value) in overrides {
+        match (*field, value) {
+            ("min", Override::Number(x)) => control.minimum = Some(*x),
+            ("max", Override::Number(x)) => control.maximum = Some(*x),
+            ("step", Override::Number(x)) => control.step = Some(*x),
+            ("unit", Override::Text(t)) => control.unit = Some((*t).to_owned()),
+            ("label", Override::Text(t)) => control.label = Some((*t).to_owned()),
+            _ => return Err(()),
+        }
+    }
+    Ok(control)
+}
+
 /// What follows a dot: positions, or a label.
 enum Step<'s> {
     Positions(Vec<Ast<'s>>),
@@ -135,6 +162,8 @@ enum Step<'s> {
 
 /// A parsed term with its names unresolved. A name keeps its span for error messages.
 enum Ast<'s> {
+    /// `knob 0.3 (min: 0.0, ..)`: the literal, whether it is whole, its span, the overrides.
+    Knob(f32, bool, SimpleSpan, Vec<(&'s str, Override<'s>)>),
     Name(&'s str, SimpleSpan),
     Nat(i64),
     Float(f32),
@@ -263,7 +292,32 @@ where
 
         // `lam` goes before `name` and `unit` before `paren`: both pairs start with the same
         // token, and `choice` takes the first alternative that succeeds.
+        // `knob` and a literal, then optionally `(min: .., max: .., step: .., unit: "..")`.
+        let number = select! {
+            Tok::Float(x) => (x.parse::<f32>().unwrap_or(0.0), false),
+            Tok::Nat(n) => (n as f32, true),
+        }
+        .map_with(|(x, whole), e| (x, whole, e.span()));
+        let override_value = choice((
+            number.map(|(x, _, _)| Override::Number(x)),
+            select! { Tok::Lit(s) => Override::Text(s) },
+        ));
+        let overrides = ident
+            .then_ignore(just(Tok::Colon))
+            .then(override_value)
+            .separated_by(just(Tok::Comma))
+            .collect::<Vec<_>>()
+            .delimited_by(just(Tok::Open), just(Tok::Close));
+        let knob = select! { Tok::Name("knob") => () }
+            .ignore_then(number)
+            .then(overrides.or_not())
+            .map(|((x, whole, span), overrides)| {
+                Ast::Knob(x, whole, span, overrides.unwrap_or_default())
+            })
+            .labelled("knob");
+
         let primary = choice((
+            knob,
             float,
             nat,
             lit,
@@ -471,6 +525,19 @@ fn resolve<'s>(
         Ast::Builtin(n, span) => environment.lookup(n, span.into_range()).ok_or(*span)?,
         Ast::Nat(n) => Term::new(Int(*n), ()),
         Ast::Float(x) => Term::new(Float(*x), ()),
+        Ast::Knob(value, whole, span, overrides) => {
+            let hint = Hint::new("knob", span.into_range());
+            let overrides = knob_overrides(overrides).map_err(|_| *span)?;
+            Term::new(
+                Knob {
+                    value: *value,
+                    whole: *whole,
+                    overrides,
+                    hint,
+                },
+                (),
+            )
+        }
         Ast::Lit(s) => Term::new(Lit(s.to_string()), ()),
         Ast::Lam(x, span, body) => {
             scope.push(*x);

@@ -79,6 +79,36 @@ pub fn lower(term: &Term) -> Result<Residual, CompileError> {
     lower_in(term, &Environment::new(&[]))
 }
 
+/// The editor's graph of a source in `environment`.
+pub fn editor_graph(
+    source: &str,
+    environment: &Environment,
+) -> Result<crate::editor::EditorGraph, CompileError> {
+    let term = parse_in(source, environment)
+        .map_err(CompileError::Syntax)?
+        .ok_or(CompileError::Empty)?;
+    session(|| {
+        let mut checker = checker_in(environment);
+        Ok(crate::editor::graph(&term, &mut checker)?)
+    })
+}
+
+/// A closed term of any type checked, evaluated and lowered: an editor node's probe.
+pub fn lower_probe(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
+    session(|| {
+        checker_in(environment).infer(term)?;
+        Ok(crate::residual::lower_value(&Value::evaluate(term))?)
+    })
+}
+
+/// A checker whose `add` (if the environment has one) adds variable widths.
+fn checker_in(environment: &Environment) -> Checker {
+    match environment.lookup("add", 0..0) {
+        Some(add) => Checker::with_nat_add(add),
+        None => Checker::new(),
+    }
+}
+
 /// As `lower`, with the names of `environment`; its `add` adds variable widths.
 pub fn lower_in(term: &Term, environment: &Environment) -> Result<Residual, CompileError> {
     session(|| {
@@ -115,11 +145,24 @@ impl Residual {
 
     /// The frame stage with the givens' values: every node up to `Stage::Frame`.
     pub fn frame_with(&self, givens: Givens, features: Features, tables: &Tables) -> Values {
+        self.frame_with_knobs(givens, features, tables, &[])
+    }
+
+    /// As `frame_with`, the knobs at `knobs` (by index into `Residual::knobs`) instead of their
+    /// boxed values.
+    pub fn frame_with_knobs(
+        &self,
+        givens: Givens,
+        features: Features,
+        tables: &Tables,
+        knobs: &[f32],
+    ) -> Values {
         let inputs = Inputs {
             givens,
             time: 0.0,
             features,
             tables,
+            knobs,
         };
         eval::evaluate(&self.program, &inputs, Stage::Frame)
     }
@@ -143,6 +186,7 @@ impl Residual {
             time,
             features,
             tables,
+            knobs: &[],
         };
         eval::result(&self.program, &inputs)[0]
     }

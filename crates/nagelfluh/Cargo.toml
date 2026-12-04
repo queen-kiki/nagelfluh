@@ -13,12 +13,20 @@ name = "arithmetic"
 path = "tests/arithmetic.rs"
 
 [[test]]
+name = "editor"
+path = "tests/editor.rs"
+
+[[test]]
 name = "evaluate"
 path = "tests/evaluate.rs"
 
 [[test]]
 name = "wgsl"
 path = "tests/wgsl.rs"
+
+[[test]]
+name = "knobs"
+path = "tests/knobs.rs"
 
 [[test]]
 name = "mandelbulb"

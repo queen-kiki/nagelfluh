@@ -103,6 +103,31 @@ box ((0.35, 0.35, 0.35) * (1.0 + 0.4 * kick))
 `scenes/mandelbulb.nf` (power on smoothed `mel_2`) and `scenes/kick_box.nf` (onsets kick a carved
 box and its satellites) are examples. In the window, `--graph` reloads the file on save.
 
+## Knobs
+
+`knob 0.3` boxes a literal: it never folds, its value is supplied per frame (the boxed literal
+unless the host overrides it), and it reaches the shader as a uniform, so turning it changes no
+WGSL. `knob 3` is a `Nat`. Optional overrides follow in parentheses: `knob 0.3 (min: 0.1, max:
+0.6, step: 0.01, unit: "s", label: "size")`; otherwise the control is the one of the parameter the
+knob is plugged into. In an `iterate` count a knob makes a loop counted per frame. As an
+operator's or a filter's parameter it is read at its boxed value; a change rewrites the literal
+and re-tabulates what depends on it. `Residual::knobs` lists them (place, value, control),
+`Residual::frame_with_knobs` evaluates with values set.
+
+## The editor's graph
+
+`scene::editor_graph(source, environment)` gives the program as plain data for the node editor
+(`editor.rs`): one node per definition and the result, keyed by name. A value that is one
+application of a declared constant (an operator, a reader, a filter, a host's function) has the
+constant's parameters as rows, each with its type, its control, and its feed: another node, a
+knob (the inline control), a plain literal, a function's parameter, or a larger expression as
+text. Any other value (plain arithmetic, tuples) is one node showing its text, with a row per
+definition and knob it reads. A function definition carries its inside as an inner graph with its
+parameters as boundaries. Per node: the type, the kind for colouring (field, number, signal,
+track, record, function), what it can show live (a value per frame, a whole-track curve,
+nothing), and a probe: the program up to the definition, returning it, which
+`scene::lower_probe` lowers so a host can show the value.
+
 ## Program of a scene
 
 - The stage of a node follows from what it depends on: `p` is the pixel stage (WGSL), `t` and

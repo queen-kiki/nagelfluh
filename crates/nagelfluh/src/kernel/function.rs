@@ -148,7 +148,8 @@ impl Symbol for LamOf {
             Ok(cx.quote(&codomain))
         })?;
         let closure = Term::new(Closure(Hint::default()), (codomain, cx.environment()));
-        Ok(Term::new(Pi::default(), (domain, closure)))
+        // The Π keeps the parameter's name, for messages about an argument.
+        Ok(Term::new(Pi(self.0.clone()), (domain, closure)))
     }
 
     fn check(
@@ -227,7 +228,13 @@ impl Intro for Closure {
             return Err(cx.mismatch(&"a function", &cx.show(&function)));
         };
         let (domain, codomain) = (domain.clone(), codomain.clone());
-        cx.check(argument, &domain)?;
+        cx.check(argument, &domain).map_err(|mut error| {
+            let named = function.get::<Pi>().and_then(|(pi, _)| pi.0.name.clone());
+            if let Some(name) = named.filter(|n| !n.is_empty() && &**n != "_") {
+                error.message = format!("{name}: {}", error.message);
+            }
+            error
+        })?;
         Ok(apply(&codomain, &cx.evaluate(argument)))
     }
 }
