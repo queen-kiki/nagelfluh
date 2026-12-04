@@ -87,4 +87,4 @@ pub use term::{Children, Node, Symbol, Term};
 pub use text::{Text, TextValue, text, text_type};
 pub use tuple::{Tuple, tuple, unit};
 pub use universe::{Universe, univ};
-pub use unknown::{AsInput, Identities, Unknown, UnknownError, substitute, unknowns};
+pub use unknown::{AsInput, Identities, Unknown, UnknownError, substitute, unknowns, unknowns_in};

@@ -219,6 +219,42 @@ fn check_value(identity: u64, value: &Term, term: &Term) -> Result<(), UnknownEr
     })
 }
 
+/// The identities of the unknowns `term` depends on, at any depth: what a value computed from
+/// inputs not known yet reads. Each shared node is visited once.
+pub fn unknowns_in(term: &Term) -> std::collections::BTreeSet<u64> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_unknowns(term, &mut found, &mut seen);
+    found
+}
+
+fn collect_unknowns(
+    term: &Term,
+    found: &mut std::collections::BTreeSet<u64>,
+    seen: &mut std::collections::HashSet<usize>,
+) {
+    if !seen.insert(term.address()) {
+        return;
+    }
+    if let Some((unknown, ())) = term.get::<Unknown>() {
+        found.insert(unknown.identity);
+        return;
+    }
+    if let Some((closure, ())) = term.get::<Closure>() {
+        for inside in std::iter::once(&closure.domain)
+            .chain(&closure.environment)
+            .chain(&closure.arguments)
+        {
+            collect_unknowns(inside, found, seen);
+        }
+        return;
+    }
+    term.clone().map_children(&mut |child| {
+        collect_unknowns(&child, found, seen);
+        child
+    });
+}
+
 /// The type atom of the unknown `identity` where it occurs in `term`.
 fn type_of_identity(term: &Term, identity: u64) -> Option<Term> {
     alternatives(term)

@@ -5,7 +5,7 @@
 //! at the track stage. The one entry point for a caller. Over 300 lines: compile, its errors and
 //! the binding of inputs belong together.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use nagelfluh_module::{GivenStage, Kind, Module, Type};
 
@@ -13,8 +13,8 @@ use crate::{
     eval::{self, Features, Givens, Inputs, Tables, TrackError, TrackInputs, TrackMemo, Values},
     host::Host,
     kernel::{
-        Finding, FindingKind, Identities, OpaqueType, Ran, Severity, Term, Unknown, alternatives,
-        num_type,
+        Finding, FindingKind, Identities, OpaqueType, Program, Ran, Severity, Term, Unknown,
+        alternatives, get, num_type,
     },
     parse::{
         Environment, Given, Parsed, Span, Supply, SupplyError, SyntaxError, core_environment,
@@ -156,9 +156,9 @@ pub fn compile_in(
     let findings = without_errors(&parsed, checked.findings)?;
     let givens = unknowns_of_givens(&parsed, &mut Identities::new())?;
     let inputs = bind(&parsed.givens, &givens, sources)?;
-    let ran = evaluate_parsed(&parsed, Supply::Values(&givens))?;
+    let (ran, named) = run_named(&parsed, source, &givens)?;
     let value = one_number(&parsed, ran)?;
-    let lowered = lower(&value, &inputs)?;
+    let lowered = lower(&value, &inputs, &named)?;
     let parameters = sources
         .iter()
         .filter(|s| s.stage == Stage::Pixel)
@@ -173,12 +173,89 @@ pub fn compile_in(
         signals: lowered.signals,
         knobs: lowered.knobs,
         handles: lowered.handles,
+        names: lowered.names,
     };
     Ok(Compiled {
         residual,
         parsed,
         findings,
     })
+}
+
+/// Values of top-level definitions, by name.
+type Named = Vec<(Arc<str>, Value)>;
+
+/// The label of the result in the record `run_named` runs; no definition can have it.
+const RESULT_LABEL: &str = "#result";
+
+/// The run of the program on `givens`, and each top-level definition's value by its name, from
+/// one run of the program providing a record of its result and its definitions, so a
+/// definition's value is the very term the result holds. Without names when the source's
+/// definitions do not line up with the program's or that run finds errors.
+fn run_named(parsed: &Parsed, source: &str, givens: &[Term]) -> Result<(Ran, Named), CompileError> {
+    let plain = || evaluate_parsed(parsed, Supply::Values(givens)).map_err(CompileError::from);
+    let outline = crate::parse::outline(source);
+    let mut chain = 0;
+    let mut at = &parsed.program;
+    while let Program::Define { body, .. } = at {
+        chain += 1;
+        at = body;
+    }
+    let uses = outline.uses.len();
+    if chain != uses + outline.definitions.len() {
+        return Ok((plain()?, Vec::new()));
+    }
+    let label = |position: usize| -> Arc<str> { format!("#{position}").into() };
+    let field = |name: Arc<str>, content: Program| Program::Field {
+        name,
+        content: Arc::new(content),
+        unlevelled: 0,
+    };
+    let mut fields = vec![field(RESULT_LABEL.into(), at.clone())];
+    fields.extend((0..outline.definitions.len()).map(|position| {
+        let variable = chain - 1 - (uses + position);
+        field(label(position), Program::Variable(variable))
+    }));
+    let program = replace_body(&parsed.program, Program::Tuple(fields));
+    let recorded = Parsed {
+        program,
+        ..parsed.clone()
+    };
+    let ran = evaluate_parsed(&recorded, Supply::Values(givens))?;
+    let failed = ran.findings.iter().any(|f| f.severity() == Severity::Error);
+    let Some(record) = ran.value.as_ref().filter(|_| !failed) else {
+        return Ok((plain()?, Vec::new()));
+    };
+    let Ok(result) = get(record, RESULT_LABEL) else {
+        return Ok((plain()?, Vec::new()));
+    };
+    let named = outline
+        .definitions
+        .iter()
+        .enumerate()
+        .filter_map(|(position, definition)| {
+            let value = get(record, &label(position)).ok()?;
+            Some((Arc::from(definition.name.as_str()), Value::new(value)))
+        })
+        .collect();
+    Ok((
+        Ran {
+            value: Some(result),
+            findings: ran.findings,
+        },
+        named,
+    ))
+}
+
+/// `program`, a chain of definitions, with `body` after them.
+fn replace_body(program: &Program, body: Program) -> Program {
+    match program {
+        Program::Define { value, body: rest } => Program::Define {
+            value: value.clone(),
+            body: Arc::new(replace_body(rest, body)),
+        },
+        _ => body,
+    }
 }
 
 /// The open error of a program with holes: each hole with what the check expects of it.

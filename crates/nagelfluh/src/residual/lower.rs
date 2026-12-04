@@ -42,17 +42,38 @@ pub struct Lowered {
     pub signals: Vec<Signal>,
     pub knobs: Vec<KnobEntry>,
     pub handles: Vec<TrackSource>,
+    /// The name each node is bound to, among `named`, the first that is.
+    pub names: Vec<(NodeId, Arc<str>)>,
 }
 
-/// The program of `value`, its inputs bound by `inputs`.
-pub fn lower(value: &Value, inputs: &HashMap<u64, Bound>) -> Result<Lowered, LowerError> {
+/// The program of `value`, its inputs bound by `inputs`, and the node each of `named` is,
+/// when `value` holds it: a value shared with `value`, not lowered on its own.
+pub fn lower(
+    value: &Value,
+    inputs: &HashMap<u64, Bound>,
+    named: &[(Arc<str>, Value)],
+) -> Result<Lowered, LowerError> {
     let mut shared = Shared::default();
-    let (program, _) = Lowering::new(inputs, None, &mut shared).run(value)?;
+    let mut lowering = Lowering::new(inputs, None, &mut shared);
+    let result = lowering.lower(value)?;
+    let mut names: Vec<(NodeId, Arc<str>)> = Vec::new();
+    for (name, named) in named {
+        let node = lowering.by_id.get(&named.id()).copied();
+        if let Some(node) = node.filter(|n| names.iter().all(|(m, _)| m != n)) {
+            names.push((node, name.clone()));
+        }
+    }
+    let program = Program {
+        nodes: lowering.nodes,
+        result,
+        loops: lowering.loops,
+    };
     Ok(Lowered {
         program,
         signals: shared.signals,
         knobs: shared.knobs,
         handles: shared.handles,
+        names,
     })
 }
 

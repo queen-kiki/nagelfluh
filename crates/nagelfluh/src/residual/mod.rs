@@ -171,6 +171,9 @@ pub struct Residual {
     pub knobs: Vec<KnobEntry>,
     /// The whole-track values it reads; each reads only those before it.
     pub handles: Vec<TrackSource>,
+    /// The definition of the program each node's value is bound to, for the nodes that are one;
+    /// the first written when several are.
+    pub names: Vec<(NodeId, Arc<str>)>,
 }
 
 impl Node {

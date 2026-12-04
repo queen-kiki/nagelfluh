@@ -3,7 +3,9 @@
 //! files that do not parse.
 
 use nagelfluh::{
-    editor::{EditorGraph, Feed, Live, NodeKind, RESULT, compile_probe, editor_graph, kind_of},
+    editor::{
+        EditorGraph, Feed, Live, NodeKind, RESULT, compile_probe, editor_graph, kind_of, stage_of,
+    },
     host::Host,
     kernel::{FindingKind, num_type, opaque_type, sum, tuple},
     modules::{scene, track},
@@ -70,7 +72,7 @@ fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
     assert_eq!(level.callee.as_deref(), Some("track.smooth"));
     assert_eq!(level.inputs[0].name, "seconds");
     assert!(matches!(level.inputs[0].feed, Feed::Knob { value, .. } if value == 0.2));
-    assert_eq!(level.inputs[2].feed, Feed::Expression("in.t".into()));
+    assert_eq!(level.inputs[2].feed, Feed::Node("given t".into()));
     assert_eq!(level.ty, "Num");
     assert_eq!(
         (level.kind, level.live),
@@ -378,4 +380,58 @@ provide grow size - rec.size - inner size";
         .map(|&at| source[..at].lines().last().unwrap_or(""))
         .collect();
     assert_eq!(uses.len(), 4, "{lines:?}");
+}
+
+/// What a node depends on comes from its value: the inputs its value, run on unknowns of them,
+/// reads; its stage from theirs.
+#[test]
+fn a_node_depends_on_the_inputs_its_value_reads() {
+    let source = "use track;
+in = given (p: (Num, Num, Num), t: Num);
+two = 1.0 + 1.0;
+level = track.smooth 0.2 track.bass in.t;
+size = 0.3 + 0.5 * level;
+inside = length in.p - size;
+provide inside
+";
+    let graph = editor_graph(source, &host()).unwrap();
+    let sources = sources_of(&scene::module());
+    for (key, depends, stage) in [
+        ("two", vec![], Stage::Constant),
+        ("level", vec!["t"], Stage::Frame),
+        ("size", vec!["t"], Stage::Frame),
+        ("inside", vec!["p", "t"], Stage::Pixel),
+        (RESULT, vec!["p", "t"], Stage::Pixel),
+        ("given p", vec!["p"], Stage::Pixel),
+    ] {
+        let found = node(&graph, key);
+        assert_eq!(found.depends, depends, "{key}");
+        assert_eq!(stage_of(found, &sources), stage, "{key}");
+    }
+}
+
+/// An argument `in.p` is a wire from the input node, not an expression.
+#[test]
+fn an_argument_reading_an_input_is_a_wire_from_it() {
+    let graph = editor_graph(SOURCE, &host()).unwrap();
+    assert_eq!(
+        node(&graph, "level").inputs[2].feed,
+        Feed::Node("given t".into())
+    );
+    assert!(
+        graph
+            .wires
+            .iter()
+            .any(|w| w.from == "given t" && w.to == "level" && w.input == 2)
+    );
+}
+
+/// A known value's type shows each literal as its base type.
+#[test]
+fn a_known_value_shows_its_base_type() {
+    let source = "a = 2.958;\nv = (1.0, 2.0, 3.0);\nr = (x: 1.0, s: \"t\");\nprovide a\n";
+    let graph = editor_graph(source, &Host::new()).unwrap();
+    assert_eq!(node(&graph, "a").ty, "Num");
+    assert_eq!(node(&graph, "v").ty, "Num, Num, Num");
+    assert_eq!(node(&graph, "r").ty, "x: Num, s: Text");
 }

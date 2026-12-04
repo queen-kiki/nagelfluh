@@ -195,6 +195,33 @@ fn every_scene_validates() {
     }
 }
 
+/// A uniform whose value a definition is bound to carries that definition's name; a part of a
+/// definition's formula carries none.
+#[test]
+fn a_uniform_is_named_by_its_definition() {
+    let source = "use track;
+in = given (p: (Num, Num, Num), t: Num);
+level = track.bass in.t;
+radius = 1.0 + 0.2 * level;
+also = radius;
+provide length in.p - radius - length in.p * (2.0 + level)
+";
+    let compiled = compile(source, &sources_of(&scene::module()), &host()).unwrap();
+    let residual = &compiled.residual;
+    let shader = emit(residual, "distance_to_scene", "Scene").unwrap();
+    let names: Vec<Option<&str>> = shader
+        .uniforms
+        .iter()
+        .map(|u| {
+            let named = residual.names.iter().find(|(node, _)| *node == u.node);
+            named.map(|(_, name)| &**name)
+        })
+        .collect();
+    assert!(names.contains(&Some("radius")), "{names:?}");
+    assert!(names.contains(&None), "{names:?}");
+    assert!(!names.contains(&Some("also")), "{names:?}");
+}
+
 /// The modules scenes here may use: a track with `bass`.
 fn host() -> Host {
     Host::new().with_native(track::module(&["bass"]))

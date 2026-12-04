@@ -22,14 +22,15 @@ use crate::{
     host::Host,
     kernel::{
         BaseType, Boxed, Builtin, Closure, FilterFunction, FindingKind, Identities, Iterate,
-        Literal, Named, Number, OpaqueType, Program, Severity, Term, alternatives, apply, cod, dom,
-        evaluate, get, nothing, unknowns,
+        Literal, Named, Number, OpaqueType, Program, Severity, Term, Text, alternatives, apply,
+        base_type, cod, dom, evaluate, get, nothing, sum, tuple, unknowns, unknowns_in,
     },
     parse::{
         ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob, OutlineValue,
         Parsed, Setting, Span, Supply, SyntaxError, core_environment, evaluate_parsed, outline,
-        parse_file_recovering, print,
+        parse_file_recovering, print, unknowns_of_givens,
     },
+    residual::Stage,
     scene::{CompileError, Compiled, Source, compile},
 };
 
@@ -37,6 +38,8 @@ use crate::{
 pub const RESULT: &str = "result";
 /// The keys of input nodes start so: `given p`. A name cannot hold a space.
 pub const GIVEN: &str = "given ";
+/// The name a probe's own inputs are bound to, numbered when the program defines it.
+const PROBE_INPUTS: &str = "probe_inputs";
 /// Longest text an expression row shows; a node shows its whole text.
 pub const MAX_TEXT: usize = 28;
 
@@ -63,11 +66,14 @@ pub struct EditorNode {
     /// The name or member the value applies, as written, if it is one application.
     pub callee: Option<String>,
     pub inputs: Vec<InputRow>,
-    /// The checked type, in surface syntax.
+    /// The checked type, in surface syntax, each literal shown as its base type (`shown`).
     pub ty: String,
     pub kind: NodeKind,
     /// The colour role a module declares for the node's base type.
     pub role: Option<ColourRole>,
+    /// The input labels its value depends on, in the order of the inputs, from the value run on
+    /// unknowns of them; empty inside a function.
+    pub depends: Vec<String>,
     pub live: Live,
     /// The value's text, for a node that is not one application.
     pub text: Option<String>,
@@ -169,6 +175,31 @@ impl Probe {
             Some(i) => format!("{}\nprovide {}.{i};\n", self.prefix, self.name),
         }
     }
+
+    /// The source providing the value read by `module.reader` at the input `time`, a number:
+    /// a whole-track value read at a time. It states the input it needs and uses the reader's
+    /// module, so it compiles to one number per frame.
+    pub fn read_at(&self, module: &str, reader: &str, time: &str) -> String {
+        let outline = crate::parse::outline(&self.prefix);
+        let used = outline.uses.iter().any(|u| u.name == module);
+        let taken = |name: &str| outline.definitions.iter().any(|d| d.name == name);
+        let inputs = (0..)
+            .map(|n| match n {
+                0 => PROBE_INPUTS.to_owned(),
+                n => format!("{PROBE_INPUTS}_{n}"),
+            })
+            .find(|n| !taken(n))
+            .expect("a free name among infinitely many");
+        let using = match used {
+            true => String::new(),
+            false => format!("use {module};\n"),
+        };
+        format!(
+            "{}\n{using}{inputs} = given ({time}: Num);\n\
+             provide {module}.{reader} {} {inputs}.{time};\n",
+            self.prefix, self.name
+        )
+    }
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -223,6 +254,9 @@ pub fn editor_graph(source: &str, host: &Host) -> Result<EditorGraph, EditorErro
     };
     let outline = outline(source);
     let (chain, _) = top_level(&parsed.program);
+    let mut identities = Identities::new();
+    let inputs = inputs_of(&parsed, &mut identities);
+    let given_records = given_records(&outline, &parsed);
     let builder = Builder {
         source,
         outline: &outline,
@@ -232,7 +266,9 @@ pub fn editor_graph(source: &str, host: &Host) -> Result<EditorGraph, EditorErro
         aligned: chain.len() == outline.uses.len() + outline.definitions.len(),
         chain,
         parsed,
-        identities: RefCell::new(Identities::new()),
+        identities: RefCell::new(identities),
+        inputs,
+        given_records,
     };
     let mut graph = builder.program(builder.outline);
     graph.errors = errors;
@@ -323,6 +359,11 @@ struct Builder<'a> {
     /// Unknowns for runs on unknowns and the arguments applied to find domains, never two
     /// alike.
     identities: RefCell<Identities>,
+    /// Unknowns of the givens, and the label of each unknown's identity, for what a value
+    /// depends on.
+    inputs: Option<Inputs>,
+    /// The definitions whose value is a `given`, with the labels written in it.
+    given_records: Vec<(String, Vec<String>)>,
 }
 
 impl Builder<'_> {
@@ -341,6 +382,7 @@ impl Builder<'_> {
                 type_of: self.top_type(index),
             };
             let mut node = self.node(&written, &scope);
+            node.depends = self.depends(index + 1, Program::Variable(0));
             node.probe = Some(Probe {
                 prefix: self.source[..definition.statement_span.end].to_owned(),
                 name: definition.name.clone(),
@@ -364,6 +406,7 @@ impl Builder<'_> {
                 type_of: self.top_type(self.chain.len()),
             };
             let mut node = self.node(&written, &scope);
+            node.depends = self.depends(self.chain.len(), top_level(&self.parsed.program).1);
             node.probe =
                 Some(self.result_probe(outline, provided.statement_span.start, &provided.value));
             graph.nodes.push(node);
@@ -402,12 +445,13 @@ impl Builder<'_> {
                 let (kind, role, live) = self.classify(&type_of);
                 EditorNode {
                     key: format!("{GIVEN}{label}"),
-                    title: label,
+                    title: label.clone(),
                     callee: None,
                     inputs: Vec::new(),
-                    ty: print(&type_of),
+                    ty: shown(&type_of),
                     kind,
                     role,
+                    depends: vec![label],
                     live,
                     text: None,
                     inner: None,
@@ -460,6 +504,35 @@ impl Builder<'_> {
         ran.value
     }
 
+    /// The input labels `program` after the first `count` top-level values depends on: the
+    /// labels of the unknowns of the givens its value, run on them, holds.
+    fn depends(&self, count: usize, program: Program) -> Vec<String> {
+        let Some((givens, labels)) = &self.inputs else {
+            return Vec::new();
+        };
+        if !self.aligned {
+            return Vec::new();
+        }
+        let parsed = Parsed {
+            program: self.prefix(count, program),
+            ..self.parsed.clone()
+        };
+        let Some(value) = evaluate_parsed(&parsed, Supply::Values(givens))
+            .ok()
+            .and_then(|ran| ran.value)
+        else {
+            return Vec::new();
+        };
+        let read = unknowns_in(&value);
+        let mut depends: Vec<String> = Vec::new();
+        for (identity, label) in labels {
+            if read.contains(identity) && !depends.contains(label) {
+                depends.push(label.clone());
+            }
+        }
+        depends
+    }
+
     /// A fresh unknown of `type_of`.
     fn unknown_of(&self, type_of: &Term) -> Option<Term> {
         unknowns(type_of, &mut self.identities.borrow_mut()).ok()
@@ -491,9 +564,10 @@ impl Builder<'_> {
             title,
             callee,
             inputs,
-            ty: print(&written.type_of),
+            ty: shown(&written.type_of),
             kind,
             role,
+            depends: Vec::new(),
             live,
             text,
             inner: None,
@@ -631,8 +705,26 @@ impl Builder<'_> {
             },
             ArgumentForm::Number(_) => Feed::Literal(self.source[span.clone()].to_owned()),
             ArgumentForm::Hole => Feed::Missing,
-            ArgumentForm::Expression => Feed::Expression(shortened(&self.source[span.clone()])),
+            ArgumentForm::Expression => {
+                let written = self.source[span.clone()].trim();
+                match self.given_read(written, scope) {
+                    Some(label) => Feed::Node(format!("{GIVEN}{label}")),
+                    None => Feed::Expression(shortened(written)),
+                }
+            }
         }
+    }
+
+    /// The label of `record.label` written as an argument, when `record` is a top-level
+    /// definition whose value is a `given` with that label: a read of that input.
+    fn given_read(&self, written: &str, scope: &[Bound]) -> Option<String> {
+        let (record, label) = written.split_once('.')?;
+        let bound = scope.iter().rev().find(|b| b.name() == record)?;
+        let Bound::Top { name, .. } = bound else {
+            return None;
+        };
+        let (_, labels) = self.given_records.iter().find(|(n, _)| n == name)?;
+        labels.iter().find(|l| *l == label).cloned()
     }
 
     /// The rows of an expression: each definition and parameter it reads, each input written
@@ -791,6 +883,83 @@ impl Builder<'_> {
         domains.extend(dom(&function).ok());
         (cod(&function).unwrap_or_else(|_| nothing()), domains)
     }
+}
+
+/// Unknowns of the givens, and the label of each unknown's identity.
+type Inputs = (Vec<Term>, Vec<(u64, String)>);
+
+/// Unknowns of the givens of `parsed`, and the label of each identity among them.
+fn inputs_of(parsed: &Parsed, identities: &mut Identities) -> Option<Inputs> {
+    let givens = unknowns_of_givens(parsed, identities).ok()?;
+    let mut labels = Vec::new();
+    for (position, (given, value)) in parsed.givens.iter().zip(&givens).enumerate() {
+        let label = given.label.clone().unwrap_or_else(|| position.to_string());
+        labels.extend(unknowns_in(value).into_iter().map(|i| (i, label.clone())));
+    }
+    Some((givens, labels))
+}
+
+/// The top-level definitions whose value is a `given`, each with the labels written in it.
+fn given_records(outline: &Outline, parsed: &Parsed) -> Vec<(String, Vec<String>)> {
+    outline
+        .definitions
+        .iter()
+        .filter_map(|definition| {
+            let span = &definition.value.span;
+            let labels: Vec<String> = parsed
+                .givens
+                .iter()
+                .filter(|g| span.contains(&g.span.start) && g.span.start == span.start)
+                .filter_map(|g| g.label.clone())
+                .collect();
+            (!labels.is_empty()).then(|| (definition.name.clone(), labels))
+        })
+        .collect()
+}
+
+/// The stage of a node's value: the latest stage of the sources of the inputs it depends on,
+/// `Stage::Constant` for none.
+pub fn stage_of(node: &EditorNode, sources: &[Source]) -> Stage {
+    node.depends
+        .iter()
+        .filter_map(|label| sources.iter().find(|s| &s.label == label))
+        .map(|s| s.stage)
+        .max()
+        .unwrap_or(Stage::Constant)
+}
+
+/// A type as the editor shows it: each literal atom as its base type on its level, so a fully
+/// known value's type reads `Num`, `(Num, Num, Num)`, not the lifted literal `2.958@1`. The
+/// checked type itself is unchanged.
+pub fn shown(type_of: &Term) -> String {
+    print(&widened(type_of))
+}
+
+fn widened(term: &Term) -> Term {
+    let words: Vec<Term> = alternatives(term)
+        .iter()
+        .map(|word| {
+            let atoms: Vec<Term> = word.iter().map(widened_atom).collect();
+            tuple(&atoms).unwrap_or_else(|_| nothing())
+        })
+        .collect();
+    match words.len() {
+        1 => words.into_iter().next().unwrap_or_else(nothing),
+        _ => sum(&words).unwrap_or_else(|_| nothing()),
+    }
+}
+
+fn widened_atom(atom: &Term) -> Term {
+    if let Some((literal, ())) = atom.get::<Literal<Number>>() {
+        return base_type::<Number>(literal.level);
+    }
+    if let Some((literal, ())) = atom.get::<Literal<Text>>() {
+        return base_type::<Text>(literal.level);
+    }
+    if atom.get::<Boxed>().is_some() {
+        return atom.clone().map_children(&mut |child| widened(&child));
+    }
+    atom.clone()
 }
 
 /// A function's program taken apart: its lambdas' domains, outermost first, the definitions

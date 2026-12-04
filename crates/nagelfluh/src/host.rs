@@ -112,6 +112,8 @@ pub struct Host {
     natives: BTreeMap<String, Module>,
     sources: BTreeMap<String, String>,
     directories: Vec<PathBuf>,
+    /// The open scene's file: its directory is served too, the scene itself is not a module.
+    beside: RefCell<Option<PathBuf>>,
     state: RefCell<State>,
 }
 
@@ -141,6 +143,34 @@ impl Host {
         self
     }
 
+    /// Serves the directory of the scene at `scene` too, but not the scene itself, in place of
+    /// the directory of the scene served before.
+    pub fn serve_beside(&self, scene: &std::path::Path) {
+        *self.beside.borrow_mut() = Some(scene.to_owned());
+    }
+
+    /// The directories served: those constructed with, then the open scene's.
+    fn served_directories(&self) -> Vec<PathBuf> {
+        let mut directories = self.directories.clone();
+        let beside = self.beside.borrow();
+        let parent = beside.as_ref().and_then(|scene| scene.parent());
+        if let Some(parent) = parent {
+            let parent = match parent.as_os_str().is_empty() {
+                true => std::path::Path::new("."),
+                false => parent,
+            };
+            directories.push(parent.to_owned());
+        }
+        directories
+    }
+
+    /// Whether `name` is the open scene's own file.
+    fn is_scene(&self, name: &str) -> bool {
+        let beside = self.beside.borrow();
+        let stem = beside.as_ref().and_then(|scene| scene.file_stem());
+        stem.is_some_and(|stem| stem == name)
+    }
+
     /// The file `name` now has the text `source`.
     pub fn set_source(&mut self, name: &str, source: &str) {
         self.sources.insert(name.to_owned(), source.to_owned());
@@ -159,7 +189,7 @@ impl Host {
             .chain(self.sources.keys())
             .cloned()
             .collect();
-        for directory in &self.directories {
+        for directory in &self.served_directories() {
             let Ok(entries) = std::fs::read_dir(directory) else {
                 continue;
             };
@@ -172,6 +202,7 @@ impl Host {
                 }
             }
         }
+        names.retain(|name| !self.is_scene(name));
         names.sort();
         names.dedup();
         names
@@ -211,6 +242,32 @@ impl Host {
             return Ok(self.native(module)?.offers);
         }
         Ok(labels(&self.load(name)?.0))
+    }
+
+    /// Whether the member `member` of the module `name` is a type: a native module's declared
+    /// type, or a value whose atoms are all base types.
+    pub fn is_type(&self, name: &str, member: &str) -> bool {
+        if let Some(module) = self.natives.get(name) {
+            let declared = module.declarations.iter().find(|d| d.name == member);
+            return declared.is_some_and(|d| matches!(d.kind, Kind::Type));
+        }
+        let Ok((value, _)) = self.load(name) else {
+            return false;
+        };
+        let Ok(found) = crate::kernel::get(&value, member) else {
+            return false;
+        };
+        let words = alternatives(&found);
+        !words.is_empty()
+            && words.iter().flatten().all(|atom| {
+                atom.get::<OpaqueType>().is_some()
+                    || atom
+                        .get::<crate::kernel::BaseType<crate::kernel::Number>>()
+                        .is_some()
+                    || atom
+                        .get::<crate::kernel::BaseType<crate::kernel::Text>>()
+                        .is_some()
+            })
     }
 
     /// The givens of the native module `name`, each label with its base type (`None` for
@@ -260,10 +317,10 @@ impl Host {
         if let Some(source) = self.sources.get(name) {
             return Ok(Some(Found::File(source.clone())));
         }
-        if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || self.is_scene(name) {
             return Ok(None);
         }
-        for directory in &self.directories {
+        for directory in &self.served_directories() {
             let path = directory.join(format!("{name}.{EXTENSION}"));
             if !path.is_file() {
                 continue;
