@@ -1,7 +1,7 @@
 # nagelfluh-module
 
-What a library needs to offer itself as a module of nagelfluh, the scene language: the
-description of a module and its declarations as plain data, with the functions that realise them.
+What a library needs to offer itself as a module of nagelfluh: the description of a module and
+its declarations as plain data, with the functions that realise them.
 No parser, no checker, no evaluator, no domain; its only dependency is `thiserror`.
 
 ## What a module is
@@ -40,9 +40,7 @@ step, unit, default, options, tooltip), and per declaration a tooltip.
 
 A whole-track or GPU value is a `Handle`: the name of the base type it inhabits, the module that
 made it, an identity (a memo key), and a payload the language never looks into. Two modules
-exchange a value by agreeing on the payload's Rust type, kept where both can name it without
-depending on each other: `viz-data` for sound, spectra, curve and events, `viz-gpu` for fields and
-images. `Handle::payload::<T>(wanted_by)` returns the payload, or `HandleError::WrongPayload`
+exchange a value by agreeing on the payload's Rust type, kept in a crate both depend on. `Handle::payload::<T>(wanted_by)` returns the payload, or `HandleError::WrongPayload`
 naming the module that made it and the one that wanted it; it never panics.
 
 ## The smallest complete module
@@ -77,10 +75,20 @@ pub fn module() -> Module {
 The host hands it to the language: `nagelfluh::host::Host::new().with_native(module())`; a
 program then writes `use doubling;` and `doubling.twice 1.5`.
 
+## What the language reads
+
+nagelfluh takes a constant whose parameters and result are numbers and that has a `fold` or a
+`frame` realisation, as a builtin computed on the CPU (with `preserves_int` and `returns_int`
+for `Int`); a `Definition`; and `Given`s, which make the module a function of the record of
+them. `intrinsic` keeps a constant out of completions. A `Type`, an `Uncurried` constant and a
+constant with no CPU realisation (`supplied`, or only `pixel`, `track` or `filter`) are not taken:
+`Host::unmapped` lists them. The other realisations, handles and controls are for a host that
+lowers programs or edits them.
+
 ## What a module must not do
 
 - Depend on the language crate, or on another library to share a type: share payload types
-  through `viz-data` or `viz-gpu`.
+  through a crate both depend on.
 - Panic in a realisation: return a `RealisationError`.
 
 ## Commands

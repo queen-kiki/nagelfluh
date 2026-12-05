@@ -8,7 +8,7 @@ paths:
 
 Binding for all code in this repository. Where code departs from a rule, a comment there says
 why. The examples are taken from, or modelled on, code here; "here today" marks code that still
-departs.
+departs, until it is fixed.
 
 The aim: anyone opens a file, sees within a minute what it is for, and changes one thing without
 reading the rest.
@@ -20,7 +20,7 @@ reading the rest.
 A concept of the language (a former, a kind of finding, an operator, a module) has one file
 holding everything specific to it; its name appears elsewhere only where it is registered.
 
-Bad (here today): `fitting.rs` takes run types apart itself.
+Bad: `fitting.rs` taking run types apart itself.
 
 ```rust
 if let [run_type] = piece
@@ -30,9 +30,11 @@ if let [run_type] = piece
 }
 ```
 
-Good: a closure answers the same question through a hook in its own file
-(`Symbol::part_within`, `closure.rs`); the operators' names, spellings and binding are one
-table, `grammar::BINARY`.
+Good: the atom answers through hooks in its own file: a run type its content and the level of
+a universe (`Symbol::run_content`, `universe_level`, in `repeated.rs`), a box whether it is
+level-pure (`level_pure`, `boxed.rs`), a closure the part of it within another
+(`part_within`, `closure.rs`); the operators' names, spellings and binding are one table,
+`grammar::BINARY`.
 
 ### 2. Open sets are traits; closed sets are enums
 
@@ -90,7 +92,7 @@ interface both need, in its own commit before the feature. The second use is the
 code path per behaviour: the CLI, the language server and the editor's graph call the same
 functions.
 
-Bad (here today): one helper, twice.
+Bad: one helper, twice.
 
 ```rust
 // fitting.rs
@@ -104,7 +106,8 @@ fn covers_runs(atom: &Term) -> bool {
 }
 ```
 
-Good: one function, beside the other questions an atom answers, used by both.
+Good: one method beside the other questions an atom answers, `Term::covers_runs`, used by
+every caller.
 
 Signs a search was skipped: two functions with one name in different modules, a file called
 `*_simple` or `*2`, a fix made in two places.
@@ -177,7 +180,7 @@ pub const MAX_ALTERNATIVES: usize = 1024;
 Whole words, taken from the spec and the README: `alternatives`, `within`, `covers`, `part`,
 `lift`, `closed`. A source's symbols only inside the function that implements its formula.
 
-Bad (here today): `RECORDER.with_borrow_mut(|r| { let r = r.as_mut().filter(|r| r.quiet == 0)?; .. })`.
+Bad: `RECORDER.with_borrow_mut(|r| { let r = r.as_mut().filter(|r| r.quiet == 0)?; .. })`.
 
 Good: `RECORDER.with_borrow_mut(|recorder| ..)`.
 
@@ -224,8 +227,8 @@ The README is where the code is explained, written for a person reading it: what
 now, its parts, the direction of dependencies, the extension points and the commands, each
 command run once. No history, no plans. Guidance lives there, not in `CLAUDE.md`.
 
-Bad (here today): the README names files that no longer exist (`wgsl.rs`, `unknown.rs`,
-`kernel/iterate.rs`, ...).
+Bad: a README naming files that no longer exist (`wgsl.rs`, `unknown.rs`,
+`kernel/iterate.rs`).
 
 ## Tests
 
@@ -286,8 +289,8 @@ What only says how a program was written (a definition's name, a lambda's scope,
 is written) is a `Written<T>`, which equality ignores: programs written alike are equal, and
 printing still has the names.
 
-Good: `Program::Define { name: Written<Arc<str>>, .. }`,
+Good: `Program::Define { name: Written<Arc<str>>, .. }`, `Program::At(Written<Place>, ..)`,
 `Closure { domain_written_at: Written<Option<Place>>, .. }`.
 
-Bad (here today): `Program::At(Place, ..)` compares its place, so two closures written alike at
+Bad: `Program::At(Place, ..)`, comparing its place, so that two closures written alike at
 different places are two values.
