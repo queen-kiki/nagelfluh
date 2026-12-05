@@ -10,6 +10,7 @@ pub mod kernel;
 pub mod modules;
 pub mod parse;
 pub mod residual;
+mod restructure;
 pub mod scene;
 pub mod type_names;
 pub mod value;

@@ -438,16 +438,25 @@ parameter names written there (`sdf.sphere`: `pos`, `r`; `Host::source_of`).
 outside the edit stay as they were (comments, spacing, order). A refused edit returns why
 (`EditError`) and no text: when it does not apply, or when the new text has a syntax error or an
 unbound name the old one did not. An edit that leaves new findings of the check is made; the
-editor shows them on the node.
+editor shows them on the node. An edit names a definition by its name, the result by `RESULT`,
+an application nested in an argument by the positions on the way (`wave/0/1`), and what is
+inside a function with the function's name before (`shape>body/0`, `edit::WITHIN`).
+`restructure.rs` holds the edits that only change how a program is written.
 
 | edit | rewrite |
 |---|---|
 | `SetValue` | the literal, or the number of a knob; a negative literal argument as `(-0.5)` |
-| `ToKnob`, `FromKnob` | `0.3` to `knob 0.3` and back |
+| `ToKnob`, `FromKnob` | `0.3` to `(knob 0.3)` and back; in brackets, since a record after a bare knob would be its settings |
 | `Connect` | the argument becomes the source's name; a source written after the target moves up to just before it, refused when it reads something written between |
 | `Replace` | in a value, every use of one definition becomes the source |
 | `Disconnect` | the argument becomes the text given, else the parameter's declared default as a knob, else a hole |
 | `Add` | `f_N = callee ..;` after the last definition, a module's member written `m.f` with `use m;` added after the `use` lines or else below the header comment; a declared number with a default a knob at it, a value of a base type the one input or definition of that type if there is exactly one, else a hole. A member of a module with givens is read from the module applied: from the first definition applying it, else from `m_N = m (label: ..);` added for it |
+| `Define` | `name_N = value;` for a value as written, with `use m;` for the module it reads |
+| `Duplicate` | a copy of a definition of the file under a free name after it |
+| `Bypass` | an application gives way to its first argument |
+| `Reset` | a number argument becomes the default its module declares; refused without one |
+| `NameThis` | an application nested in an argument becomes `f_N = ..;` before the statement it is in (on the same line inside a function) and is read by that name |
+| `Inline` | a definition of the file read exactly once is written where it is read, in brackets, and its statement goes |
 | `Delete` | the statement; where it was read there is a hole |
 | `Rename` | the definition and every use it reaches; refused when the new name is written as a name anywhere, is a core name or a module's |
 

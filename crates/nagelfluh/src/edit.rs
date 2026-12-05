@@ -22,6 +22,7 @@ use crate::{
         ArgumentForm, Call, Outline, OutlineDefinition, OutlineValue, SyntaxError,
         core_environment, names_in, outline, parse_file_recovering, print, uses_of,
     },
+    restructure,
 };
 
 /// A hole, as written.
@@ -69,6 +70,18 @@ pub enum Edit {
         value: String,
         uses: Option<String>,
     },
+    /// A copy of a definition of the file under a free name, right after it.
+    Duplicate { definition: String },
+    /// An application gives way to its first argument: the definition's value, or the
+    /// argument it is nested in.
+    Bypass { definition: String },
+    /// A number argument becomes the default its module declares for the parameter.
+    Reset { definition: String, argument: usize },
+    /// An application nested in an argument becomes a definition of its own, under a free
+    /// name, written before the definition it was in and read where it was.
+    NameThis { definition: String },
+    /// A definition of the file that is read once is written where it is read, and goes.
+    Inline { definition: String },
     /// Removes a definition; where it was read there is a hole.
     Delete { definition: String },
     /// Renames a definition and every use it reaches.
@@ -103,6 +116,14 @@ pub enum EditError {
     NotAName(String),
     #[error("no function {0}")]
     NoDeclaration(String),
+    #[error("{0} is not inside another application")]
+    NotNested(String),
+    #[error("{0} takes nothing to pass on")]
+    NoFirstArgument(String),
+    #[error("{0} has no default")]
+    NoDefault(String),
+    #[error("{name} is read {times} times, not once")]
+    NotReadOnce { name: String, times: usize },
 }
 
 /// The source after `edit`; or why the edit is not made.
@@ -145,6 +166,14 @@ pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError
             uses.as_ref()
                 .map_or(defined.clone(), |module| used(&defined, module))
         }
+        Edit::Duplicate { definition } => restructure::duplicate(source, &outline, definition)?,
+        Edit::Bypass { definition } => restructure::bypass(source, &outline, definition)?,
+        Edit::Reset {
+            definition,
+            argument,
+        } => restructure::reset(source, &outline, definition, *argument, host)?,
+        Edit::NameThis { definition } => restructure::name_this(source, &outline, definition)?,
+        Edit::Inline { definition } => restructure::inline(source, &outline, definition)?,
         Edit::Delete { definition } => delete(source, &outline, definition)?,
         Edit::Rename { from, to } => rename(source, &outline, from, to, host)?,
         Edit::Replace {
@@ -172,13 +201,16 @@ fn parses_as_before(source: &str, edited: &str, host: &Host) -> Result<(), EditE
 }
 
 /// `source` with `span` replaced by `text`.
-fn replaced(source: &str, span: Range<usize>, text: &str) -> String {
+pub(crate) fn replaced(source: &str, span: Range<usize>, text: &str) -> String {
     let mut edited = source.to_owned();
     edited.replace_range(span, text);
     edited
 }
 
-fn definition_of<'o>(outline: &'o Outline, name: &str) -> Result<&'o OutlineDefinition, EditError> {
+pub(crate) fn definition_of<'o>(
+    outline: &'o Outline,
+    name: &str,
+) -> Result<&'o OutlineDefinition, EditError> {
     outline
         .definitions
         .iter()
@@ -189,7 +221,10 @@ fn definition_of<'o>(outline: &'o Outline, name: &str) -> Result<&'o OutlineDefi
 /// The value the key `written` names: a definition's, or the result's for `RESULT`; with the
 /// names of functions before it (`shape>body`, see `WITHIN`), that definition or result inside
 /// the last of them.
-fn value_of<'o>(outline: &'o Outline, written: &str) -> Result<&'o OutlineValue, EditError> {
+pub(crate) fn value_of<'o>(
+    outline: &'o Outline,
+    written: &str,
+) -> Result<&'o OutlineValue, EditError> {
     let missing = || EditError::NoDefinition(written.into());
     let mut names: Vec<&str> = written.split(WITHIN).collect();
     let name = names.pop().ok_or_else(missing)?;
@@ -213,7 +248,7 @@ fn value_of<'o>(outline: &'o Outline, written: &str) -> Result<&'o OutlineValue,
 
 /// The application a definition's value (or the result) is; for a key `name/2/0` (see
 /// `editor::NESTED`), the application nested in argument 2 of it, and in argument 0 of that.
-fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditError> {
+pub(crate) fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditError> {
     let mut path = definition.split(NESTED);
     let name = path.next().unwrap_or(definition);
     let value = value_of(outline, name)?;
@@ -231,7 +266,7 @@ fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditE
     Ok(call)
 }
 
-fn argument_of<'o>(
+pub(crate) fn argument_of<'o>(
     outline: &'o Outline,
     definition: &str,
     argument: usize,
@@ -413,7 +448,7 @@ fn disconnect(
 }
 
 /// The value of a name of the core or a module's member `m.f`.
-fn callee_value(callee: &str, host: &Host) -> Option<Term> {
+pub(crate) fn callee_value(callee: &str, host: &Host) -> Option<Term> {
     match callee.split_once('.') {
         Some((module, member)) => get(&host.module(module).ok()?, member).ok(),
         None => core_environment().get(callee).cloned(),
@@ -421,7 +456,7 @@ fn callee_value(callee: &str, host: &Host) -> Option<Term> {
 }
 
 /// The declared parameters of a module's constant or filter: each type and default.
-fn defaults(value: &Term) -> Option<Vec<(Type, Option<ModuleValue>)>> {
+pub(crate) fn defaults(value: &Term) -> Option<Vec<(Type, Option<ModuleValue>)>> {
     let parameters = declared_parameters(value)?;
     Some(
         parameters
@@ -624,16 +659,7 @@ fn insert(
             false => a.clone(),
         })
         .collect();
-    let environment = core_environment();
-    let taken = |name: &str| {
-        outline.definitions.iter().any(|d| d.name == name)
-            || outline.uses.iter().any(|u| u.name == name)
-            || environment.contains_key(name)
-    };
-    let name = (1..)
-        .map(|n| format!("{base}_{n}"))
-        .find(|n| !taken(n))
-        .expect("a free name among infinitely many");
+    let name = free_name(source, outline, base);
     let statement = match arguments.is_empty() {
         true => format!("{name} = {callee};"),
         false => format!("{name} = {callee} {};", arguments.join(" ")),
@@ -649,6 +675,22 @@ fn insert(
         }
         (None, None) => format!("{source}{statement}\n"),
     }
+}
+
+/// The first name `base_n` that `source` writes nowhere and that neither the core nor a `use`
+/// line has: a name for a new definition anywhere in the file.
+pub(crate) fn free_name(source: &str, outline: &Outline, base: &str) -> String {
+    let environment = core_environment();
+    let written = names_in(source);
+    let taken = |name: &str| {
+        written.iter().any(|n| n == name)
+            || outline.uses.iter().any(|u| u.name == name)
+            || environment.contains_key(name)
+    };
+    (1..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|n| !taken(n))
+        .expect("a free name among infinitely many")
 }
 
 /// `source` with `use module;` unless it has it.

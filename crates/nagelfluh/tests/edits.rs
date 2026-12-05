@@ -624,3 +624,113 @@ fn an_argument_of_a_definition_inside_a_function_is_set_and_connected() {
     };
     assert!(apply(INSIDE, &missing, &host).is_err());
 }
+
+const SHAPED: &str = "open given (p: (Num, Num, Num), t: Num);
+size = 0.5;
+wave = clamp (sin (t * 2.0)) 0.0 1.0;
+provide length p - size * wave";
+
+fn rewritten(edit: Edit) -> String {
+    apply(SHAPED, &edit, &Host::new()).unwrap()
+}
+
+#[test]
+fn a_definition_is_copied_under_a_free_name_after_it() {
+    let after = rewritten(Edit::Duplicate {
+        definition: "wave".into(),
+    });
+    let copy = "wave = clamp (sin (t * 2.0)) 0.0 1.0;\nwave_1 = clamp (sin (t * 2.0)) 0.0 1.0;";
+    assert!(after.contains(copy), "{after}");
+}
+
+#[test]
+fn a_bypassed_application_gives_way_to_its_first_argument() {
+    let whole = rewritten(Edit::Bypass {
+        definition: "wave".into(),
+    });
+    assert!(whole.contains("wave = (sin (t * 2.0));"), "{whole}");
+    let nested = rewritten(Edit::Bypass {
+        definition: "wave/0".into(),
+    });
+    assert!(
+        nested.contains("wave = clamp (t * 2.0) 0.0 1.0;"),
+        "{nested}"
+    );
+    let nothing = Edit::Bypass {
+        definition: "size".into(),
+    };
+    assert!(apply(SHAPED, &nothing, &Host::new()).is_err());
+}
+
+#[test]
+fn a_nested_application_is_named_and_a_definition_read_once_goes_back() {
+    let named = rewritten(Edit::NameThis {
+        definition: "wave/0".into(),
+    });
+    let lines = "sin_1 = sin (t * 2.0);\nwave = clamp sin_1 0.0 1.0;";
+    assert!(named.contains(lines), "{named}");
+    let back = apply(
+        &named,
+        &Edit::Inline {
+            definition: "sin_1".into(),
+        },
+        &Host::new(),
+    )
+    .unwrap();
+    assert_eq!(back, SHAPED);
+    // The result's operand is named before the `provide`.
+    let of_result = rewritten(Edit::NameThis {
+        definition: format!("{}/1", nagelfluh::editor::RESULT),
+    });
+    let lines = "mul_1 = size * wave;\nprovide length p - mul_1";
+    assert!(of_result.contains(lines), "{of_result}");
+}
+
+#[test]
+fn an_operation_inside_a_function_is_named_inside_it() {
+    let named = apply(
+        INSIDE,
+        &Edit::NameThis {
+            definition: "shape>d/1".into(),
+        },
+        &Host::new(),
+    )
+    .unwrap();
+    let inside = "(clamp_1 = clamp (sin t) 0.0 1.0; d = length q - clamp_1; d * 2.0)";
+    assert!(named.contains(inside), "{named}");
+}
+
+#[test]
+fn a_definition_read_twice_is_not_inlined() {
+    let source =
+        "open given (p: (Num, Num, Num), t: Num);\nsize = 0.5;\nprovide length p - size * size";
+    let twice = Edit::Inline {
+        definition: "size".into(),
+    };
+    assert!(apply(source, &twice, &Host::new()).is_err());
+}
+
+#[test]
+fn a_number_is_reset_to_the_default_its_module_declares() {
+    let host = host();
+    let changed = apply(
+        SOURCE,
+        &Edit::SetValue {
+            definition: "level".into(),
+            argument: 0,
+            value: 0.9,
+        },
+        &host,
+    )
+    .unwrap();
+    let reset = Edit::Reset {
+        definition: "level".into(),
+        argument: 0,
+    };
+    let default = apply(&changed, &reset, &host);
+    // `track.smooth` declares a default for its seconds, or says it has none.
+    match default {
+        Ok(after) => assert_ne!(after, changed),
+        Err(error) => assert!(error.to_string().contains("no default"), "{error}"),
+    }
+}
