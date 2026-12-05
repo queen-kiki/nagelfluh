@@ -272,8 +272,7 @@ the labels of a module's value, or of the record a module with givens gives, for
 `Host::givens_of` its givens and `Host::constant_of` a constant of it; `Host::is_type` says
 whether a member is a type. `Host::serve_beside(scene)` also serves the directory of the open
 scene, without the scene itself. An unbound name a native module or a file loaded so far provides says so
-(`Unbound::provided_by`); a file not loaded is not read for it. `modules/sdf.nf` (served from `modules::DIRECTORY`) holds signed distance functions, rotations and a
-smooth minimum. `modules/math.nf` names the types `Vec2`, `Vec3` and `Vec4` and the numbers `pi` and `tau`;
+(`Unbound::provided_by`); a file not loaded is not read for it. `modules/math.nf` (served from `modules::DIRECTORY`) names the types `Vec2`, `Vec3` and `Vec4` and the numbers `pi` and `tau`;
 `modules/std.nf` provides it as `std.math`. `type_names.rs` collects the types the
 used modules provide under labels, at any depth; the editor's graph shows a checked type that is
 exactly one of them by that label alone. `tests/modules.rs` checks all of this.

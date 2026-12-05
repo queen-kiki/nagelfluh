@@ -150,6 +150,4 @@ stacker = "0.1"
 [dev-dependencies]
 proptest = "1"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
-viz-data = { path = "../data" }
-viz-audio = { path = "../audio" }
 
