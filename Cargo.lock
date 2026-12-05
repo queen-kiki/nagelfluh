@@ -424,19 +424,11 @@ dependencies = [
  "logos",
  "lsp-server",
  "lsp-types",
- "nagelfluh-module",
  "proptest",
  "rustyline",
  "serde",
  "serde_json",
  "stacker",
- "thiserror",
-]
-
-[[package]]
-name = "nagelfluh-module"
-version = "0.1.0"
-dependencies = [
  "thiserror",
 ]
 

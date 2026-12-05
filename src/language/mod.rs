@@ -414,7 +414,7 @@ impl Document {
     }
 
     fn member_type(&self, module: &str, member: &str) -> Option<String> {
-        let value = self.host.constant_of(module, member)?;
+        let value = self.host.native_member(module, member)?;
         Some(crate::parse::print(&value))
     }
 

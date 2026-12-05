@@ -1,3 +1,99 @@
-[workspace]
-resolver = "3"
-members = ["crates/*"]
+[package]
+name = "nagelfluh"
+version = "0.1.0"
+edition = "2024"
+autotests = false
+autoexamples = false
+
+[[test]]
+name = "semiring"
+path = "tests/semiring.rs"
+
+[[test]]
+name = "levels"
+path = "tests/levels.rs"
+
+[[test]]
+name = "boxes"
+path = "tests/boxes.rs"
+
+[[test]]
+name = "universes"
+path = "tests/universes.rs"
+
+[[test]]
+name = "functions"
+path = "tests/functions.rs"
+
+[[test]]
+name = "closed"
+path = "tests/closed.rs"
+
+[[test]]
+name = "fitting"
+path = "tests/fitting.rs"
+
+[[test]]
+name = "beside"
+path = "tests/beside.rs"
+
+[[test]]
+name = "check"
+path = "tests/check.rs"
+
+[[test]]
+name = "arithmetic"
+path = "tests/arithmetic.rs"
+
+[[test]]
+name = "surface"
+path = "tests/surface.rs"
+
+[[test]]
+name = "scale"
+path = "tests/scale.rs"
+
+[[test]]
+name = "modules"
+path = "tests/modules.rs"
+
+[[test]]
+name = "editor"
+path = "tests/editor.rs"
+
+[[test]]
+name = "instances"
+path = "tests/instances.rs"
+
+[[test]]
+name = "single"
+path = "tests/single.rs"
+
+[[test]]
+name = "manifest"
+path = "tests/manifest.rs"
+
+[[test]]
+name = "language_server"
+path = "tests/language_server.rs"
+
+[[test]]
+name = "benchmark"
+path = "tests/benchmark.rs"
+
+[dependencies]
+ariadne = "0.6.0"
+blake3 = "1"
+chumsky = "0.14.2"
+logos = "0.16.1"
+lsp-server = "0.10"
+lsp-types = "0.97"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+rustyline = "19.0.0"
+stacker = "0.1"
+
+[dev-dependencies]
+proptest = "1"
+

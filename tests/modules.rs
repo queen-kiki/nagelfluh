@@ -1,21 +1,20 @@
 //! Modules: files using files through a host, by label; files with givens as functions; givens
 //! by label; unknown modules, cycles, evaluation once and the cache by content; native modules'
-//! numeric constants and definitions, what they do not take, and native modules with givens; the
-//! hint naming the module that provides an unbound name; a program split into a module and its
-//! user has the value of the program in one file; `std` checked through a host.
-
-use std::sync::Arc;
+//! builtins and definitions, and a native definition that fails; the hint naming the module that
+//! provides an unbound name; a program split into a module and its user has the value of the
+//! program in one file; `std` checked through a host.
 
 use nagelfluh::{
     host::{Host, ModuleError},
     kernel::{FindingKind, Severity},
+    native::{Member, NativeModule},
     parse::{Supply, SyntaxError, core_environment, evaluate_parsed, parse_file, print},
 };
-use nagelfluh_module::{
-    Constant, Control, Declaration, Given, GivenStage, Kind, Module, Parameter, Realisations, Type,
-    Value,
-};
 use proptest::prelude::*;
+
+mod support;
+
+use support::native::times;
 
 /// The value of `source` run with no inputs, printed, and the kinds of its error findings.
 fn run(host: &Host, source: &str) -> Result<(String, Vec<FindingKind>), Vec<SyntaxError>> {
@@ -140,43 +139,6 @@ fn a_given_whose_type_uses_a_failed_use_reports_the_use_only() {
     );
 }
 
-/// A native module with a given, `factor`, and a definition reading it.
-fn scaled() -> Module {
-    let factor = Given {
-        ty: Type::num(1),
-        stage: GivenStage::Frame,
-    };
-    Module {
-        name: "scaled".into(),
-        requires: vec![],
-        declarations: vec![
-            Declaration {
-                name: "factor".into(),
-                kind: Kind::Given(factor),
-                tooltip: None,
-            },
-            Declaration {
-                name: "double".into(),
-                kind: Kind::Definition {
-                    source: "factor * 2.0".into(),
-                },
-                tooltip: None,
-            },
-        ],
-    }
-}
-
-/// A native module with givens is a function from their record; what it offers, constants and
-/// definitions, is read from the record it gives.
-#[test]
-fn a_native_module_with_givens_is_a_function_of_them() {
-    let host = Host::new().with_native(scaled());
-    assert!(host.unmapped("scaled").is_empty());
-    assert_eq!(host.members("scaled").unwrap(), vec!["double"]);
-    let source = "use scaled;\ns = scaled (factor: 1.5);\nprovide s.double";
-    assert_eq!(value(&host, source), "3");
-}
-
 #[test]
 fn a_module_the_host_does_not_know_is_an_error_at_its_name() {
     let host = Host::new().with_source("sdf", "provide (a: 1.0)");
@@ -241,68 +203,48 @@ fn an_unchanged_module_is_not_loaded_again_and_a_changed_one_is() {
     assert_eq!(host.loads(), loads + 2, "m and a, which uses it");
 }
 
-/// A native module with a base type, a constant, a host-supplied constant and a definition.
-fn dummy() -> Module {
-    let parameter = || Parameter {
-        name: "x".into(),
-        ty: Type::num(1),
-        control: Control::default(),
-    };
-    let twice = Constant {
-        parameters: vec![parameter()],
-        result: Type::num(1),
-        widths: None,
-        componentwise: true,
-        realisations: Realisations {
-            frame: Some(Arc::new(|a| {
-                Ok(Value::scalar(2.0 * a[0].numbers().unwrap()[0]))
-            })),
-            ..Realisations::default()
-        },
-    };
-    let level = Constant {
-        parameters: vec![parameter()],
-        result: Type::num(1),
-        widths: None,
-        componentwise: false,
-        realisations: Realisations {
-            supplied: true,
-            ..Realisations::default()
-        },
-    };
-    let declaration = |name: &str, kind| Declaration {
-        name: name.into(),
-        kind,
-        tooltip: None,
-    };
-    Module {
+/// A native module: a builtin, `twice`, and a definition over it, `four`.
+fn dummy() -> NativeModule {
+    NativeModule {
         name: "dummy".into(),
-        requires: vec![],
-        declarations: vec![
-            declaration("Wave", Kind::Type),
-            declaration("twice", Kind::Constant(twice.clone())),
-            declaration("twice_of", Kind::Uncurried(twice)),
-            declaration("level", Kind::Constant(level)),
-            declaration(
-                "four",
-                Kind::Definition {
-                    source: "twice 2.0".into(),
-                },
-            ),
+        members: vec![
+            times("twice", 2.0),
+            ("four".into(), Member::Definition("twice 2.0".into())),
         ],
     }
 }
 
-/// Numeric constants computed on the CPU and definitions are members; a base type, an uncurried
-/// constant and a host-supplied constant are not taken, and the host says so.
+/// A native module's members are its builtins and its definitions, in order.
 #[test]
-fn a_native_module_offers_numeric_constants_and_definitions() {
+fn a_native_module_offers_its_builtins_and_definitions() {
     let host = Host::new().with_native(dummy());
     assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4");
     assert_eq!(host.members("dummy").unwrap(), vec!["twice", "four"]);
-    let unmapped: Vec<String> = host.unmapped("dummy").into_iter().map(|(n, _)| n).collect();
-    assert_eq!(unmapped, vec!["Wave", "twice_of", "level"]);
+}
+
+/// A native definition that does not parse, or has a given, is its module's error, which names
+/// the member.
+#[test]
+fn a_native_definition_that_fails_is_its_modules_error() {
+    let broken = |source: &str| {
+        let wrong = ("wrong".to_owned(), Member::Definition(source.into()));
+        let module = NativeModule {
+            name: "broken".into(),
+            members: vec![wrong],
+        };
+        Host::new().with_native(module).members("broken")
+    };
+    let unparsed = broken("1.0 +");
+    assert!(
+        matches!(&unparsed, Err(ModuleError::Syntax { name, .. }) if name == "broken.wrong"),
+        "{unparsed:?}"
+    );
+    let given = broken("given Num");
+    assert!(
+        matches!(&given, Err(ModuleError::NativeGiven { name, .. }) if name == "broken.wrong"),
+        "{given:?}"
+    );
 }
 
 #[test]

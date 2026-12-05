@@ -1,18 +1,19 @@
-//! The arithmetic builtins: every operation of the module on known values against its CPU
-//! function, widths and repetition, wrong widths and wrong kinds of argument; and the properties
-//! of one definition with two behaviours: on types it gives the lift of what it gives on values,
-//! and the checked type of a program with arithmetic holds the lift of every run.
+//! The arithmetic builtins: every core operator and math intrinsic on known values against its
+//! own computation, widths and repetition, wrong widths and wrong kinds of argument; and the
+//! properties of one definition with two behaviours: on types it gives the lift of what it gives
+//! on values, and the checked type of a program with arithmetic holds the lift of every run.
+
+use std::sync::Arc;
 
 use nagelfluh::{
-    builtin::bridge,
     kernel::{
-        FindingKind, Program, Term, apply, boxed, check, field, lift, named, num_type, number, run,
-        text, text_type, tuple, within,
+        Builtin, FindingKind, Primitive, Program, Term, apply, boxed, check, field, lift, named,
+        num_type, number, run, text, text_type, tuple, within,
     },
     modules::arithmetic,
+    native::Member,
     parse::{Environment, Supply, core_environment, evaluate_parsed, parse_term, print},
 };
-use nagelfluh_module::{Kind, Value};
 use proptest::prelude::*;
 
 mod support;
@@ -28,10 +29,32 @@ const DEPTH: u32 = 3;
 /// Givens of a generated program.
 const GIVENS: usize = 2;
 
+/// The core and the math intrinsics, each by its name.
 fn full_environment() -> Environment {
-    let mut env = core_environment();
-    env.extend(bridge(&arithmetic::math_module()).members);
-    env
+    let mut environment = core_environment();
+    for (name, primitive) in intrinsics() {
+        environment.insert(name, nagelfluh::kernel::builtin(primitive));
+    }
+    environment
+}
+
+/// The primitives of the math intrinsics by name.
+fn intrinsics() -> Vec<(String, Arc<dyn Primitive>)> {
+    let members = arithmetic::math_module().members.into_iter();
+    members
+        .filter_map(|(name, member)| match member {
+            Member::Builtin(primitive) => Some((name, primitive)),
+            Member::Definition(_) => None,
+        })
+        .collect()
+}
+
+/// The primitives of the core operators and of the math intrinsics.
+fn primitives() -> Vec<Arc<dyn Primitive>> {
+    let operators = arithmetic::operators().into_iter();
+    let operators = operators.map(|(_, term)| term.get::<Builtin>().unwrap().0.primitive.clone());
+    let intrinsics = intrinsics().into_iter().map(|(_, primitive)| primitive);
+    operators.chain(intrinsics).collect()
 }
 
 fn builtin(name: &str) -> Term {
@@ -55,30 +78,20 @@ fn numbers(values: &[f64]) -> String {
     format!("({})", parts.join(", "))
 }
 
-/// Each operation of the module, applied in source to `SAMPLES` (one per argument where it takes
-/// single numbers, else the vector of all three), gives what its frame realisation gives.
+/// Each core operator and math intrinsic, applied in source to `SAMPLES` (one per argument
+/// where it takes single numbers, else the vector of all three), gives what its primitive
+/// computes.
 #[test]
-fn every_operation_on_known_values_is_its_cpu_function() {
-    for declaration in arithmetic::module().declarations {
-        let Kind::Constant(constant) = declaration.kind else {
-            panic!("{} is not a constant", declaration.name)
-        };
-        let frame = constant.realisations.frame.as_ref().unwrap();
-        let scalars: Vec<Vec<f64>> = (0..constant.parameters.len())
-            .map(|i| vec![SAMPLES[i]])
-            .collect();
-        let vectors = vec![SAMPLES.to_vec(); constant.parameters.len()];
-        let numbers_of = |a: &[Vec<f64>]| a.iter().cloned().map(Value::Number).collect::<Vec<_>>();
-        let (arguments, result) = match frame(&numbers_of(&scalars)) {
+fn every_operation_on_known_values_is_its_computation() {
+    for primitive in primitives() {
+        let scalars: Vec<Vec<f64>> = (0..primitive.arity()).map(|i| vec![SAMPLES[i]]).collect();
+        let vectors = vec![SAMPLES.to_vec(); primitive.arity()];
+        let (arguments, want) = match primitive.compute(&scalars) {
             Ok(result) => (scalars, result),
-            Err(_) => (vectors.clone(), frame(&numbers_of(&vectors)).unwrap()),
-        };
-        let want = match result {
-            Value::Number(result) => result,
-            other => panic!("{other:?}"),
+            Err(_) => (vectors.clone(), primitive.compute(&vectors).unwrap()),
         };
         let written: Vec<String> = arguments.iter().map(|a| numbers(a)).collect();
-        let source = format!("{} {}", declaration.name, written.join(" "));
+        let source = format!("{} {}", primitive.name(), written.join(" "));
         let want: Vec<Term> = want.into_iter().map(|x| number(x, 0)).collect();
         assert_eq!(value_of(&source), print(&tuple(&want).unwrap()), "{source}");
     }

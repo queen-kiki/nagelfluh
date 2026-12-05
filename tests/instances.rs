@@ -1,46 +1,25 @@
-//! A constant is one instance of a primitive per host: two hosts whose modules each have a
-//! constant of one name give different builtins, each computing with its own; one host gives
-//! the same builtin each time.
-
-use std::sync::Arc;
+//! A builtin is one instance of its primitive per host: two hosts whose modules each have a
+//! builtin of one name give different builtins, each computing with its own; one host gives the
+//! same builtin each time.
 
 use nagelfluh::{
     host::Host,
     kernel::{Literal, Number, Term, number},
+    native::NativeModule,
     parse::{Supply, core_environment, evaluate_parsed, parse_file},
 };
-use nagelfluh_module::{
-    Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
-};
+
+mod support;
+
+use support::native::times;
 
 const PROGRAM: &str = "use m;\nx = given (a: Num);\nprovide m.f x.a";
 
-/// A module `m` whose constant `f` multiplies its number by `factor`.
-fn module(factor: f64) -> Module {
-    let f = Constant {
-        parameters: vec![Parameter {
-            name: "x".into(),
-            ty: Type::num(1),
-            control: Control::default(),
-        }],
-        result: Type::num(1),
-        widths: None,
-        componentwise: true,
-        realisations: Realisations {
-            frame: Some(Arc::new(move |a| {
-                Ok(Value::scalar(factor * a[0].numbers().unwrap()[0]))
-            })),
-            ..Realisations::default()
-        },
-    };
-    Module {
+/// A module `m` whose builtin `f` multiplies its number by `factor`.
+fn module(factor: f64) -> NativeModule {
+    NativeModule {
         name: "m".into(),
-        requires: vec![],
-        declarations: vec![Declaration {
-            name: "f".into(),
-            kind: Kind::Constant(f),
-            tooltip: None,
-        }],
+        members: vec![times("f", factor)],
     }
 }
 
@@ -56,7 +35,7 @@ fn number_of(term: &Term) -> f64 {
 }
 
 #[test]
-fn two_hosts_with_a_constant_of_one_name_compute_each_with_its_own() {
+fn two_hosts_with_a_builtin_of_one_name_compute_each_with_its_own() {
     let (doubling, tripling) = (
         Host::new().with_native(module(2.0)),
         Host::new().with_native(module(3.0)),

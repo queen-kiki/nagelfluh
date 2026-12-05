@@ -26,7 +26,6 @@ use chumsky::{
 };
 
 use crate::{
-    builtin::bridge,
     host::{Host, ModuleError},
     kernel::{
         Place, Program, Term, anything, atom_any, atom_at, fold_fn, int_type, many_fn, nat_fn,
@@ -73,7 +72,7 @@ fn core() -> Environment {
         (REPETITION.to_owned(), many_fn()),
         ("within".to_owned(), within_fn()),
     ]);
-    environment.extend(bridge(&arithmetic::module()).members);
+    environment.extend(arithmetic::operators());
     environment
 }
 

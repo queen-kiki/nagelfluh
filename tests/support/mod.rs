@@ -1,6 +1,8 @@
 //! The reference for the kernel's tests: the set model of `Nagelfluh.lean` sections 1 to 5 and
-//! 7, a term as a finite set of words; programs and function values in `program.rs`. The semiring is generic over the letter; `Letter` is the
-//! nesting letter of the model. Calls nothing in the kernel (`read.rs` reads kernel terms).
+//! 7, a term as a finite set of words; programs and function values in `program.rs`. The
+//! semiring is generic over the letter; `Letter` is the nesting letter of the model. Calls
+//! nothing in the kernel (`read.rs` reads kernel terms, `generate.rs` and `native.rs` build
+//! fixtures).
 
 #![allow(dead_code)]
 
@@ -8,6 +10,7 @@ use std::collections::BTreeSet;
 
 pub mod beside;
 pub mod generate;
+pub mod native;
 pub mod program;
 pub mod read;
 
