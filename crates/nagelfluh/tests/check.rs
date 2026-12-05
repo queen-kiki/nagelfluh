@@ -151,7 +151,24 @@ fn num_passed_to_a_function_of_one_is_a_warning() {
 
 #[test]
 fn an_unknown_part_is_a_note() {
-    // A function against a function domain the kernel cannot compare.
+    // A function against a function domain the kernel cannot compare: another body on a
+    // domain that overlaps its own.
+    let inner = lambda(num_type(1), Program::Variable(0));
+    let outer_domain = lift(&evaluate_closed(&lambda(
+        number(1.0, 1),
+        constant(named("y", 0)),
+    )))
+    .unwrap();
+    let program = apply_at(4, lambda(outer_domain, unit_program()), inner);
+    let findings = run(&program, &[]).findings;
+    assert_eq!(only(&findings), (Some(4), FindingKind::CannotTell));
+    assert_eq!(findings[0].severity(), Severity::Note);
+}
+
+#[test]
+fn a_function_against_its_restriction_keeps_what_fits() {
+    // The domain is the lift of the function itself on a narrower domain: what fits is that
+    // restriction, and the rest of the function is dropped.
     let inner = lambda(num_type(1), Program::Variable(0));
     let outer_domain = lift(&evaluate_closed(&lambda(
         number(1.0, 1),
@@ -160,8 +177,7 @@ fn an_unknown_part_is_a_note() {
     .unwrap();
     let program = apply_at(4, lambda(outer_domain, unit_program()), inner);
     let findings = run(&program, &[]).findings;
-    assert_eq!(only(&findings), (Some(4), FindingKind::CannotTell));
-    assert_eq!(findings[0].severity(), Severity::Note);
+    assert_eq!(only(&findings), (Some(4), FindingKind::PartDropped));
 }
 
 fn unit_program() -> Program {

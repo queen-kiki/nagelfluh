@@ -4,8 +4,8 @@
 //! Over 300 lines: a fixed case for each rule of `fitting.rs` beside the properties.
 
 use nagelfluh::kernel::{
-    Fit, Program, Term, arrow, boxed, evaluate, fits, lift, named, nothing, num_type, number, part,
-    sum, tuple, unit, univ, within,
+    Fit, Program, Term, arrow, atom_at, boxed, evaluate, fits, lift, named, nothing, num_type,
+    number, part, repeated, sum, tuple, unit, univ, within,
 };
 use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
 
@@ -311,5 +311,5 @@ fn lower_of_lift_for_each_kind() {
         assert_eq!(up(&a).lower_atom(), Some(a));
     }
     assert_eq!(named("x", 0).lower_atom(), None);
-    assert_eq!(univ(0).lower_atom(), None);
+    assert_eq!(repeated(&atom_at(0)).lower_atom(), None);
 }

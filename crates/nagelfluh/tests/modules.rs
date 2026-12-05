@@ -1,21 +1,19 @@
 //! Modules: files using files through a host, by label; files with givens as functions; givens
 //! by label; unknown modules, cycles, evaluation once and the cache by content; native modules'
-//! types, constants, host-supplied constants and definitions; the hint naming the module that
-//! provides an unbound name; a program split into a module and its user has the value of the
-//! program in one file.
+//! numeric constants and definitions, what they do not take, and native modules with givens; the
+//! hint naming the module that provides an unbound name; a program split into a module and its
+//! user has the value of the program in one file; `std` checked through a host.
 
 use std::sync::Arc;
 
 use nagelfluh::{
     host::{Host, ModuleError},
     kernel::{FindingKind, Severity},
-    modules::{scene, track},
     parse::{Supply, SyntaxError, core_environment, evaluate_parsed, parse_file, print},
-    residual::Op,
-    scene::{compile, sources_of},
 };
 use nagelfluh_module::{
-    Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
+    Constant, Control, Declaration, Given, GivenStage, Kind, Module, Parameter, Realisations, Type,
+    Value,
 };
 use proptest::prelude::*;
 
@@ -40,6 +38,18 @@ fn value(host: &Host, source: &str) -> String {
 
 fn syntax_errors(host: &Host, source: &str) -> Vec<SyntaxError> {
     run(host, source).unwrap_err()
+}
+
+/// The kinds of the error findings of checking `source`: running it on the types of its givens.
+fn check_errors(host: &Host, source: &str) -> Vec<FindingKind> {
+    let parsed = parse_file(source, &core_environment(), host).unwrap();
+    let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    checked
+        .findings
+        .into_iter()
+        .filter(|f| f.severity() == Severity::Error)
+        .map(|f| f.kind)
+        .collect()
 }
 
 #[test]
@@ -130,16 +140,29 @@ fn a_given_whose_type_uses_a_failed_use_reports_the_use_only() {
     );
 }
 
-/// `data` and `audio` map every declaration: types, constants, the given `audio` and the 336
-/// definitions of the prelude, which are members of the record `audio` gives for its given.
-#[test]
-fn data_and_audio_map_every_declaration() {
-    let host = Host::new()
-        .with_native(viz_data::module::module())
-        .with_native(viz_audio::module::module());
-    for module in ["data", "audio"] {
-        let unmapped = host.unmapped(module);
-        assert!(unmapped.is_empty(), "{module}: {unmapped:?}");
+/// A native module with a given, `factor`, and a definition reading it.
+fn scaled() -> Module {
+    let factor = Given {
+        ty: Type::num(1),
+        stage: GivenStage::Frame,
+    };
+    Module {
+        name: "scaled".into(),
+        requires: vec![],
+        declarations: vec![
+            Declaration {
+                name: "factor".into(),
+                kind: Kind::Given(factor),
+                tooltip: None,
+            },
+            Declaration {
+                name: "double".into(),
+                kind: Kind::Definition {
+                    source: "factor * 2.0".into(),
+                },
+                tooltip: None,
+            },
+        ],
     }
 }
 
@@ -147,26 +170,11 @@ fn data_and_audio_map_every_declaration() {
 /// definitions, is read from the record it gives.
 #[test]
 fn a_native_module_with_givens_is_a_function_of_them() {
-    let host = Host::new()
-        .with_native(viz_data::module::module())
-        .with_native(viz_audio::module::module())
-        .with_std();
-    let members = host.members("audio").unwrap();
-    for offered in ["rms", "mel_2", "stft"] {
-        assert!(members.iter().any(|m| m == offered), "{offered}");
-    }
-    let source = "use math;\nuse audio;\nuse data;\n\
-        in = given (p: (Num, Num, Num), t: Num, sound: data.Sound);\n\
-        a = audio (audio: in.sound);\n\
-        provide math.length in.p - a.rms in.t - data.read (a.rms_curve 2048.0 512.0 in.sound) in.t";
-    let parsed = parse_file(source, &core_environment(), &host).unwrap();
-    let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
-    let errors: Vec<_> = checked
-        .findings
-        .iter()
-        .filter(|f| f.severity() == Severity::Error)
-        .collect();
-    assert!(errors.is_empty(), "{errors:?}");
+    let host = Host::new().with_native(scaled());
+    assert!(host.unmapped("scaled").is_empty());
+    assert_eq!(host.members("scaled").unwrap(), vec!["double"]);
+    let source = "use scaled;\ns = scaled (factor: 1.5);\nprovide s.double";
+    assert_eq!(value(&host, source), "3");
 }
 
 #[test]
@@ -285,75 +293,46 @@ fn dummy() -> Module {
     }
 }
 
+/// Numeric constants computed on the CPU and definitions are members; a base type, an uncurried
+/// constant and a host-supplied constant are not taken, and the host says so.
 #[test]
-fn a_native_module_offers_types_constants_and_definitions() {
+fn a_native_module_offers_numeric_constants_and_definitions() {
     let host = Host::new().with_native(dummy());
     assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4");
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "Wave");
-    let input = "use dummy;\nw = given (wave: dummy.Wave);\nprovide w.wave";
-    let parsed = parse_file(input, &core_environment(), &host).unwrap();
-    let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
-    assert_eq!(print(&ran.value.unwrap()), "Wave");
-    assert!(host.unmapped("dummy").is_empty());
-}
-
-#[test]
-fn an_uncurried_constant_takes_the_record_of_its_parameters() {
-    let host = Host::new().with_native(dummy());
-    let labelled = "use dummy;\nprovide dummy.twice_of (x: 1.5)";
-    assert_eq!(value(&host, labelled), "3");
-    // A record that holds the label dissolves into the argument.
-    let dissolved = "use dummy;\nsettings = (inner: (x: 2.0));\n\
-        provide dummy.twice_of (settings.inner)";
-    assert_eq!(value(&host, dissolved), "4");
+    assert_eq!(host.members("dummy").unwrap(), vec!["twice", "four"]);
+    let unmapped: Vec<String> = host.unmapped("dummy").into_iter().map(|(n, _)| n).collect();
+    assert_eq!(unmapped, vec!["Wave", "twice_of", "level"]);
 }
 
 #[test]
 fn a_file_over_a_native_module_is_the_module_and_reads_its_native_side() {
     let file = "native use dummy;\nsix = dummy.twice 3.0;\n\
-        canvas_style = (Wave: (colour: #green));\n\
-        provide (Wave: dummy.Wave, twice: dummy.twice, six: six, canvas_style: canvas_style)";
+        provide (twice: dummy.twice, six: six)";
     let host = Host::new().with_native(dummy()).with_source("dummy", file);
     assert_eq!(value(&host, "use dummy;\nprovide dummy.six"), "6");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3");
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "Wave");
     // Any file reads the native side so; a name without one is an unknown module.
     let beside = "native use dummy;\nprovide dummy.twice 1.0";
     assert_eq!(value(&host, beside), "2");
     let none = parse_file("native use std;\nprovide 1.0", &core_environment(), &host);
     assert!(none.is_err());
-    let styles = host.canvas_styles(&["dummy".to_owned()]);
-    assert_eq!(styles.len(), 1);
-    assert_eq!(print(&styles[0].0), "Wave");
-}
-
-#[test]
-fn a_host_supplied_constant_never_computes() {
-    let host = Host::new().with_native(dummy());
-    let printed = value(&host, "use dummy;\nprovide dummy.level 1.0");
-    assert_ne!(printed, "1.0");
-    let host = Host::new().with_native(track::module(&["rms"]));
-    let source = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nprovide track.rms in.t";
-    let compiled = compile(source, &sources_of(&scene::module()), &host).unwrap();
-    let nodes = &compiled.residual.program.nodes;
-    assert!(nodes.iter().any(|n| matches!(n.op, Op::Feature(_))));
 }
 
 #[test]
 fn an_unbound_name_a_module_provides_names_that_module() {
     let host = Host::new()
-        .with_native(track::module(&["rms"]))
+        .with_native(dummy())
         .with_source("other", "provide (x: 1.0)");
-    let errors = syntax_errors(&host, "provide rms 0.0");
+    let errors = syntax_errors(&host, "provide twice 0.0");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
         panic!("{errors:?}")
     };
-    assert_eq!(provided_by.as_deref(), Some("track"));
+    assert_eq!(provided_by.as_deref(), Some("dummy"));
     assert!(
         errors[0]
             .to_string()
-            .contains("the module track provides it")
+            .contains("the module dummy provides it")
     );
     let errors = syntax_errors(&host, "provide x");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
@@ -419,7 +398,7 @@ p = given std.math.Vec3;
 t = given Num;
 ball = (q :: std.math.Vec3) => (r :: Num) => std.math.length q - r;
 provide ball p 0.5";
-    assert!(compile(source, &sources_of(&scene::module()), &files()).is_ok());
+    assert_eq!(check_errors(&files(), source), vec![]);
 }
 
 #[test]
@@ -428,7 +407,7 @@ fn a_module_inside_another_holds_types_and_numbers() {
 p = given std.math.Vec3;
 t = given Num;
 provide std.math.length p - std.math.sin (std.math.tau * t)";
-    assert!(compile(source, &sources_of(&scene::module()), &files()).is_ok());
+    assert_eq!(check_errors(&files(), source), vec![]);
     let (value, errors) = run(&files(), "use std;\nprovide std.math.pi").unwrap();
     assert_eq!(value, "3.14159265358979");
     assert!(errors.is_empty(), "{errors:?}");
@@ -440,27 +419,22 @@ fn a_value_that_is_no_vec2_does_not_fit_the_name() {
 p = given std.math.Vec3;
 t = given Num;
 provide std.math.length (p :: std.math.Vec2)";
-    assert!(compile(source, &sources_of(&scene::module()), &files()).is_err());
+    assert!(!check_errors(&files(), source).is_empty());
 }
 
 #[test]
-fn a_scene_using_a_module_that_uses_another_compiles_again_with_the_same_host() {
+fn a_file_using_a_module_that_uses_another_checks_again_with_the_same_host() {
     let host = files();
     host.serve_beside(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/scenes/mandelbulb_drawn.nf"
+        "/tests/open.nf"
     )));
     let source = "use std;
 p = given std.math.Vec3;
 t = given Num;
 provide std.math.length p";
     for round in 0..3 {
-        let compiled = compile(source, &sources_of(&scene::module()), &host);
-        assert!(
-            compiled.is_ok(),
-            "round {round}: {}",
-            compiled.err().unwrap().render(source)
-        );
+        assert_eq!(check_errors(&host, source), vec![], "round {round}");
         nagelfluh::editor::editor_graph(source, &host).unwrap();
     }
 }

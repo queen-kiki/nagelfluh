@@ -6,10 +6,6 @@ autotests = false
 autoexamples = false
 
 [[test]]
-name = "opened"
-path = "tests/opened.rs"
-
-[[test]]
 name = "semiring"
 path = "tests/semiring.rs"
 
@@ -46,10 +42,6 @@ name = "check"
 path = "tests/check.rs"
 
 [[test]]
-name = "unknowns"
-path = "tests/unknowns.rs"
-
-[[test]]
 name = "arithmetic"
 path = "tests/arithmetic.rs"
 
@@ -58,52 +50,16 @@ name = "surface"
 path = "tests/surface.rs"
 
 [[test]]
-name = "wgsl"
-path = "tests/wgsl.rs"
-
-[[test]]
-name = "evaluate"
-path = "tests/evaluate.rs"
-
-[[test]]
-name = "iterate"
-path = "tests/iterate.rs"
-
-[[test]]
-name = "mandelbulb"
-path = "tests/mandelbulb.rs"
-
-[[test]]
 name = "scale"
 path = "tests/scale.rs"
-
-[[test]]
-name = "signal"
-path = "tests/signal.rs"
-
-[[test]]
-name = "knobs"
-path = "tests/knobs.rs"
-
-[[test]]
-name = "holes"
-path = "tests/holes.rs"
 
 [[test]]
 name = "modules"
 path = "tests/modules.rs"
 
 [[test]]
-name = "tracks"
-path = "tests/tracks.rs"
-
-[[test]]
 name = "editor"
 path = "tests/editor.rs"
-
-[[test]]
-name = "edits"
-path = "tests/edits.rs"
 
 [[test]]
 name = "instances"
@@ -125,14 +81,6 @@ path = "tests/language_server.rs"
 name = "benchmark"
 path = "tests/benchmark.rs"
 
-[[example]]
-name = "repl"
-path = "examples/repl.rs"
-
-[[example]]
-name = "emit"
-path = "examples/emit.rs"
-
 [dependencies]
 ariadne = "0.6.0"
 blake3 = "1"
@@ -149,5 +97,4 @@ stacker = "0.1"
 
 [dev-dependencies]
 proptest = "1"
-naga = { version = "30.0.2", features = ["wgsl-in"] }
 

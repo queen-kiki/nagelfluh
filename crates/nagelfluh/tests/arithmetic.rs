@@ -1,14 +1,13 @@
 //! The arithmetic builtins: every operation of the module on known values against its CPU
 //! function, widths and repetition, wrong widths and wrong kinds of argument; and the properties
-//! of one definition with three behaviours: on types it gives the lift of what it gives on
-//! values, staging holds with arithmetic in the programs, the checked type holds the lift of every
-//! run, and a computed unknown made twice the same way is one atom.
+//! of one definition with two behaviours: on types it gives the lift of what it gives on values,
+//! and the checked type of a program with arithmetic holds the lift of every run.
 
 use nagelfluh::{
     builtin::bridge,
     kernel::{
-        Computed, FindingKind, Identities, Program, Term, alternatives, apply, check, lift,
-        num_type, number, run, same, substitute, tuple, unknowns, within,
+        FindingKind, Program, Term, apply, boxed, check, field, lift, named, num_type, number, run,
+        text, text_type, tuple, within,
     },
     modules::arithmetic,
     parse::{Environment, Supply, core_environment, evaluate_parsed, parse_term, print},
@@ -18,12 +17,16 @@ use proptest::prelude::*;
 
 mod support;
 
-use support::staging::case;
+use support::generate::{Generator, LABEL, Seed, n, pair};
 
 /// Arguments every operation is tried on: inside the domain of `asin`, `sqrt` and `log`.
 const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
-/// Generated programs per staging property.
+/// Generated programs the check property is tried on.
 const CASES: u32 = 1024;
+/// Nesting of generated programs.
+const DEPTH: u32 = 3;
+/// Givens of a generated program.
+const GIVENS: usize = 2;
 
 fn full_environment() -> Environment {
     let mut env = core_environment();
@@ -35,10 +38,10 @@ fn builtin(name: &str) -> Term {
     full_environment()[name].clone()
 }
 
-/// The value of `source` with givens as unknowns, printed, and the findings' kinds.
+/// The value of `source`, printed, and the findings' kinds.
 fn evaluated(source: &str) -> (String, Vec<FindingKind>) {
     let parsed = parse_term(source, &full_environment()).unwrap();
-    let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
     let kinds = ran.findings.iter().map(|f| f.kind.clone()).collect();
     (ran.value.map_or("stopped".into(), |v| print(&v)), kinds)
 }
@@ -192,62 +195,60 @@ fn generated_builtins() -> Vec<(Term, usize)> {
         .collect()
 }
 
+/// A base type on level 1 and a value of it.
+fn base(seed: &mut Seed) -> (Term, Term) {
+    match seed.below(3) {
+        0 => (num_type(1), n(1.0)),
+        1 => (num_type(1), n(2.0)),
+        _ => (text_type(1), text("a", 0)),
+    }
+}
+
+/// The type of a given and a value of it: a base type, a tuple or a box of base types, a record
+/// of a base type, a singleton type.
+fn given(seed: &mut Seed) -> (Term, Term) {
+    match seed.below(5) {
+        0 => base(seed),
+        1 => {
+            let ((a, x), (b, y)) = (base(seed), base(seed));
+            (pair(&a, &b), pair(&x, &y))
+        }
+        2 => {
+            let (t, v) = base(seed);
+            (field(LABEL, 1, &t).unwrap(), field(LABEL, 0, &v).unwrap())
+        }
+        3 => match seed.below(2) {
+            0 => (number(1.0, 1), n(1.0)),
+            _ => (named("x", 1), named("x", 0)),
+        },
+        _ => {
+            let ((a, x), (b, y)) = (base(seed), base(seed));
+            (boxed(&pair(&a, &b)).unwrap(), boxed(&pair(&x, &y)).unwrap())
+        }
+    }
+}
+
+/// A generated program applying `generated_builtins`, the types of its givens and values of them.
+fn case(seed: u64) -> (Program, Vec<Term>, Vec<Term>) {
+    let mut generator = Generator::with_builtins(seed, generated_builtins());
+    let program = generator.program(GIVENS, DEPTH);
+    let (types, values) = (0..GIVENS).map(|_| given(&mut generator.seed)).unzip();
+    (program, types, values)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(CASES))]
 
     #[test]
-    fn staging_with_arithmetic_gives_the_run_on_values(seed in any::<u64>()) {
-        let c = case(seed, &generated_builtins());
-        let staged = run(&c.program, &c.unknowns);
-        let ran = run(&c.program, &c.values);
-        let (Some(staged_value), Some(value)) = (staged.value, ran.value) else {
-            return Ok(());
-        };
-        let filled = substitute(&staged_value, &c.filling).unwrap();
-        match staged.findings.is_empty() {
-            true => prop_assert!(same(&filled, &value), "{}: {} staged, {} run", c.program, filled, value),
-            false => prop_assert!(within(&value, &filled), "{}: {} not within {}", c.program, value, filled),
-        }
-    }
-
-    #[test]
     fn the_checked_type_with_arithmetic_holds_the_lift_of_every_run(seed in any::<u64>()) {
-        let c = case(seed, &generated_builtins());
-        let checked = check(&c.program, &c.types);
-        let ran = run(&c.program, &c.values);
+        let (program, types, values) = case(seed);
+        let checked = check(&program, &types);
+        let ran = run(&program, &values);
         if let (Some(t), Some(value)) = (checked.type_of_result, ran.value) {
             let lifted = lift(&value).unwrap();
-            prop_assert!(within(&lifted, &t), "{}: {} not within {}", c.program, lifted, t);
+            prop_assert!(within(&lifted, &t), "{}: {} not within {}", program, lifted, t);
         }
     }
-}
-
-#[test]
-fn a_computed_unknown_made_twice_the_same_way_is_one_atom() {
-    let mut identities = Identities::new();
-    let a = unknowns(&num_type(1), &mut identities).unwrap();
-    let b = unknowns(&num_type(1), &mut identities).unwrap();
-    let first = applied("add", &[a.clone(), b.clone()]);
-    let second = applied("add", &[a.clone(), b.clone()]);
-    assert!(first.get::<Computed>().is_some());
-    assert_eq!(first, second);
-    let both = tuple(&[first, second]).unwrap();
-    assert_eq!(alternatives(&both)[0].len(), 2);
-    let identity = |u: &Term| u.get::<nagelfluh::kernel::Unknown>().unwrap().0.identity;
-    let filling = [
-        (identity(&a), number(1.0, 0)),
-        (identity(&b), number(2.0, 0)),
-    ];
-    let filled = substitute(&both, &filling).unwrap();
-    let sum = applied("add", &[number(1.0, 0), number(2.0, 0)]);
-    assert_eq!(filled, tuple(&[sum.clone(), sum]).unwrap());
-}
-
-#[test]
-fn a_computed_unknown_lifts_to_its_type() {
-    let u = unknowns(&num_type(1), &mut Identities::new()).unwrap();
-    let staged = applied("sin", &[u]);
-    assert_eq!(lift(&staged).unwrap(), num_type(1));
 }
 
 #[test]
@@ -256,45 +257,4 @@ fn a_check_of_arithmetic_on_a_given_is_num() {
     let checked = check(&program, &[num_type(1)]);
     assert_eq!(checked.type_of_result, Some(num_type(1)));
     assert!(checked.findings.is_empty());
-}
-
-/// The staging property is not vacuous: some generated programs stage to a computed unknown
-/// without a finding.
-#[test]
-fn generated_programs_reach_computed_unknowns() {
-    let reached = (0..u64::from(CASES))
-        .filter(|&seed| {
-            let c = case(seed, &generated_builtins());
-            let staged = run(&c.program, &c.unknowns);
-            staged.findings.is_empty()
-                && staged.value.is_some_and(|v| {
-                    alternatives(&v)
-                        .iter()
-                        .flatten()
-                        .any(|a| a.get::<Computed>().is_some())
-                })
-        })
-        .count();
-    assert!(reached > 10, "{reached}");
-}
-
-/// Squarings in the chains of `deep_equal_chains_compare_at_once`.
-const CHAIN_DEPTH: usize = 64;
-/// What "at once" means for comparing two such chains: a walk of the unshared tree would take
-/// 2^64 steps.
-const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(100);
-
-#[test]
-fn deep_equal_chains_compare_at_once() {
-    let u = unknowns(&num_type(1), &mut Identities::new()).unwrap();
-    let chain = || (0..CHAIN_DEPTH).fold(u.clone(), |x, _| applied("mul", &[x.clone(), x]));
-    let (first, second) = (chain(), chain());
-    let started = std::time::Instant::now();
-    assert_eq!(first, second);
-    assert!(same(&first, &second));
-    let both = nagelfluh::kernel::sum(&[first.clone(), second]).unwrap();
-    assert_eq!(both, first);
-    let other = applied("add", &[first.clone(), u]);
-    assert_ne!(other, first);
-    assert!(started.elapsed() < AT_ONCE, "{:?}", started.elapsed());
 }

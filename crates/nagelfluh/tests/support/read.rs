@@ -1,9 +1,7 @@
 //! Kernel terms read as sets of the model's words. A base type reads as every value of its kind
 //! in `numbers` or `texts` on its level; the caller includes a value its terms never write.
 
-use nagelfluh::kernel::{
-    BaseType, Boxed, Literal, Named, Number, Term, Text, Universe, alternatives,
-};
+use nagelfluh::kernel::{BaseType, Boxed, Literal, Named, Number, Term, Text, alternatives};
 
 use super::{Lang, Letter, letters, one, sum, tup};
 
@@ -62,8 +60,11 @@ fn read_atom(term: &Term, values: &Values) -> Vec<Letter> {
             .map(Letter::Box)
             .collect();
     }
-    if let Some((u, ())) = term.get::<Universe>() {
-        return vec![Letter::Univ(u.index)];
+    if let Some(level) = term.universe_level() {
+        let index = level
+            .checked_sub(1)
+            .expect("a universe of the values on a level");
+        return vec![Letter::Univ(index)];
     }
     panic!("unknown atom {term}")
 }

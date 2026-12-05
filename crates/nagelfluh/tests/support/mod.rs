@@ -10,7 +10,6 @@ pub mod beside;
 pub mod generate;
 pub mod program;
 pub mod read;
-pub mod staging;
 
 /// The result of a kernel operation in a property. A size bound or budget met is no
 /// counterexample, the kernel declining a case too large: the case is rejected, so proptest

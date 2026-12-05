@@ -6,12 +6,10 @@
 
 use nagelfluh::{
     host::Host,
-    kernel::{
-        Identities, Program, Ran, Severity, Term, alternatives, evaluate, run, same, sum, tuple,
-    },
+    kernel::{Program, Ran, Severity, Term, alternatives, evaluate, run, same, sum, tuple},
     parse::{
-        Environment, Supply, core_environment, evaluate_parsed, message, parse_file, parse_term,
-        print,
+        Environment, Parsed, Supply, core_environment, evaluate_parsed, message, parse_file,
+        parse_term, print, print_type,
     },
 };
 
@@ -42,14 +40,22 @@ fn environment() -> Environment {
     environment
 }
 
-/// The value printed, or the syntax errors.
+/// The value printed, run on the types of the givens where there are any; or the syntax errors.
 fn value_of(source: &str) -> String {
     let parsed = match parse_term(source, &environment()) {
         Ok(parsed) => parsed,
         Err(errors) => return syntax_errors(&errors),
     };
-    let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
+    let ran = evaluate_parsed(&parsed, values_or_types(&parsed)).unwrap();
     ran.value.map_or("stopped".to_owned(), |v| print(&v))
+}
+
+/// No values for a program without givens; the types of its givens for one with some.
+fn values_or_types(parsed: &Parsed) -> Supply<'static> {
+    match parsed.givens.is_empty() {
+        true => Supply::Values(&[]),
+        false => Supply::Types,
+    }
 }
 
 fn syntax_errors(errors: &[nagelfluh::parse::SyntaxError]) -> String {
@@ -58,9 +64,9 @@ fn syntax_errors(errors: &[nagelfluh::parse::SyntaxError]) -> String {
 }
 
 /// The findings of a run, each as severity, message and the source at its place.
-fn findings_of(source: &str, supply: fn() -> Supply<'static>) -> String {
+fn findings_of(source: &str, supply: fn(&Parsed) -> Supply<'static>) -> String {
     let parsed = parse_term(source, &environment()).unwrap();
-    let Ran { findings, .. } = evaluate_parsed(&parsed, supply()).unwrap();
+    let Ran { findings, .. } = evaluate_parsed(&parsed, supply(&parsed)).unwrap();
     let all: Vec<String> = findings
         .iter()
         .map(|finding| {
@@ -73,17 +79,18 @@ fn findings_of(source: &str, supply: fn() -> Supply<'static>) -> String {
                 .place
                 .and_then(|p| parsed.span(p))
                 .map_or("", |span| &source[span]);
-            format!("{severity}: {} at `{at}`", message(&finding.kind))
+            let said = message(
+                &finding.kind,
+                finding.misfit.as_ref(),
+                Some((source, &parsed)),
+            );
+            format!("{severity}: {said} at `{at}`")
         })
         .collect();
     all.join("; ")
 }
 
-fn unknowns() -> Supply<'static> {
-    Supply::Unknowns(Box::leak(Box::new(Identities::new())))
-}
-
-fn types() -> Supply<'static> {
+fn types(_: &Parsed) -> Supply<'static> {
     Supply::Types
 }
 
@@ -137,15 +144,15 @@ fn every_construct() {
             ("(l: 1, l: Num).l@0", "1"),
             ("(l: 1, l: Num).l@1", "Num"),
             ("(x => x) 1", "1"),
-            ("x => x", "x => .."),
-            ("(x :: Num) => x", "(x :: Num) => .."),
+            ("x => x", "x => x"),
+            ("(x :: Num) => x", "(x :: Num) => x"),
             ("((x :: Num) => x, x) 1.5", "1.5, 1.5"),
-            ("(x :: Num) -> Num", "(x :: Num@2) => .."),
-            ("Num -> Num", "(x :: Num@2) => .."),
+            ("(x :: Num) -> Num", "Num -> Num"),
+            ("Num -> Num", "Num -> Num"),
             ("1 :: Num", "1"),
             ("1 | \"a\" :: Num", "1"),
             ("x = 1; x, x", "1, 1"),
-            ("given (a: Num)", "a: ?0"),
+            ("given (a: Num)", "a: Num"),
             ("1 + 2", "add: (1, 2)"),
             ("-1", "neg: 1"),
             ("1 // a comment\n, 2", "1, 2"),
@@ -191,7 +198,7 @@ fn precedence() {
             // A definition reaches to the end; its value ends at `;`.
             ("x = 1, 2; x | 3", "1, 2 | 3"),
             // `given` takes a primary.
-            ("given (a: Num).a", "?0"),
+            ("given (a: Num).a", "Num"),
         ],
         value_of,
     );
@@ -210,10 +217,10 @@ fn corners() {
             ("x = 1; x = 2; x", "2"),
             ("x = 1; (x => x) 2", "2"),
             // Givens of one label are one input; the type may use the definitions above it.
-            ("given (a: Num), given (a: Num)", "a: ?0, a: ?0"),
-            ("given (a: Num), given (b: Num)", "a: ?0, b: ?1"),
-            ("T = (a: Num, b: Text); p = given T; p.b, p.a", "?1, ?0"),
-            ("l: (1, lift 1)", "{#l, 1, 1@1}"),
+            ("given (a: Num), given (a: Num)", "a: Num, a: Num"),
+            ("given (a: Num), given (b: Num)", "a: Num, b: Num"),
+            ("T = (a: Num, b: Text); p = given T; p.b, p.a", "Text, Num"),
+            ("l: (1, lift 1)", "l: (1, 1@1)"),
             ("{l: 1}", "{l: 1}"),
             ("lift (l: 1)", "l: 1@1"),
             ("(l: 1, l: Num).l@2", "!"),
@@ -263,16 +270,25 @@ fn findings_at_their_places() {
         &[
             (
                 "((x :: Num) => x, x) \"a\"",
-                "error: nothing fits at `((x :: Num) => x, x) \"a\"`",
+                "error: nothing fits: \"a\" does not fit Num at `((x :: Num) => x, x) \"a\"`",
             ),
             (
                 "((x :: Num) => x) (1 | \"a\")",
-                "warning: part dropped at `((x :: Num) => x) (1 | \"a\")`",
+                "warning: part dropped: \"a\" does not fit Num at `((x :: Num) => x) (1 | \"a\")`",
             ),
-            ("(1 | \"a\") :: Num", ""),
-            ("\"a\" :: Num", "error: nothing fits at `\"a\" :: Num`"),
+            (
+                "(1 | \"a\") :: Num",
+                "warning: part dropped: \"a\" does not fit Num at `(1 | \"a\") :: Num`",
+            ),
+            (
+                "\"a\" :: Num",
+                "error: nothing fits: \"a\" does not fit Num at `\"a\" :: Num`",
+            ),
             ("! :: Num", ""),
-            ("x = 1 :: Text; 5", "error: nothing fits at `1 :: Text`"),
+            (
+                "x = 1 :: Text; 5",
+                "error: nothing fits: 1 does not fit Text at `1 :: Text`",
+            ),
             ("1 2", "error: not a function at `1 2`"),
             ("(1, 2).5", "error: past the end at `(1, 2).5`"),
             (
@@ -288,10 +304,10 @@ fn findings_at_their_places() {
             ),
             (
                 "p = given (a: Num); ((x :: Text) => x) p.a",
-                "error: nothing fits at `((x :: Text) => x) p.a`",
+                "error: nothing fits: Num does not fit Text at `((x :: Text) => x) p.a`",
             ),
         ],
-        |source| findings_of(source, unknowns),
+        |source| findings_of(source, values_or_types),
     );
 }
 
@@ -302,7 +318,7 @@ fn checked_types() {
             ("p = given (a: Num); p.a", "Num"),
             ("((x :: Num) => x, x) 1.5", "1.5@1, 1.5@1"),
             ("l: given (a: Num)", "l: (a: Num)"),
-            ("(x :: Num) => x", "(x :: Num@2) => .."),
+            ("(x :: Num) => x", "(x :: Num) -> x"),
         ],
         |source| {
             let parsed = parse_term(source, &environment()).unwrap();
@@ -311,10 +327,16 @@ fn checked_types() {
         },
     );
     check(
-        &[(
-            "((x :: Num) => x) (given (a: Text)).a",
-            "error: nothing fits at `((x :: Num) => x) (given (a: Text)).a`",
-        )],
+        &[
+            (
+                "((x :: Num) => x) (given (a: Text)).a",
+                "error: nothing fits: Text does not fit Num at `((x :: Num) => x) (given (a: Text)).a`",
+            ),
+            (
+                "((t :: Text) => t) 1",
+                "error: nothing fits: Num does not fit Text at `((t :: Text) => t) 1`",
+            ),
+        ],
         |source| findings_of(source, types),
     );
 }
@@ -365,14 +387,14 @@ fn old_cases() {
             ("\"\"", "\"\""),
             ("(x => \"c\") 1", "\"c\""),
             ("(x => x x) 1", "!"),
-            ("(x => y => x) 1", "x => .."),
+            ("(x => y => x) 1", "y => 1"),
             ("(x => y => y) 1 2", "2"),
-            ("x => (y => y) x", "x => .."),
+            ("x => (y => y) x", "x => (y => y) x"),
             ("(f => f 1) (x => x)", "1"),
             ("(x => (a => b => a) x) 1 2", "1"),
             ("(x => (a => b => b) x) 1 2", "2"),
             ("(z => (x => z) 1) 5", "5"),
-            ("x => x => x", "x => .."),
+            ("x => x => x", "x => x => x"),
             ("(x => x => x) 1 2", "2"),
             (
                 "(m => n => f => x => m f (n f x)) (f => x => f (f x)) (f => x => f x) (y => {y}) #z",
@@ -390,7 +412,7 @@ fn old_cases() {
             ("(1, 2).5", "!"),
             ("().0", "!"),
             ("1.0", "1"),
-            ("(x => x).0", "x => .."),
+            ("(x => x).0", "x => x"),
             ("{1.0}", "{1}"),
             ("(1.0, {2.0, 3.0})", "1, {2, 3}"),
             ("(x: 1.0, y: 2.0).y", "2"),
@@ -407,7 +429,7 @@ fn old_cases() {
                 "fs = (double: ((x :: Num) => x, x), one: 1.0); fs.double 3.0",
                 "3, 3",
             ),
-            ("{(x :: Num) => x}", "{((x :: Num) => ..)}"),
+            ("{(x :: Num) => x}", "{(x :: Num) => x}"),
         ],
         value_of,
     );
@@ -485,7 +507,7 @@ fn source_of(program: &Program, givens: usize, depth: usize) -> String {
         Program::Project(inside, position) => format!("({}).{position}", of(inside)),
         Program::Get(inside, name) => format!("({}).{name}", of(inside)),
         Program::Apply(function, argument) => format!("({}) ({})", of(function), of(argument)),
-        Program::Lambda { domain, body } => format!(
+        Program::Lambda { domain, body, .. } => format!(
             "((v{depth} :: {}) => ({}))",
             of(domain),
             source_of(body, givens, depth + 1)
@@ -522,7 +544,7 @@ fn lowered(term: &Term) -> Term {
 /// The value of `source` in the core environment, whose operators are the arithmetic builtins.
 fn computed_value_of(source: &str) -> String {
     let parsed = parse_term(source, &core_environment()).unwrap();
-    let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
     ran.value.map_or("stopped".to_owned(), |v| print(&v))
 }
 
@@ -530,6 +552,44 @@ fn computed_type_of(source: &str) -> String {
     let parsed = parse_term(source, &core_environment()).unwrap();
     let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
     ran.value.map_or("stopped".to_owned(), |v| print(&v))
+}
+
+/// The checked type of `source` as people read a type (`print_type`).
+fn type_as_read(source: &str) -> String {
+    let parsed = parse_term(source, &core_environment()).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    ran.value.map_or("stopped".to_owned(), |v| print_type(&v))
+}
+
+#[test]
+fn checked_types_read_as_types_are_written() {
+    check(
+        &[
+            ("1", "Num"),
+            ("\"a\"", "Text"),
+            ("{1}", "{Num}"),
+            ("(x :: Num) => x + 1", "Num -> Num"),
+            ("(a :: Num) => (b :: Text) => a", "Num -> Text -> Num"),
+            ("(p :: (Num, Num)) => p", "(Num, Num) -> (Num, Num)"),
+            ("(f :: Num -> Num) => f 1", "(Num -> Num) -> Num"),
+            ("x => x", "Any -> Any"),
+        ],
+        type_as_read,
+    );
+}
+
+#[test]
+fn arrows_print_as_written() {
+    check(
+        &[
+            ("Num -> Num", "Num -> Num"),
+            ("(Num -> Num) -> Num", "(Num -> Num) -> Num"),
+            ("Any -> Num", "Any -> Num"),
+            ("(x :: Num) -> x", "(x :: Num) -> x"),
+            ("(f :: Num -> Num) => f 1", "(f :: Num -> Num) => f 1"),
+        ],
+        computed_value_of,
+    );
 }
 
 #[test]
@@ -547,22 +607,6 @@ fn arithmetic() {
             ("(1, 2) - (3, 5)", "-2, -3"),
             ("a = 2; -a", "-2"),
             ("square = (x :: Num) => x * x; square 3", "9"),
-            (
-                "p = given (x: Num, y: Num); p.x * p.x + p.y",
-                "?0 * ?0 + ?1",
-            ),
-            ("p = given (x: Num); (p.x + 1) * 2", "(?0 + 1) * 2"),
-            ("p = given (x: Num); p.x - (1 - p.x)", "?0 - (1 - ?0)"),
-            ("p = given (x: Num); -p.x * -1", "-?0 * -1"),
-            (
-                "p = given (x: Num); f = (v :: Num) => v * v + 1; f p.x",
-                "?0 * ?0 + 1",
-            ),
-            (
-                "p = given (x: Num, y: Num); s = p.x + p.y; s, s",
-                "$1, $1 where $1 = ?0 + ?1",
-            ),
-            ("p = given (x: Num, y: Num); p.x * (1, 2)", "?0 * 1, ?0 * 2"),
         ],
         computed_value_of,
     );

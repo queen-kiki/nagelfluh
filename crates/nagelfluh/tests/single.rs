@@ -1,13 +1,11 @@
-//! One number on the CPU and on the GPU: a frame-stage node of the residual program, computed on
-//! the CPU, is bit for bit the value of the same expression computed with Rust's f32 functions,
-//! as the shader computes it in f32. Constants folded into the program are f32 too.
+//! One number, as the shader computes it: the kernel folds arithmetic on known numbers in f32,
+//! so an expression's value is bit for bit that of the same expression computed with Rust's f32
+//! functions. Constants written in the program are f32 too.
 
 use nagelfluh::{
-    eval::{Inputs, result},
     host::Host,
-    modules::scene,
-    residual::Stage,
-    scene::{compile, sources_of},
+    kernel::{Literal, Number, number},
+    parse::{Supply, core_environment, evaluate_parsed, parse_file},
 };
 
 /// The times the expressions are evaluated at.
@@ -35,23 +33,19 @@ const CASES: [Case; 10] = [
 ];
 
 #[test]
-fn a_frame_stage_node_is_its_f32_value_bit_for_bit() {
+fn folded_arithmetic_is_its_f32_value_bit_for_bit() {
     let host = Host::new().with_std();
     for (expression, want) in CASES {
-        let source =
-            format!("use math;\nin = given (p: (Num, Num, Num), t: Num);\nprovide {expression}");
-        let compiled = compile(&source, &sources_of(&scene::module()), &host)
-            .unwrap_or_else(|e| panic!("{}", e.render(&source)));
-        let program = &compiled.residual.program;
-        assert_eq!(
-            program.nodes[program.result].stage,
-            Stage::Frame,
-            "{expression}"
-        );
+        let source = format!("use math;\nin = given (t: Num);\nprovide {expression}");
+        let parsed = parse_file(&source, &core_environment(), &host).unwrap();
         for time in TIMES {
-            let givens = scene::givens([0.0; 3], time);
-            let got = result(program, &Inputs::givens(&givens))[0];
-            let want = want(time);
+            let time_value = number(f64::from(time), 0);
+            let ran = evaluate_parsed(&parsed, Supply::Values(&[time_value])).unwrap();
+            let value = ran
+                .value
+                .unwrap_or_else(|| panic!("{expression}: no value"));
+            let got = value.get::<Literal<Number>>().unwrap().0.value.0;
+            let want = f64::from(want(time));
             assert_eq!(
                 got.to_bits(),
                 want.to_bits(),

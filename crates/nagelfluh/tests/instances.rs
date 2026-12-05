@@ -1,13 +1,13 @@
-//! A computed unknown is made with one instance of a primitive: two hosts whose modules each
-//! have a constant of one name give different nodes, each computing with its own; one host
-//! building the same program twice gives the same node.
+//! A constant is one instance of a primitive per host: two hosts whose modules each have a
+//! constant of one name give different builtins, each computing with its own; one host gives
+//! the same builtin each time.
 
 use std::sync::Arc;
 
 use nagelfluh::{
     host::Host,
-    kernel::{Identities, Literal, Number, Term, number, substitute},
-    parse::{Supply, core_environment, evaluate_parsed, parse_file, unknowns_of_givens},
+    kernel::{Literal, Number, Term, number},
+    parse::{Supply, core_environment, evaluate_parsed, parse_file},
 };
 use nagelfluh_module::{
     Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
@@ -44,34 +44,34 @@ fn module(factor: f64) -> Module {
     }
 }
 
-/// `PROGRAM` run on an unknown `a`, which is unknown 0 in every run.
-fn on_unknown(host: &Host) -> Term {
-    let parsed = parse_file(PROGRAM, &core_environment(), host).unwrap();
-    let givens = unknowns_of_givens(&parsed, &mut Identities::new()).unwrap();
-    let ran = evaluate_parsed(&parsed, Supply::Values(&givens)).unwrap();
+/// What `source` provides, its given `a` the number 5.
+fn provided(host: &Host, source: &str) -> Term {
+    let parsed = parse_file(source, &core_environment(), host).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[number(5.0, 0)])).unwrap();
     ran.value.unwrap()
 }
 
-fn filled(value: &Term, a: f64) -> f64 {
-    let known = substitute(value, &[(0, number(a, 0))]).unwrap();
-    known.get::<Literal<Number>>().unwrap().0.value.0
+fn number_of(term: &Term) -> f64 {
+    term.get::<Literal<Number>>().unwrap().0.value.0
 }
 
 #[test]
-fn two_hosts_with_a_constant_of_one_name_give_different_unknowns() {
+fn two_hosts_with_a_constant_of_one_name_compute_each_with_its_own() {
     let (doubling, tripling) = (
         Host::new().with_native(module(2.0)),
         Host::new().with_native(module(3.0)),
     );
-    let (twice, thrice) = (on_unknown(&doubling), on_unknown(&tripling));
-    assert_ne!(twice, thrice);
-    assert_eq!((filled(&twice, 5.0), filled(&thrice, 5.0)), (10.0, 15.0));
+    let (twice, thrice) = (provided(&doubling, PROGRAM), provided(&tripling, PROGRAM));
+    assert_eq!((number_of(&twice), number_of(&thrice)), (10.0, 15.0));
+    let constant = "use m;\nx = given (a: Num);\nprovide m.f";
+    assert_ne!(provided(&doubling, constant), provided(&tripling, constant));
 }
 
 #[test]
-fn one_host_building_a_program_twice_gives_one_unknown() {
+fn one_host_gives_the_same_builtin_each_time() {
     let host = Host::new().with_native(module(2.0));
-    let (first, second) = (on_unknown(&host), on_unknown(&host));
+    let constant = "use m;\nx = given (a: Num);\nprovide m.f";
+    let (first, second) = (provided(&host, constant), provided(&host, constant));
     assert_eq!(first, second);
     assert_eq!(first.address(), second.address());
 }

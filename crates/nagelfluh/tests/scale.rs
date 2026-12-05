@@ -1,68 +1,58 @@
-//! Programs whose work is large: compile time stays near linear in the work, and nested loops
-//! do not overflow the stack.
+//! Programs whose work is large: a long chain of definitions is checked and run in time near
+//! linear in its length, and a fold over the longest `nat` runs quickly without overflowing the
+//! stack.
 
 use std::time::{Duration, Instant};
 
 use nagelfluh::{
     host::Host,
-    kernel::MAX_UNROLL,
-    modules::scene,
-    scene::{compile, sources_of},
+    kernel::{MAX_UNROLL, Term, num_type, number},
+    parse::{Parsed, Supply, core_environment, evaluate_parsed, parse_file},
 };
 
-/// A chain of definitions this long compiles within `CHAIN_BUDGET`.
+/// A chain of definitions this long is checked and run within `CHAIN_BUDGET`.
 const CHAIN_LENGTH: usize = 2000;
 const CHAIN_BUDGET: Duration = Duration::from_secs(5);
-/// A loop unrolled `MAX_UNROLL` times compiles within this.
-const UNROLL_BUDGET: Duration = Duration::from_secs(1);
-/// Steps of each of two nested unrolled loops: five applications per inner step, within
-/// `MAX_UNROLLED_APPLICATIONS`.
-const NESTED_STEPS: usize = 100;
+/// A fold over `nat MAX_UNROLL` runs within this.
+const FOLD_BUDGET: Duration = Duration::from_secs(1);
 
-const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+fn parsed(source: &str) -> Parsed {
+    parse_file(source, &core_environment(), &Host::new()).unwrap()
+}
 
-fn compiles(source: &str) -> Duration {
-    let started = Instant::now();
-    if let Err(e) = compile(source, &sources_of(&scene::module()), &host()) {
-        panic!("{}", e.render(source));
-    }
-    started.elapsed()
+/// The value of `source`, which has no givens.
+fn value(source: &str) -> Term {
+    let ran = evaluate_parsed(&parsed(source), Supply::Values(&[])).unwrap();
+    ran.value.unwrap()
 }
 
 #[test]
-fn a_deep_chain_of_definitions_compiles() {
+fn a_deep_chain_of_definitions_is_checked_and_run() {
     let chain: String = (1..CHAIN_LENGTH)
-        .map(|i| format!("d{i} = d{} * 0.5 + in.p.1;\n", i - 1))
+        .map(|i| format!("d{i} = d{} * 0.5 + 1;\n", i - 1))
         .collect();
     let source = format!(
-        "in = given (p: (Num, Num, Num), t: Num);\nd0 = in.p.0;\n{chain}provide d{}",
+        "in = given (x: Num);\nd0 = in.x;\n{chain}provide d{}",
         CHAIN_LENGTH - 1
     );
-    let took = compiles(&source);
+    let started = Instant::now();
+    let parsed = parsed(&source);
+    let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[number(2.0, 0)])).unwrap();
+    let took = started.elapsed();
     eprintln!("chain of {CHAIN_LENGTH}: {took:?}");
+    assert!(checked.findings.is_empty(), "{:?}", checked.findings);
+    assert_eq!(checked.value, Some(num_type(1)));
+    assert_eq!(ran.value, Some(number(2.0, 0)));
     assert!(took < CHAIN_BUDGET, "{took:?}");
 }
 
 #[test]
-fn a_long_unrolled_loop_compiles_quickly() {
-    let source =
-        format!("{INPUTS}provide iterate {MAX_UNROLL}.0 ((x :: Num) => x * 0.5 + in.p.1) in.p.0");
-    let took = compiles(&source);
-    eprintln!("iterate {MAX_UNROLL}: {took:?}");
-    assert!(took < UNROLL_BUDGET, "{took:?}");
-}
-
-#[test]
-fn nested_loops_compile_without_overflowing() {
-    let n = NESTED_STEPS;
-    let source = format!(
-        "{INPUTS}provide iterate {n}.0 ((y :: Num) => iterate {n}.0 ((x :: Num) => x * 0.5 + y) y) in.p.0"
-    );
-    let took = compiles(&source);
-    eprintln!("iterate {n} by {n}: {took:?}");
-}
-
-/// No modules.
-fn host() -> Host {
-    Host::new()
+fn a_fold_over_the_longest_nat_runs_quickly() {
+    let started = Instant::now();
+    let folded = value(&format!("provide fold (x => {{x}}) (nat {MAX_UNROLL})"));
+    let took = started.elapsed();
+    eprintln!("fold over nat {MAX_UNROLL}: {took:?}");
+    assert_eq!(folded, value(&format!("provide nat {MAX_UNROLL}")));
+    assert!(took < FOLD_BUDGET, "{took:?}");
 }

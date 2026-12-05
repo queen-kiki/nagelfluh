@@ -1,5 +1,5 @@
-//! End-to-end benchmark outside viz/speerblick: verifies both evaluation and LSP intelligence
-//! on `tests/fixtures/kinematics.nf` across every step of the kernel/parser reduction.
+//! End to end on one program, `tests/benchmarks/kinematics.nf`: its evaluation, and what the
+//! language server says of it.
 
 use nagelfluh::{
     host::Host,
@@ -72,14 +72,13 @@ fn lsp_analyses_kinematics_cleanly() {
         );
     }
 
-    // Hover returns non-empty type info on definitions and calls.
+    // Hover on a definition: its value where it reads no input, else its type.
     let offset_pos = SOURCE.find("offset =").expect("offset definition");
     let hover = doc.hover(offset_pos + 1).expect("hover on offset");
-    assert!(
-        hover.text.contains("Num"),
-        "expected Num hover for offset, got {:?}",
-        hover.text
-    );
+    assert_eq!(hover.text, "offset = 2");
+    let scaled_pos = SOURCE.find("scaled =").expect("scaled definition");
+    let hover = doc.hover(scaled_pos + 1).expect("hover on scaled");
+    assert!(hover.text.contains("Num"), "{:?}", hover.text);
 
     let final_pos = SOURCE.find("final =").expect("final definition");
     let final_hover = doc.hover(final_pos + 1).expect("hover on final");

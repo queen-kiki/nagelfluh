@@ -1,7 +1,7 @@
-// A small 1D kinematics & tagged-command benchmark outside viz/speerblick.
+// A small 1D kinematics and tagged-command benchmark.
 // Exercises: modules, givens, records, label lookup, projection, named tags,
 // sums of functions (domain dispatch), higher-order arrow types, ascription,
-// lift, Atom@1*, side-by-side tuple application, local definitions, and iterate.
+// lift, Atom@1*, side-by-side tuple application and local definitions.
 
 use math;
 
