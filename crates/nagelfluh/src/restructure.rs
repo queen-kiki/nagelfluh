@@ -1,7 +1,7 @@
 //! Edits that change how a program is written, not what it computes or only by taking a step
 //! out: a definition copied, an application bypassed, an argument reset to its default, an
 //! application nested in an argument named as a definition of its own, a definition read once
-//! written where it is read. Each gives the new source text; `edit::apply` checks that it
+//! written where it is read, a definition just added moved into a function's body. Each gives the new source text; `edit::apply` checks that it
 //! parses as before. Knows the outline and the spans of the source, not the kernel's values
 //! beyond a parameter's declared default.
 
@@ -12,11 +12,11 @@ use nagelfluh_module::Value as ModuleValue;
 use crate::{
     edit::{
         EditError, WITHIN, argument_of, call_of, callee_value, defaults, definition_of, free_name,
-        literal, replaced, value_of,
+        function_of, literal, replaced, value_of,
     },
     editor::{NESTED, RESULT},
     host::Host,
-    parse::{Outline, uses_of},
+    parse::{Outline, outline as outline_of, uses_of},
 };
 
 /// `source` with a copy of the definition `name` of the file under a free name after it.
@@ -147,4 +147,39 @@ pub(crate) fn inline(source: &str, outline: &Outline, name: &str) -> Result<Stri
     // From the back, so the spans stay: the read comes after the definition.
     let read_there = replaced(source, read.clone(), &written);
     Ok(replaced(&read_there, statement.start..end, ""))
+}
+
+/// `added`, which is `before` with one definition more in the file, with that definition moved
+/// into the body of the function `function` (`WITHIN` before the functions it is inside): after
+/// the body's last definition, or, when it has none, before its result in a block `(d; r)`.
+pub(crate) fn moved_inside(before: &str, added: &str, function: &str) -> Result<String, EditError> {
+    let outline = outline_of(added);
+    let known = outline_of(before).definitions;
+    let new = outline
+        .definitions
+        .iter()
+        .find(|d| !known.iter().any(|k| k.name == d.name));
+    let new = new.ok_or(EditError::AddsNoDefinition)?;
+    let statement = added[new.statement_span.clone()].to_owned();
+    let cut = new.statement_span.start..line_end(added, new.statement_span.end);
+    let mut edited = added.to_owned();
+    edited.replace_range(cut, "");
+    let outline = outline_of(&edited);
+    let body = function_of(&outline, function)?;
+    Ok(match body.definitions.last() {
+        Some(last) => {
+            let end = last.statement_span.end;
+            replaced(&edited, end..end, &format!(" {statement}"))
+        }
+        None => {
+            let result = body.result.span.clone();
+            let text = format!("({statement} {})", &edited[result.clone()]);
+            replaced(&edited, result, &text)
+        }
+    })
+}
+
+/// Past the newline after `end`, when one follows it.
+fn line_end(source: &str, end: usize) -> usize {
+    end + usize::from(source[end..].starts_with('\n'))
 }

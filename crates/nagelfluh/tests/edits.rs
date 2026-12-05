@@ -899,3 +899,61 @@ fn a_parameter_that_is_a_record_is_added_as_its_labels_with_holes() {
         Ok("use m;\ng_1 = m.g _ (a: _, b: _);\nprovide _\n")
     );
 }
+
+#[test]
+fn a_definition_added_inside_a_function_opens_a_block_before_its_result() {
+    let source = "use sdf;\nshape = x => _;\nprovide _\n";
+    let added = apply(
+        source,
+        &Edit::Inside {
+            function: name("shape"),
+            edit: Box::new(Edit::Add {
+                callee: name("sdf.sphere"),
+            }),
+        },
+        &host(),
+    );
+    assert_eq!(
+        added.as_deref(),
+        Ok("use sdf;\nshape = x => (sphere_1 = sdf.sphere _ _; _);\nprovide _\n")
+    );
+}
+
+#[test]
+fn a_definition_added_inside_a_function_goes_after_its_last_definition() {
+    let source = "shape = x => (a = 1.0; a);\nprovide _\n";
+    let added = apply(
+        source,
+        &Edit::Inside {
+            function: name("shape"),
+            edit: Box::new(Edit::Define {
+                name: name("number"),
+                value: name("0.0"),
+                uses: None,
+            }),
+        },
+        &host(),
+    );
+    assert_eq!(
+        added.as_deref(),
+        Ok("shape = x => (a = 1.0; number_1 = 0.0; a);\nprovide _\n")
+    );
+}
+
+#[test]
+fn a_definition_of_a_body_written_later_moves_up_inside_the_body() {
+    let source = "shape = x => (s = max x _; k = 0.5; _);\nprovide _\n";
+    let filled = apply(
+        source,
+        &Edit::Fill {
+            definition: name("shape>s"),
+            hole: 0,
+            source: name("k"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        filled.as_deref(),
+        Ok("shape = x => (k = 0.5; s = max x k; _);\nprovide _\n")
+    );
+}

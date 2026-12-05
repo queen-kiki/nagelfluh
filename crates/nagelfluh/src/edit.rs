@@ -20,7 +20,7 @@ use crate::{
         unknowns,
     },
     parse::{
-        ArgumentForm, Call, Outline, OutlineDefinition, OutlineValue, SyntaxError,
+        ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineValue, SyntaxError,
         core_environment, names_in, outline, parse_file_recovering, print, uses_of,
     },
     restructure,
@@ -100,6 +100,9 @@ pub enum Edit {
         hole: usize,
         source: String,
     },
+    /// `edit`, which adds one definition, adds it to the body of the function `function`
+    /// (with the functions it is inside before it, `WITHIN`) in place of the file.
+    Inside { function: String, edit: Box<Edit> },
     /// The file states the input `label` of type `ty` in its `open given (..)`, written when
     /// it has none; the module a type `m.T` names is used.
     Given { label: String, ty: String },
@@ -133,6 +136,10 @@ pub enum EditError {
     NoFirstArgument(String),
     #[error("{0} has no default")]
     NoDefault(String),
+    #[error("{0} is not a function")]
+    NotAFunction(String),
+    #[error("the edit adds no definition")]
+    AddsNoDefinition,
     #[error("{definition} has no hole {hole}")]
     NoHole { definition: String, hole: usize },
     #[error("{name} is read {times} times, not once")]
@@ -200,6 +207,10 @@ pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError
             source: from,
         } => fill(source, definition, *hole, from)?,
         Edit::Given { label, ty } => given(source, &outline, label, ty)?,
+        Edit::Inside { function, edit } => {
+            let added = apply(source, edit, host)?;
+            restructure::moved_inside(source, &added, function)?
+        }
     };
     parses_as_before(source, &edited, host)?;
     Ok(edited)
@@ -263,6 +274,25 @@ pub(crate) fn value_of<'o>(
             found.map(|d| &d.value).ok_or_else(missing)
         }
     }
+}
+
+/// The function the key `written` names: a definition of the file, or with the names of the
+/// functions it is inside before it (`WITHIN`), one inside the last of them.
+pub(crate) fn function_of<'o>(
+    outline: &'o Outline,
+    written: &str,
+) -> Result<&'o OutlineFunction, EditError> {
+    let not_a_function = || EditError::NotAFunction(written.into());
+    let mut definitions = &outline.definitions;
+    let mut function = None;
+    for name in written.split(WITHIN) {
+        let found = definitions.iter().find(|d| d.name == name);
+        let inside = found.and_then(|d| d.value.function.as_ref());
+        let inside = inside.ok_or_else(not_a_function)?;
+        definitions = &inside.definitions;
+        function = Some(inside);
+    }
+    function.ok_or_else(not_a_function)
 }
 
 /// The application a definition's value (or the result) is; for a key `name/2/0` (see
@@ -387,22 +417,31 @@ fn from_knob(
 }
 
 /// The source with the definition `from` written before `target`: as it is when it already
-/// is, else its statement moved up to just before `target`'s. Refused when `from` reads a
-/// definition written from `target` on, which would then come after it.
+/// is, else its statement moved up to just before `target`'s. `target` is a key (`WITHIN`):
+/// inside a function both are definitions of its body. Refused when `from` reads a definition
+/// written from `target` on, which would then come after it.
 fn defined_before(source: &str, from: &str, target: &str) -> Result<String, EditError> {
     let outline = outline(source);
-    let position = |name: &str| outline.definitions.iter().position(|d| d.name == name);
-    // What is no definition of the file (an input, a parameter, a definition inside a
-    // function) is where it is.
+    let (scope, name) = match target.rsplit_once(WITHIN) {
+        Some((function, name)) => (Some(function), name),
+        None => (None, target),
+    };
+    let definitions = match scope {
+        Some(function) => &function_of(&outline, function)?.definitions,
+        None => &outline.definitions,
+    };
+    let position = |name: &str| definitions.iter().position(|d| d.name == name);
+    // What is no definition of the same body (an input, a parameter, a definition outside) is
+    // where it is.
     let Some(from_at) = position(from) else {
         return Ok(source.to_owned());
     };
-    let to_at = match position(target) {
-        Some(to_at) if target != RESULT && from_at >= to_at => to_at,
+    let to_at = match position(name) {
+        Some(to_at) if name != RESULT && from_at >= to_at => to_at,
         _ => return Ok(source.to_owned()),
     };
-    let moved = &outline.definitions[from_at];
-    let reads_between = outline.definitions[to_at..from_at].iter().any(|d| {
+    let moved = &definitions[from_at];
+    let reads_between = definitions[to_at..from_at].iter().any(|d| {
         let uses = uses_of(source, &d.name);
         uses.iter().any(|u| moved.value.span.contains(&u.start))
     });
@@ -412,12 +451,14 @@ fn defined_before(source: &str, from: &str, target: &str) -> Result<String, Edit
             target: target.into(),
         });
     }
+    // A body is written on one line, the file a statement per line.
+    let separator = if scope.is_some() { ' ' } else { '\n' };
     let statement = moved.statement_span.clone();
     // The separator after the statement goes with it: its newline, or one space on a shared
     // line.
     let end = statement.end + usize::from(source[statement.end..].starts_with(['\n', ' ']));
-    let text = format!("{}\n", &source[statement.clone()]);
-    let at = outline.definitions[to_at].statement_span.start;
+    let text = format!("{}{separator}", &source[statement.clone()]);
+    let at = definitions[to_at].statement_span.start;
     let mut edited = source.to_owned();
     edited.replace_range(statement.start..end, "");
     edited.insert_str(at, &text);
@@ -430,10 +471,7 @@ fn connect(
     argument: usize,
     from: &str,
 ) -> Result<String, EditError> {
-    let written = definition
-        .split([NESTED, WITHIN])
-        .next()
-        .unwrap_or(definition);
+    let written = definition.split(NESTED).next().unwrap_or(definition);
     let source = defined_before(source, from, written)?;
     let outline = outline(&source);
     let span = argument_of(&outline, definition, argument)?.span.clone();
@@ -822,8 +860,7 @@ fn replace(source: &str, definition: &str, from: &str, with: &str) -> Result<Str
 
 /// Hole `hole` of the value of `definition` as the name `from`.
 fn fill(source: &str, definition: &str, hole: usize, from: &str) -> Result<String, EditError> {
-    let written = definition.split(WITHIN).next().unwrap_or(definition);
-    let source = defined_before(source, from, written)?;
+    let source = defined_before(source, from, definition)?;
     let outline = outline(&source);
     let value = value_of(&outline, definition)?.span.clone();
     let mut holes = outline.holes.iter().filter(|h| value.contains(&h.start));
