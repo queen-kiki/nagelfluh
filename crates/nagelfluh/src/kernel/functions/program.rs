@@ -6,6 +6,7 @@
 //! program is `evaluation.rs`.
 
 use std::{
+    collections::BTreeSet,
     fmt::{self, Display, Formatter},
     sync::{Arc, LazyLock},
 };
@@ -16,6 +17,21 @@ use crate::kernel::{lift::lift_normal_form, term::Term};
 /// parser maps it to a span; tests use integers). The kernel only compares and returns it.
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash, PartialOrd, Ord)]
 pub struct Place(pub u32);
+
+/// How a program was written, kept for printing it back: equality ignores it, so programs that
+/// differ only in it are the same program.
+#[derive(Clone, Debug)]
+pub struct Written<T>(pub T);
+
+impl<T> PartialEq for Written<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The names of the variables a body sees, innermost last: the inputs, the names bound around
+/// it, then its parameter.
+pub type Scope = Written<Arc<[Arc<str>]>>;
 
 /// A program. Variables are de Bruijn indices: `Variable(0)` is the parameter of the nearest
 /// enclosing lambda, or the innermost value of the environment outside every lambda.
@@ -45,11 +61,13 @@ pub enum Program {
     Define {
         value: Arc<Program>,
         body: Arc<Program>,
+        name: Written<Arc<str>>,
     },
-    /// `(x :: domain) => body`; `domain` is outside the binder, `body` inside.
+    /// `(x :: domain) => body`; `domain` is outside the binder, `body` inside, seeing `scope`.
     Lambda {
         domain: Arc<Program>,
         body: Arc<Program>,
+        scope: Scope,
     },
     /// `program`, written at `place`: what is found while evaluating it, outside any nearer
     /// place and outside the bodies of the functions it applies, is reported there.
@@ -57,11 +75,26 @@ pub enum Program {
 }
 
 impl Program {
-    /// `(x :: domain) => body`.
+    /// `(x :: domain) => body`, its names not known.
     pub fn lambda(domain: Program, body: Program) -> Program {
+        Program::lambda_in(Written(Arc::from([])), domain, body)
+    }
+
+    /// `(x :: domain) => body`, its body seeing the names `scope`.
+    pub fn lambda_in(scope: Scope, domain: Program, body: Program) -> Program {
         Program::Lambda {
             domain: Arc::new(domain),
             body: Arc::new(body),
+            scope,
+        }
+    }
+
+    /// `name = value; body`.
+    pub fn define(name: &str, value: Program, body: Program) -> Program {
+        Program::Define {
+            value: Arc::new(value),
+            body: Arc::new(body),
+            name: Written(name.into()),
         }
     }
 
@@ -102,13 +135,19 @@ impl Program {
                 unlevelled: unlevelled + 1,
             },
             Program::Apply(function, argument) => Program::Apply(up(function), up(argument)),
-            Program::Define { value, body } => Program::Define {
+            Program::Define { value, body, name } => Program::Define {
                 value: up(value),
                 body: up(body),
+                name: name.clone(),
             },
-            Program::Lambda { domain, body } => Program::Lambda {
+            Program::Lambda {
+                domain,
+                body,
+                scope,
+            } => Program::Lambda {
                 domain: up(domain),
                 body: up(body),
+                scope: scope.clone(),
             },
             Program::At(place, inside) => Program::At(*place, up(inside)),
         }
@@ -149,14 +188,95 @@ impl Program {
                 unlevelled: *unlevelled,
             },
             Program::Apply(function, argument) => Program::Apply(taken(function), taken(argument)),
-            Program::Define { value, body } => Program::Define {
+            Program::Define { value, body, name } => Program::Define {
                 value: taken(value),
                 body: taken(body),
+                name: name.clone(),
             },
-            Program::Lambda { domain, body } => Program::Lambda {
+            Program::Lambda {
+                domain,
+                body,
+                scope,
+            } => Program::Lambda {
                 domain: taken(domain),
                 body: taken(body),
+                scope: scope.clone(),
             },
+        }
+    }
+
+    /// The places of this program whose value is known without its free variables, the inputs,
+    /// and without the parameter of any function around them: where a run that knows no input
+    /// gives the value itself. Also whether the whole program's value is.
+    pub fn places_without_inputs(&self) -> (bool, BTreeSet<Place>) {
+        let mut places = BTreeSet::new();
+        let mentioned = crate::kernel::eval::deep(|| self.mentioned(&mut Vec::new(), &mut places));
+        (mentioned.is_empty(), places)
+    }
+
+    /// The variables this program depends on that are not known, by index from outside it;
+    /// `known` says of each variable bound around it, innermost last, whether its value is.
+    /// Adds the places of it that depend on none to `places`.
+    fn mentioned(&self, known: &mut Vec<bool>, places: &mut BTreeSet<Place>) -> BTreeSet<usize> {
+        let unknown = |index: &usize, known: &[bool]| {
+            known
+                .len()
+                .checked_sub(1 + index)
+                .is_none_or(|at| !known[at])
+        };
+        let all = |parts: &mut dyn Iterator<Item = BTreeSet<usize>>| parts.flatten().collect();
+        let inside = |body: BTreeSet<usize>| -> BTreeSet<usize> {
+            body.into_iter()
+                .filter_map(|index| index.checked_sub(1))
+                .collect()
+        };
+        match self {
+            Program::Variable(index) => match unknown(index, known) {
+                true => BTreeSet::from([*index]),
+                false => BTreeSet::new(),
+            },
+            Program::Constant(_) => BTreeSet::new(),
+            Program::Tuple(parts) | Program::Sum(parts) => {
+                all(&mut parts.iter().map(|p| p.mentioned(known, places)))
+            }
+            Program::Boxed(inside)
+            | Program::Lift(inside)
+            | Program::Project(inside, _)
+            | Program::Get(inside, _)
+            | Program::GetAt(inside, _, _)
+            | Program::Field {
+                content: inside, ..
+            } => inside.mentioned(known, places),
+            Program::Apply(function, argument) => {
+                let function = function.mentioned(known, places);
+                all(&mut [function, argument.mentioned(known, places)].into_iter())
+            }
+            Program::Define { value, body, .. } => {
+                let value = value.mentioned(known, places);
+                known.push(value.is_empty());
+                let body = body.mentioned(known, places);
+                known.pop();
+                let defined = body.contains(&0);
+                let outside = inside(body);
+                match defined {
+                    true => all(&mut [value, outside].into_iter()),
+                    false => outside,
+                }
+            }
+            Program::Lambda { domain, body, .. } => {
+                let domain = domain.mentioned(known, places);
+                known.push(false);
+                let body = body.mentioned(known, places);
+                known.pop();
+                all(&mut [domain, inside(body)].into_iter())
+            }
+            Program::At(place, inside) => {
+                let mentioned = inside.mentioned(known, places);
+                if mentioned.is_empty() {
+                    places.insert(*place);
+                }
+                mentioned
+            }
         }
     }
 
@@ -178,8 +298,12 @@ impl Program {
             Program::Apply(function, argument) => {
                 function.mentions(index) || argument.mentions(index)
             }
-            Program::Define { value, body } => value.mentions(index) || body.mentions(index + 1),
-            Program::Lambda { domain, body } => domain.mentions(index) || body.mentions(index + 1),
+            Program::Define { value, body, .. } => {
+                value.mentions(index) || body.mentions(index + 1)
+            }
+            Program::Lambda { domain, body, .. } => {
+                domain.mentions(index) || body.mentions(index + 1)
+            }
         }
     }
 }
@@ -224,10 +348,12 @@ impl Program {
             | Program::Define {
                 value: first,
                 body: second,
+                ..
             }
             | Program::Lambda {
                 domain: first,
                 body: second,
+                ..
             } => {
                 take(first);
                 take(second);
@@ -262,8 +388,8 @@ impl Display for Program {
             Program::GetAt(inside, name, level) => write!(f, "({inside}).{name}@{level}"),
             Program::Field { name, content, .. } => write!(f, "{name}: ({content})"),
             Program::Apply(function, argument) => write!(f, "({function}) ({argument})"),
-            Program::Define { value, body } => write!(f, "_ = {value}; {body}"),
-            Program::Lambda { domain, body } => write!(f, "(:: {domain}) => {body}"),
+            Program::Define { value, body, name } => write!(f, "{} = {value}; {body}", name.0),
+            Program::Lambda { domain, body, .. } => write!(f, "(:: {domain}) => {body}"),
             Program::At(place, inside) => write!(f, "@{}({inside})", place.0),
         }
     }

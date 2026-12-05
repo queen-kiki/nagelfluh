@@ -286,6 +286,7 @@ impl Writer<'_> {
             domain,
             body: inside,
             span,
+            ..
         } = body
             && !parameter.is_empty()
             && !matches!(domain.as_deref(), Some(Ast::Lift(_)))
@@ -379,13 +380,13 @@ impl Writer<'_> {
     /// colon.
     fn fields(&self, ast: &Ast) -> Vec<(String, Argument)> {
         let parts = match ast {
-            Ast::Tuple(parts) => parts.iter().collect(),
+            Ast::Tuple(parts, _) => parts.iter().collect(),
             Ast::Field(..) => vec![ast],
             _ => return Vec::new(),
         };
         let mut fields = Vec::new();
         for part in parts {
-            let Ast::Field(label, content, span) = part else {
+            let Ast::Field(label, content, span, _) = part else {
                 return Vec::new();
             };
             let after_label = span.start + label.len();
@@ -409,7 +410,7 @@ impl Writer<'_> {
 fn argument_form(argument: &Ast) -> ArgumentForm {
     match argument {
         Ast::Name(name, _) => ArgumentForm::Name((*name).to_owned()),
-        Ast::Number(x, 0) => ArgumentForm::Number(*x),
+        Ast::Number(x, 0, _, _) => ArgumentForm::Number(*x),
         _ => ArgumentForm::Expression,
     }
 }
@@ -428,10 +429,12 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         | Ast::Given(a, _)
         | Ast::Project(a, _, _)
         | Ast::Get(a, _, _, _)
-        | Ast::Field(_, a, _) => vec![a],
+        | Ast::Field(_, a, _, _) => vec![a],
         Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
         Ast::Apply(a, b, _) => vec![a, b],
-        Ast::Operator(_, _, parts) | Ast::Tuple(parts) | Ast::Sum(parts) => parts.iter().collect(),
+        Ast::Operator(_, _, parts) | Ast::Tuple(parts, _) | Ast::Sum(parts) => {
+            parts.iter().collect()
+        }
         Ast::Define(statement, body) => vec![&statement.value, body],
     }
 }

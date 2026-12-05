@@ -35,17 +35,17 @@ fn name_of(term: &Ast) -> Option<&'static str> {
         Ast::Number(..) => Some("Number"),
         Ast::Text(..) => Some("Text"),
         Ast::Bare(..) => Some("Name"),
-        Ast::Tuple(parts) if parts.is_empty() => Some("Unit"),
-        Ast::Tuple(_) => Some("Tuple"),
+        Ast::Tuple(parts, _) if parts.is_empty() => Some("Unit"),
+        Ast::Tuple(..) => Some("Tuple"),
         Ast::Field(..) => Some("Label"),
         Ast::Boxed(_) => Some("Box"),
         Ast::Sum(parts) if parts.is_empty() => Some("Nothing"),
         Ast::Sum(_) => Some("Sum"),
         Ast::Lambda {
-            parameter, domain, ..
-        } if !parameter.is_empty() && !matches!(domain.as_deref(), Some(Ast::Lift(_))) => {
-            Some("Function")
-        }
+            parameter,
+            arrow: false,
+            ..
+        } if !parameter.is_empty() => Some("Function"),
         Ast::Lambda { .. } => None,
         Ast::Name(..) | Ast::Levelled(..) | Ast::Use(..) | Ast::Given(..) => None,
         Ast::Lift(_) => None,

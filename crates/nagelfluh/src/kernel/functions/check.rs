@@ -5,7 +5,8 @@
 
 use crate::kernel::{
     evaluation::evaluate,
-    findings::{Finding, recording},
+    findings::{Finding, Parameter, Seen, recording, recording_seen},
+    lift::lower_normal_form,
     program::Program,
     term::Term,
 };
@@ -34,8 +35,30 @@ pub fn check(program: &Program, types_of_givens: &[Term]) -> Checked {
     let Ran { value, findings } = run(&program.up(), types_of_givens);
     Checked {
         type_of_result: value,
-        findings,
+        findings: findings.into_iter().map(domain_as_written).collect(),
     }
+}
+
+/// `check`, and the type at each place: of a place inside a function, the sum of the types it
+/// had where the function was applied and of its type on the type of the parameter.
+pub fn check_seen(program: &Program, types_of_givens: &[Term]) -> (Checked, Seen) {
+    let up = program.up();
+    let (value, findings, seen) =
+        recording_seen(|| evaluate(&up, types_of_givens), Parameter::TypeOfDomain);
+    let checked = Checked {
+        type_of_result: value,
+        findings: findings.into_iter().map(domain_as_written).collect(),
+    };
+    (checked, seen)
+}
+
+/// `finding` of the `up` run with the domain of its misfit one level down, where the program
+/// wrote it; the argument is a type already. No domain when it has nothing one level down.
+fn domain_as_written(mut finding: Finding) -> Finding {
+    if let Some(misfit) = &mut finding.misfit {
+        misfit.domain = misfit.domain.take().and_then(|d| lower_normal_form(&d));
+    }
+    finding
 }
 
 /// Runs `program` with `values` for its free variables, innermost last, recording findings.
@@ -43,4 +66,12 @@ pub fn check(program: &Program, types_of_givens: &[Term]) -> Checked {
 pub fn run(program: &Program, values: &[Term]) -> Ran {
     let (value, findings) = recording(|| evaluate(program, values));
     Ran { value, findings }
+}
+
+/// `run`, and the value at each place: of a place inside a function, the sum of its values
+/// where the function was applied, and of a place that does not depend on the parameter its
+/// value, applied or not.
+pub fn run_seen(program: &Program, values: &[Term]) -> (Ran, Seen) {
+    let (value, findings, seen) = recording_seen(|| evaluate(program, values), Parameter::Nothing);
+    (Ran { value, findings }, seen)
 }

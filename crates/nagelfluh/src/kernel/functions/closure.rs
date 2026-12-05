@@ -14,7 +14,7 @@ use crate::kernel::{
     findings::quietly,
     fitting::{AtomPart, part},
     lift::lift_normal_form,
-    program::Program,
+    program::{Place, Program, Scope, Written},
     sum::nothing,
     term::{Symbol, Term},
 };
@@ -32,16 +32,29 @@ pub struct Closure {
     /// this closure takes as argument (its arguments `u` have `lift u` in `domain`, and `domain`
     /// is the lift of this). Unknown for a closure made from a lambda.
     pub arguments: Option<Term>,
+    /// The names the body sees, for printing it; the environment's, then the parameter.
+    pub scope: Scope,
+    /// Where the domain is written, for saying what did not fit it in the program's words.
+    pub domain_written_at: Written<Option<Place>>,
 }
 
-/// The closure of `(x :: domain) => body` in `environment`.
-pub fn closure(domain: Term, body: Arc<Program>, environment: Vec<Term>) -> Term {
+/// The closure of `(x :: domain) => body` in `environment`, its body seeing the names `scope`,
+/// its domain written at `domain_written_at`.
+pub fn closure(
+    domain: Term,
+    body: Arc<Program>,
+    environment: Vec<Term>,
+    scope: Scope,
+    domain_written_at: Option<Place>,
+) -> Term {
     Term::new(
         Closure {
             domain,
             body,
             environment,
             arguments: None,
+            scope,
+            domain_written_at: Written(domain_written_at),
         },
         (),
     )
@@ -62,6 +75,8 @@ impl Closure {
             body: Arc::new(self.body.up()),
             environment: self.environment.iter().map(lift_normal_form).collect(),
             arguments: Some(self.domain.clone()),
+            scope: self.scope.clone(),
+            domain_written_at: self.domain_written_at.clone(),
         }
     }
 

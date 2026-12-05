@@ -144,8 +144,7 @@ fn bridge_declaration(module_name: &str, declaration: &Declaration) -> Option<Te
         .iter()
         .all(|p| matches!(p.ty, Type::Num(_)))
         && matches!(constant.result, Type::Num(_));
-    let has_cpu =
-        constant.realisations.frame.is_some() || constant.realisations.fold.is_some();
+    let has_cpu = constant.realisations.frame.is_some() || constant.realisations.fold.is_some();
     if !all_nums || !has_cpu {
         return None;
     }

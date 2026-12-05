@@ -1,6 +1,7 @@
-//! The tokens of the surface syntax, lexed by logos. `//` starts a comment; `↦` is `=>` and `→`
-//! is `->`. A number is kept as written: after a dot, `0.1` is two indices. Knows nothing of the
-//! grammar.
+//! The tokens of the surface syntax, lexed by logos. `//` starts a comment, a token of its own
+//! to the end of the line, which the parser does not see and the formatter keeps; `↦` is `=>`
+//! and `→` is `->`. A number is kept as written: after a dot, `0.1` is two indices. Knows
+//! nothing of the grammar.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -8,8 +9,10 @@ use logos::Logos;
 
 #[derive(Logos, Clone, PartialEq, Debug)]
 #[logos(skip r"\s+")]
-#[logos(skip(r"//[^\n]*", allow_greedy = true))]
 pub enum Token<'s> {
+    /// `// text`, as written, to the end of its line.
+    #[regex(r"//[^\n]*", allow_greedy = true)]
+    Comment(&'s str),
     #[regex(r"[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")]
     Number(&'s str),
     /// A text literal, its escapes resolved.
@@ -99,10 +102,27 @@ fn unescape(quoted: &str) -> Option<String> {
     Some(text)
 }
 
+/// `text` between quotes, with `"`, `\\`, new lines and tabs escaped: the literal `unescape`
+/// reads back as `text`.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 impl Display for Token<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let fixed = match self {
-            Token::Number(n) | Token::Name(n) => return f.write_str(n),
+            Token::Number(n) | Token::Name(n) | Token::Comment(n) => return f.write_str(n),
             Token::Text(t) => return write!(f, "{t:?}"),
             Token::Lift => "lift",
             Token::Given => "given",
@@ -137,8 +157,14 @@ impl Display for Token<'_> {
     }
 }
 
-/// The tokens of `source` with their byte ranges; what logos cannot match is `Token::Error`.
+/// The tokens of `source` with their byte ranges, comments left out: what the grammar reads.
 pub fn tokens(source: &str) -> impl Iterator<Item = (Token<'_>, std::ops::Range<usize>)> {
+    with_comments(source).filter(|(token, _)| !matches!(token, Token::Comment(_)))
+}
+
+/// Every token of `source` with its byte range, comments too; what logos cannot match is
+/// `Token::Error`.
+pub fn with_comments(source: &str) -> impl Iterator<Item = (Token<'_>, std::ops::Range<usize>)> {
     Token::lexer(source)
         .spanned()
         .map(|(token, span)| (token.unwrap_or(Token::Error), span))

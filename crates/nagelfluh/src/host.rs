@@ -23,8 +23,8 @@ use nagelfluh_module::{Declaration, Kind, Module};
 use crate::{
     builtin::{Unmapped, member},
     kernel::{
-        AlgebraError, Boxed, Finding, Named, Program, Severity, Term, alternatives,
-        field, levels, run, tuple,
+        AlgebraError, Boxed, Finding, Named, Program, Severity, Term, alternatives, field, levels,
+        run, tuple,
     },
     parse::{
         Environment, Qualifier, Span, Supply, SupplyError, SyntaxError, core_environment,
@@ -68,7 +68,9 @@ pub enum ModuleError {
 /// The first error among `findings`, in words; a module that fails says why.
 fn first_error(findings: &[Finding]) -> String {
     let error = findings.iter().find(|f| f.severity() == Severity::Error);
-    error.map_or("errors".into(), |f| crate::parse::message(&f.kind))
+    error.map_or("errors".into(), |f| {
+        crate::parse::message(&f.kind, f.misfit.as_ref(), None)
+    })
 }
 
 /// What the host has under a name.
@@ -805,12 +807,9 @@ fn offered(name: &str, parsed: &crate::parse::Parsed) -> Result<Program, ModuleE
         .iter()
         .enumerate()
         .rev()
-        .fold(body, |body, (index, label)| Program::Define {
-            value: Arc::new(Program::Get(
-                Arc::new(Program::Variable(index)),
-                label.clone(),
-            )),
-            body: Arc::new(body),
+        .fold(body, |body, (index, label)| {
+            let value = Program::Get(Arc::new(Program::Variable(index)), label.clone());
+            Program::define(label, value, body)
         });
     Ok(Program::lambda(domain, bound))
 }

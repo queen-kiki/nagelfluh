@@ -1,6 +1,7 @@
 //! nagelfluh at a prompt: each line is a term, printed with its findings; `:t term` prints its
 //! checked type; `name = term;` defines a name for later lines. `nf file.nf` runs the file
 //! instead, serving the modules beside it and the standard library, and prints what it provides.
+//! `nf fmt file.nf ...` formats the files in place.
 
 use std::{error::Error, path::Path};
 
@@ -8,8 +9,8 @@ use nagelfluh::{
     host::Host,
     kernel::Term,
     parse::{
-        Environment, Line, Parsed, Supply, core_environment, evaluate_parsed, parse_file,
-        parse_line, parse_term, print, render_errors, render_findings,
+        Environment, Line, Parsed, Supply, core_environment, evaluate_parsed, format_file,
+        parse_file, parse_line, parse_term, print, render_errors, render_findings,
     },
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
@@ -18,9 +19,36 @@ const HISTORY_FILE: &str = ".nagelfluh_history";
 const TYPE_COMMAND: &str = ":t ";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    match std::env::args().nth(1) {
-        Some(path) => run_file(Path::new(&path)),
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.split_first() {
+        Some((command, paths)) if command == FORMAT_COMMAND => format_files(paths),
+        Some((path, _)) => run_file(Path::new(path)),
         None => prompt(),
+    }
+}
+
+const FORMAT_COMMAND: &str = "fmt";
+
+/// Formats each file at `paths` in place; one that does not parse is left as it is, its errors
+/// printed.
+fn format_files(paths: &[String]) -> Result<(), Box<dyn Error>> {
+    let mut failed = 0;
+    for path in paths {
+        let source =
+            std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        match format_file(&source) {
+            Ok(formatted) if formatted == source => {}
+            Ok(formatted) => std::fs::write(path, formatted)?,
+            Err(errors) => {
+                eprintln!("{path}:");
+                eprint!("{}", render_errors(&source, &errors));
+                failed += 1;
+            }
+        }
+    }
+    match failed {
+        0 => Ok(()),
+        n => Err(format!("{n} file(s) not formatted").into()),
     }
 }
 

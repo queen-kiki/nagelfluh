@@ -1,6 +1,6 @@
 //! Running a parsed program with its givens supplied as values (`run`) or as types (`check`).
 
-use crate::kernel::{EvalError, Ran, Term, check, evaluate, run};
+use crate::kernel::{EvalError, Ran, Seen, Term, check, check_seen, evaluate, run, run_seen};
 
 use super::{Parsed, Span};
 
@@ -34,6 +34,25 @@ pub fn evaluate_parsed(parsed: &Parsed, supply: Supply) -> Result<Ran, SupplyErr
                 value: checked.type_of_result,
                 findings: checked.findings,
             })
+        }
+    }
+}
+
+/// `evaluate_parsed`, and the value at each place, or for `Types` the type.
+pub fn evaluate_seen(parsed: &Parsed, supply: Supply) -> Result<(Ran, Seen), SupplyError> {
+    match supply {
+        Supply::Values(values) if values.len() != parsed.givens.len() => Err(SupplyError::Count {
+            expected: parsed.givens.len(),
+            supplied: values.len(),
+        }),
+        Supply::Values(values) => Ok(run_seen(&parsed.program, values)),
+        Supply::Types => {
+            let (checked, seen) = check_seen(&parsed.program, &types(parsed)?);
+            let ran = Ran {
+                value: checked.type_of_result,
+                findings: checked.findings,
+            };
+            Ok((ran, seen))
         }
     }
 }

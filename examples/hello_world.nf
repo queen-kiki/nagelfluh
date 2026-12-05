@@ -1,8 +1,12 @@
-Fruit = lift (#banana | #apple | #berry | # chocolate);
+Fruit = lift (#banana | #apple | #berry | #watermelon);
 
-smoothie_recipes = (#banana | #apple), (#berry | #chocolate);
+Blendable = Fruit | #chocolate@1;
 
+smoothie_recipes = (#banana | #apple), (#berry | #chocolate | #reinforced_concrete);
 
-blend = recipe => {smoothie: recipe};
+blender = (recipe :: Blendable*) => smoothie: recipe;
+omni_blender = (recipe :: (Blendable | #reinforced_concrete@1)*) => smoothie: recipe;
 
-provide blend Fruit
+blender_arsenal = blender | omni_blender;
+
+provide blender_arsenal smoothie_recipes

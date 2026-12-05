@@ -29,7 +29,7 @@
 //! After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
 //! lines: one grammar and the syntax tree it builds.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use chumsky::{input::ValueInput, prelude::*, recovery::skip_until};
 
@@ -46,6 +46,10 @@ pub const BINARY: [(&str, &str, u8); 4] = [
     ("div", "/", 2),
 ];
 pub const NEGATION: &str = "neg";
+
+/// The parameter of the function `e :: T` applies to `e`: `(x :: T) => x`, under a name no
+/// program can write.
+pub const ASCRIBED: &str = "__ascribe";
 
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
@@ -91,9 +95,11 @@ pub struct Provided<'s> {
 /// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
 #[derive(Debug, Clone)]
 pub enum Ast<'s> {
-    /// A literal and its level, written `@n` after it when not 0.
-    Number(f64, u32),
-    Text(String, u32),
+    /// A number, its level, written `@n` after it when not 0, how it is written, and where,
+    /// without the level.
+    Number(f64, u32, Cow<'s, str>, Span),
+    /// A text, its escapes resolved, its level, and where it is written, without the level.
+    Text(String, u32, Span),
     Name(&'s str, Span),
     /// `name@n`: one of the core's families of atoms on level n.
     Levelled(&'s str, u32, Span),
@@ -105,12 +111,15 @@ pub enum Ast<'s> {
     /// The value of the module named so, from `use name;`; the span is the name's. Of
     /// `native use name;` the module's native side, whatever file is served under the name.
     Use(&'s str, Span, bool),
-    /// `x => body`, `(x :: D) => body`, or desugared `A -> B` / `(x :: A) -> B`.
+    /// `x => body`, `(x :: D) => body`, or desugared `A -> B` / `(x :: A) -> B`, which are
+    /// `arrow`s, with the lift of the written domain; `domain_span` where the domain is written.
     Lambda {
         parameter: &'s str,
         domain: Option<Box<Ast<'s>>>,
         body: Box<Ast<'s>>,
         span: Span,
+        arrow: bool,
+        domain_span: Option<Span>,
     },
     Apply(Box<Ast<'s>>, Box<Ast<'s>>, Span),
     /// The environment's `name` applied to the operands, one or a tuple of two; the span is
@@ -119,9 +128,10 @@ pub enum Ast<'s> {
     Project(Box<Ast<'s>>, usize, Span),
     /// `t.l`, or `t.l@n` with a level.
     Get(Box<Ast<'s>>, &'s str, Option<u32>, Span),
-    /// `l: e`.
-    Field(&'s str, Box<Ast<'s>>, Span),
-    Tuple(Vec<Ast<'s>>),
+    /// `l: e`, and whether it is written in parentheses of its own.
+    Field(&'s str, Box<Ast<'s>>, Span, bool),
+    /// The parts, and whether they are written in parentheses.
+    Tuple(Vec<Ast<'s>>, bool),
     Sum(Vec<Ast<'s>>),
     Define(Box<Statement<'s>>, Box<Ast<'s>>),
 }
@@ -291,7 +301,7 @@ where
         .map(|(s, b)| definitions(s, b));
     let binder = name
         .then_ignore(just(Token::DoubleColon))
-        .then(sum.clone())
+        .then(sum.clone().map_with(|domain, e| (domain, span(e))))
         .delimited_by(just(Token::Open), just(Token::Close));
 
     // Every atom written out may be followed by `@n`, its level.
@@ -302,15 +312,18 @@ where
     let number = select! { Token::Number(n) => n }
         .try_map(|n: &str, span| {
             n.parse::<f64>()
+                .map(|x| (x, n))
                 .map_err(|_| Rich::custom(span, "not a number"))
         })
+        .map_with(|written, e| (written, span(e)))
         .labelled("number")
         .then(level.clone())
-        .map(|(x, level)| Ast::Number(x, level));
+        .map(|(((x, n), at), level)| Ast::Number(x, level, Cow::Borrowed(n), at));
     let text = select! { Token::Text(t) => t }
+        .map_with(|t, e| (t, span(e)))
         .labelled("text")
         .then(level.clone())
-        .map(|(t, level)| Ast::Text(t, level));
+        .map(|((t, written), level)| Ast::Text(t, level, written));
     let given = just(Token::Given)
         .ignore_then(proj.clone())
         .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
@@ -322,20 +335,24 @@ where
         .clone()
         .then_ignore(just(Token::FatArrow))
         .then(body.clone())
-        .map_with(|((parameter, domain), body), e| Ast::Lambda {
+        .map_with(|((parameter, (domain, at)), body), e| Ast::Lambda {
             parameter,
             domain: Some(Box::new(domain)),
             body: Box::new(body),
             span: span(e),
+            arrow: false,
+            domain_span: Some(at),
         });
     let dependent_arrow = binder
         .then_ignore(just(Token::Arrow))
         .then(arrow.clone())
-        .map_with(|((parameter, domain), body), e| Ast::Lambda {
+        .map_with(|((parameter, (domain, at)), body), e| Ast::Lambda {
             parameter,
             domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
             body: Box::new(body),
             span: span(e),
+            arrow: true,
+            domain_span: Some(at),
         });
     let lambda =
         name.then_ignore(just(Token::FatArrow))
@@ -345,6 +362,8 @@ where
                 domain: None,
                 body: Box::new(body),
                 span: span(e),
+                arrow: false,
+                domain_span: None,
             });
     let named = name
         .then(just(Token::At).ignore_then(natural).or_not())
@@ -354,15 +373,16 @@ where
         });
     let unit = just(Token::Open)
         .then(just(Token::Close))
-        .map(|_| Ast::Tuple(Vec::new()));
+        .map(|_| Ast::Tuple(Vec::new(), true));
     let paren = term
         .clone()
-        .delimited_by(just(Token::Open), just(Token::Close));
+        .delimited_by(just(Token::Open), just(Token::Close))
+        .map(parenthesized);
     let boxed = term
         .clone()
         .or_not()
         .delimited_by(just(Token::OpenBrace), just(Token::CloseBrace))
-        .map(|t| Ast::Boxed(Box::new(t.unwrap_or_else(|| Ast::Tuple(Vec::new())))));
+        .map(|t| Ast::Boxed(Box::new(t.unwrap_or_else(|| Ast::Tuple(Vec::new(), false)))));
     primary.define(
         choice((
             number,
@@ -452,14 +472,17 @@ where
         )
         .boxed();
     arrow.define(
-        add.then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
-            .map_with(|(domain, body), e| match body {
+        add.map_with(|domain, e| (domain, span(e)))
+            .then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
+            .map_with(|((domain, at), body), e| match body {
                 None => domain,
                 Some(body) => Ast::Lambda {
                     parameter: "",
                     domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
                     body: Box::new(body),
                     span: span(e),
+                    arrow: true,
+                    domain_span: Some(at),
                 },
             })
             .boxed(),
@@ -467,13 +490,13 @@ where
     let element = name
         .then_ignore(just(Token::Colon))
         .then(arrow.clone())
-        .map_with(|(label, content), e| Ast::Field(label, Box::new(content), span(e)))
+        .map_with(|(label, content), e| Ast::Field(label, Box::new(content), span(e), false))
         .or(arrow);
     let tuple = element
         .separated_by(just(Token::Comma))
         .at_least(1)
         .collect::<Vec<_>>()
-        .map(|parts| one_or(parts, Ast::Tuple));
+        .map(|parts| one_or(parts, |parts| Ast::Tuple(parts, false)));
     sum.define(
         tuple
             .separated_by(just(Token::Bar))
@@ -490,10 +513,12 @@ where
             Some(type_of) => {
                 let s = span(e);
                 let id = Ast::Lambda {
-                    parameter: "__ascribe",
+                    parameter: ASCRIBED,
                     domain: Some(Box::new(type_of)),
-                    body: Box::new(Ast::Name("__ascribe", s.clone())),
+                    body: Box::new(Ast::Name(ASCRIBED, s.clone())),
                     span: s.clone(),
+                    arrow: false,
+                    domain_span: None,
                 };
                 Ast::Apply(Box::new(id), Box::new(t), s)
             }
@@ -511,13 +536,13 @@ where
 /// span of the label.
 pub fn written_labels<'s>(term: &Ast<'s>) -> Option<Vec<(&'s str, Span)>> {
     let label = |part: &Ast<'s>| match part {
-        Ast::Field(label, _, span) => Some((*label, span.start..span.start + label.len())),
+        Ast::Field(label, _, span, _) => Some((*label, span.start..span.start + label.len())),
         _ => None,
     };
     match term {
         Ast::Given(inside, _) => written_labels(inside),
         Ast::Field(..) => Some(vec![label(term)?]),
-        Ast::Tuple(parts) => parts.iter().map(label).collect(),
+        Ast::Tuple(parts, _) => parts.iter().map(label).collect(),
         _ => None,
     }
 }
@@ -539,6 +564,15 @@ fn positions(number: &str) -> Option<Vec<usize>> {
 }
 
 /// The one part itself, or several joined by `join`.
+/// `ast` as written between parentheses: a tuple or a label says so.
+pub(super) fn parenthesized(ast: Ast<'_>) -> Ast<'_> {
+    match ast {
+        Ast::Tuple(parts, _) => Ast::Tuple(parts, true),
+        Ast::Field(label, content, span, _) => Ast::Field(label, content, span, true),
+        ast => ast,
+    }
+}
+
 fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: fn(Vec<Ast<'s>>) -> Ast<'s>) -> Ast<'s> {
     match parts.len() {
         1 => parts.remove(0),

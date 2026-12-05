@@ -1,5 +1,8 @@
 //! The language server protocol over a connection: whole texts sent on open and change, answers
 //! from `Document`, places turned by `lines`. The one module that knows the protocol's types.
+//! Besides the diagnostics, an open or a change publishes what the document provides, in the
+//! notification `nagelfluh/provided` of this server's own, for a client to show as lines; the
+//! request `nagelfluh/preview` of its own answers the same for what is at a position.
 //! A request it cannot read or does not know gets an error response; a notification it cannot
 //! read is dropped; nothing a client sends ends the loop but `shutdown` or a closed connection.
 //! Over 300 lines: each request is a short conversion between the protocol's types and ours.
@@ -13,8 +16,8 @@ use lsp_types::notification::{
     Notification as NotificationKind, PublishDiagnostics,
 };
 use lsp_types::request::{
-    Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, Request as RequestKind,
-    SemanticTokensFullRequest,
+    Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
+    Request as RequestKind, SemanticTokensFullRequest,
 };
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionOptions, CompletionResponse, Diagnostic,
@@ -23,16 +26,40 @@ use lsp_types::{
     PublishDiagnosticsParams, Range, SemanticToken, SemanticTokenType, SemanticTokens,
     SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions, SemanticTokensResult,
     ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
-    TextDocumentSyncKind, Uri,
+    TextDocumentSyncKind, TextEdit, Uri,
 };
 use serde_json::Value;
 
 use super::lines::{Lines, Place};
-use super::{CompletionKind, Document, Highlight, SymbolKind, TokenKind};
-use crate::parse::Span;
+use super::{CompletionKind, Document, Highlight, PreviewLines, SymbolKind, TokenKind};
+use crate::parse::{Span, format_file};
 
 /// What the diagnostics are said to come from.
 const SOURCE: &str = "nagelfluh";
+
+/// The notification of what a document provides.
+const PROVIDED: &str = "nagelfluh/provided";
+
+/// The request of what is at a position.
+const PREVIEW: &str = "nagelfluh/preview";
+
+/// What is at a position: `line` the line below which to show `rows`, each in pieces with the
+/// semantic token type it is highlighted as, if any.
+#[derive(serde::Serialize)]
+struct PreviewAnswer {
+    line: u32,
+    rows: Vec<Vec<(String, Option<String>)>>,
+}
+
+/// What a document provides: `line` the line its `provide` statement ends on, and the lines to
+/// show below it, each in pieces with the semantic token type it is highlighted as, if any. No
+/// line and no rows when there is nothing to show.
+#[derive(serde::Serialize)]
+struct ProvidedParams {
+    uri: Uri,
+    line: Option<u32>,
+    rows: Vec<Vec<(String, Option<String>)>>,
+}
 
 /// The token kinds in the order of the legend.
 const TOKEN_KINDS: [TokenKind; 9] = [
@@ -66,6 +93,7 @@ pub fn capabilities() -> ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(vec![".".to_owned()]),
@@ -98,7 +126,7 @@ pub fn serve(connection: &Connection) -> Result<(), ServeError> {
                 send(connection, response.into())?;
             }
             Message::Notification(notification) => {
-                if let Some(published) = notified(&mut documents, notification) {
+                for published in notified(&mut documents, notification) {
                     send(connection, published.into())?;
                 }
             }
@@ -152,10 +180,19 @@ fn answer(documents: &HashMap<String, Document>, request: Request) -> Answer {
             let document = documents.get(asked.text_document.uri.as_str());
             to_value(document.map(symbols))
         }
+        Formatting::METHOD => {
+            let asked: lsp_types::DocumentFormattingParams = read(&method, params)?;
+            let document = documents.get(asked.text_document.uri.as_str());
+            to_value(document.map(formatted))
+        }
         SemanticTokensFullRequest::METHOD => {
             let asked: lsp_types::SemanticTokensParams = read(&method, params)?;
             let document = documents.get(asked.text_document.uri.as_str());
             to_value(document.map(semantic_tokens))
+        }
+        PREVIEW => {
+            let at: TextDocumentPositionParams = read(&method, params)?;
+            to_value(at_place(documents, &at).and_then(|(d, o)| preview(d, o)))
         }
         _ => Err((
             ErrorCode::MethodNotFound,
@@ -193,11 +230,19 @@ fn at_place<'d>(
     Some((document, Lines::new(document.text()).offset(place)))
 }
 
-/// Keeps the open texts; after an open or a change, the diagnostics to publish.
+/// Keeps the open texts; after an open, a change or a close, what to publish: the diagnostics
+/// and what the document provides.
 fn notified(
     documents: &mut HashMap<String, Document>,
     notification: Notification,
-) -> Option<Notification> {
+) -> Vec<Notification> {
+    updated(documents, notification).unwrap_or_default()
+}
+
+fn updated(
+    documents: &mut HashMap<String, Document>,
+    notification: Notification,
+) -> Option<Vec<Notification>> {
     let method = notification.method.clone();
     let params = notification.params;
     let (uri, text) = match method.as_str() {
@@ -216,15 +261,19 @@ fn notified(
             let closed: lsp_types::DidCloseTextDocumentParams =
                 serde_json::from_value(params).ok()?;
             documents.remove(closed.text_document.uri.as_str());
-            return Some(published(closed.text_document.uri, vec![]));
+            let uri = closed.text_document.uri;
+            return Some(vec![published(uri.clone(), vec![]), provided(uri, None)]);
         }
         _ => return None,
     };
     let uri_str = uri.as_str().to_string();
     let document = catch_unwind(|| Document::for_uri(&uri_str, &text)).ok()?;
-    let diagnostics = diagnostics(&document);
+    let notifications = vec![
+        published(uri.clone(), diagnostics(&document)),
+        provided(uri, Some(&document)),
+    ];
     documents.insert(uri_str, document);
-    Some(published(uri, diagnostics))
+    Some(notifications)
 }
 
 fn published(uri: Uri, diagnostics: Vec<Diagnostic>) -> Notification {
@@ -260,6 +309,71 @@ fn hover(document: &Document, offset: usize) -> Option<Hover> {
         }),
         range: Some(range(&Lines::new(document.text()), found.span)),
     })
+}
+
+/// The edit that formats `document`: none when it is formatted already or does not parse.
+fn formatted(document: &Document) -> Vec<TextEdit> {
+    let text = document.text();
+    match format_file(text) {
+        Ok(formatted) if formatted != text => {
+            let whole = range(&Lines::new(text), 0..text.len());
+            vec![TextEdit::new(whole, formatted)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What `document` provides, for the document at `uri`; nothing to show without a document or
+/// without a row.
+fn provided(uri: Uri, document: Option<&Document>) -> Notification {
+    let row = document.and_then(|d| Some((d, d.provided()?)));
+    let params = match row {
+        Some((document, row)) => ProvidedParams {
+            uri,
+            line: Some(Lines::new(document.text()).place(row.after).line),
+            rows: rows(&row),
+        },
+        None => ProvidedParams {
+            uri,
+            line: None,
+            rows: Vec::new(),
+        },
+    };
+    Notification::new(PROVIDED.to_owned(), params)
+}
+
+fn preview(document: &Document, offset: usize) -> Option<PreviewAnswer> {
+    let lines = document.preview_at(offset)?;
+    Some(PreviewAnswer {
+        line: Lines::new(document.text()).place(lines.after).line,
+        rows: rows(&lines),
+    })
+}
+
+/// The lines of `row`, each in pieces: a token with its semantic token type, the text between
+/// without one.
+fn rows(row: &PreviewLines) -> Vec<Vec<(String, Option<String>)>> {
+    let mut rows = vec![Vec::new()];
+    let mut piece = |text: &str, kind: Option<String>| {
+        for (n, part) in text.split('\n').enumerate() {
+            if n > 0 {
+                rows.push(Vec::new());
+            }
+            if !part.is_empty() {
+                let row = rows.last_mut().expect("rows start with one");
+                row.push((part.to_owned(), kind.clone()));
+            }
+        }
+    };
+    let mut at = 0;
+    for highlight in &row.highlights {
+        piece(&row.text[at..highlight.span.start], None);
+        let kind = token_type(highlight.kind).as_str().to_owned();
+        piece(&row.text[highlight.span.clone()], Some(kind));
+        at = highlight.span.end;
+    }
+    piece(&row.text[at..], None);
+    rows
 }
 
 fn definition(document: &Document, offset: usize, uri: Uri) -> Option<GotoDefinitionResponse> {
@@ -353,15 +467,16 @@ fn token_type(kind: TokenKind) -> SemanticTokenType {
 }
 
 fn range(lines: &Lines<'_>, span: Span) -> Range {
-    let place = |offset| {
-        let Place { line, column } = lines.place(offset);
-        lsp_types::Position {
-            line,
-            character: column,
-        }
-    };
     Range {
-        start: place(span.start),
-        end: place(span.end),
+        start: position(lines, span.start),
+        end: position(lines, span.end),
+    }
+}
+
+fn position(lines: &Lines<'_>, offset: usize) -> lsp_types::Position {
+    let Place { line, column } = lines.place(offset);
+    lsp_types::Position {
+        line,
+        character: column,
     }
 }

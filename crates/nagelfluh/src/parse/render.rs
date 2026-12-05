@@ -2,12 +2,48 @@
 
 use ariadne::{Label, Report, ReportKind, Source};
 
-use crate::kernel::{Finding, FindingKind, Severity};
+use crate::kernel::{Finding, FindingKind, Misfit, Severity};
 
-use super::{Parsed, Span, SyntaxError};
+use super::{Parsed, Span, SyntaxError, print_cut};
 
-/// A finding in a few words.
-pub fn message(kind: &FindingKind) -> String {
+/// The most characters of a term a message shows; a longer one is cut.
+const MAX_SHOWN: usize = 80;
+
+/// A finding in a few words, and what did not fit when it is told.
+/// With `written`, the source and its program, a domain written in it is said as written.
+pub fn message(
+    kind: &FindingKind,
+    misfit: Option<&Misfit>,
+    written: Option<(&str, &Parsed)>,
+) -> String {
+    let words = words(kind);
+    let Some(misfit) = misfit else {
+        return words;
+    };
+    let left = print_cut(&misfit.left, MAX_SHOWN);
+    let as_written = written
+        .zip(misfit.domain_written_at)
+        .and_then(|((source, parsed), at)| {
+            let span = parsed.span(at)?;
+            let words: Vec<&str> = source.get(span)?.split_whitespace().collect();
+            Some(cut(&words.join(" "), MAX_SHOWN))
+        });
+    let domain = as_written.or_else(|| misfit.domain.as_ref().map(|d| print_cut(d, MAX_SHOWN)));
+    match domain {
+        Some(domain) => format!("{words}: {left} does not fit {domain}"),
+        None => format!("{words}: {left}"),
+    }
+}
+
+/// `text` cut to `most` characters, marked with `…` when cut.
+fn cut(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn words(kind: &FindingKind) -> String {
     let fixed = match kind {
         FindingKind::NothingFits => "nothing fits",
         FindingKind::PartDropped => "part dropped",
@@ -53,7 +89,12 @@ pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding]) -> S
             .place
             .and_then(|place| parsed.span(place))
             .unwrap_or(0..source.len());
-        (kind, span, message(&finding.kind))
+        let text = message(
+            &finding.kind,
+            finding.misfit.as_ref(),
+            Some((source, parsed)),
+        );
+        (kind, span, text)
     });
     render(source, reports)
 }

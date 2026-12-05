@@ -13,8 +13,8 @@ use std::sync::Arc;
 use crate::{
     host::{Host, ModuleError},
     kernel::{
-        Boxed, Named, Place, Program, Term, alternatives, anything, evaluate, named, nothing,
-        number, same, text, tuple,
+        Boxed, Named, Place, Program, Scope, Term, Written, alternatives, anything, evaluate,
+        named, nothing, number, same, text, tuple,
     },
 };
 
@@ -121,8 +121,8 @@ impl<'a, 's> Resolver<'a, 's> {
     fn resolve(&mut self, ast: &'a Ast<'s>) -> Program {
         let constant = Program::Constant;
         match ast {
-            Ast::Number(x, level) => constant(number(*x, *level)),
-            Ast::Text(t, level) => constant(text(t, *level)),
+            Ast::Number(x, level, _, _) => constant(number(*x, *level)),
+            Ast::Text(t, level, _) => constant(text(t, *level)),
             Ast::Name(name, span) => self.name(name, span),
             Ast::Levelled(name, level, span) => match levelled(name, *level) {
                 Some(value) => constant(value),
@@ -142,13 +142,20 @@ impl<'a, 's> Resolver<'a, 's> {
                 domain,
                 body,
                 span,
+                domain_span,
+                ..
             } => {
-                let domain = match domain {
-                    Some(domain) => self.resolve(domain),
-                    None => constant(anything()),
+                let domain = match (domain, domain_span) {
+                    (Some(domain), Some(at)) => {
+                        let resolved = self.resolve(domain);
+                        self.at(at, resolved)
+                    }
+                    (Some(domain), None) => self.resolve(domain),
+                    (None, _) => constant(anything()),
                 };
+                let scope = self.scope_with(parameter);
                 let body = self.under(Binder::Parameter(parameter), body);
-                self.at(span, Program::lambda(domain, body))
+                self.at(span, Program::lambda_in(scope, domain, body))
             }
             Ast::Apply(function, argument, span) => {
                 let applied = Program::apply(self.resolve(function), self.resolve(argument));
@@ -167,7 +174,7 @@ impl<'a, 's> Resolver<'a, 's> {
                 let looked = Program::GetAt(self.arc(inside), (*label).into(), *level);
                 self.at(span, looked)
             }
-            Ast::Field(label, content, span) => {
+            Ast::Field(label, content, span, _) => {
                 let field = Program::Field {
                     name: (*label).into(),
                     content: self.arc(content),
@@ -175,19 +182,31 @@ impl<'a, 's> Resolver<'a, 's> {
                 };
                 self.at(span, field)
             }
-            Ast::Tuple(parts) => Program::Tuple(parts.iter().map(|p| self.resolve(p)).collect()),
+            Ast::Tuple(parts, _) => Program::Tuple(parts.iter().map(|p| self.resolve(p)).collect()),
             Ast::Sum(parts) => Program::Sum(parts.iter().map(|p| self.resolve(p)).collect()),
             Ast::Define(statement, body) => {
                 let value = match &statement.value {
                     Ast::Given(type_of, span) if written_labels(type_of).is_none() => {
                         Arc::new(self.named_given(statement.name, type_of, span))
                     }
-                    _ => Arc::new(self.resolve(&statement.value)),
+                    _ => Arc::new(self.placed(&statement.value, &statement.value_span)),
                 };
                 let binder = Binder::Definition(statement.name, &statement.value);
                 let body = Arc::new(self.under(binder, body));
-                Program::Define { value, body }
+                Program::Define {
+                    value,
+                    body,
+                    name: Written(statement.name.into()),
+                }
             }
+        }
+    }
+
+    /// `ast` at a place of its own written at `span`, unless it is at one already.
+    fn placed(&mut self, ast: &'a Ast<'s>, span: &Span) -> Program {
+        match self.resolve(ast) {
+            placed @ Program::At(..) => placed,
+            program => self.at(span, program),
         }
     }
 
@@ -376,6 +395,21 @@ impl<'a, 's> Resolver<'a, 's> {
         position
     }
 
+    /// The names a body sees here with `parameter` bound around it, innermost last: the inputs,
+    /// first outermost, an unlabelled one or one not met yet as `given`, then the names bound.
+    fn scope_with(&self, parameter: &str) -> Scope {
+        let inputs = (0..self.all_givens).map(|position| {
+            let label = self.givens.get(position).and_then(|g| g.label.as_deref());
+            Arc::<str>::from(label.unwrap_or("given"))
+        });
+        let bound = self.scope.iter().filter_map(|binder| match binder {
+            Binder::Parameter(name) | Binder::Definition(name, _) => Some(Arc::from(*name)),
+            Binder::Hidden(_) | Binder::Broken(_) => None,
+        });
+        let names: Vec<Arc<str>> = inputs.chain(bound).chain([Arc::from(parameter)]).collect();
+        Written(names.into())
+    }
+
     /// The de Bruijn index of input `position` here: inputs are outside every binder, the
     /// first outermost. Wraps when the count of inputs is a guess that is too small; such a
     /// program is resolved again.
@@ -396,7 +430,7 @@ impl<'a, 's> Resolver<'a, 's> {
             };
             match usable {
                 Closed::Program(program) => {
-                    values.push(program);
+                    values.push((binder.name(), program));
                     self.scope.push(*binder);
                 }
                 Closed::Open => self.scope.push(Binder::Hidden(binder.name())),
@@ -406,13 +440,9 @@ impl<'a, 's> Resolver<'a, 's> {
         let body = self.resolve(type_of);
         self.in_given_type = false;
         self.scope = outer;
-        values
-            .into_iter()
-            .rev()
-            .fold(body, |body, value| Program::Define {
-                value: Arc::new(value),
-                body: Arc::new(body),
-            })
+        values.into_iter().rev().fold(body, |body, (name, value)| {
+            Program::define(name, value, body)
+        })
     }
 
     /// `value` resolved in the current scope: a program when that gives no error, open when it
@@ -449,12 +479,12 @@ fn count_givens(ast: &Ast) -> usize {
         | Ast::Lift(a)
         | Ast::Project(a, _, _)
         | Ast::Get(a, _, _, _)
-        | Ast::Field(_, a, _) => count_givens(a),
+        | Ast::Field(_, a, _, _) => count_givens(a),
         Ast::Lambda { domain, body, .. } => {
             domain.as_deref().map_or(0, count_givens) + count_givens(body)
         }
         Ast::Apply(a, b, _) => count(&[a, b]),
-        Ast::Operator(_, _, parts) | Ast::Tuple(parts) | Ast::Sum(parts) => {
+        Ast::Operator(_, _, parts) | Ast::Tuple(parts, _) | Ast::Sum(parts) => {
             parts.iter().map(count_givens).sum()
         }
         Ast::Define(statement, body) => count(&[&statement.value, body]),

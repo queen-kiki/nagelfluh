@@ -222,6 +222,7 @@ fn the_budget_is_an_error_and_stops() {
         kind: FindingKind::Stopped(EvalError::DidNotFinish {
             limit: MAX_APPLICATIONS,
         }),
+        misfit: None,
     };
     assert_eq!(findings, vec![stopped]);
 }

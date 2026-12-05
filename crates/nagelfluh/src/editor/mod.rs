@@ -3,12 +3,12 @@
 use crate::{
     host::Host,
     kernel::{
-        BaseType, Boxed, Closure, Finding, FindingKind, Literal, Number, Program, Severity, Term,
-        alternatives, check, evaluate, num_type, sum, tuple,
+        BaseType, Boxed, Closure, Finding, FindingKind, Literal, Number, Place, Program, Seen,
+        Severity, Term, alternatives, check, evaluate, nothing, num_type, sum, tuple,
     },
     parse::{
-        OutlineFunction, Parsed, Span, Supply, SyntaxError, core_environment, evaluate_parsed,
-        outline, parse_file_recovering, print,
+        OutlineFunction, Parsed, Span, Supply, SyntaxError, core_environment, evaluate_seen,
+        message, outline, parse_file_recovering, print,
     },
 };
 
@@ -23,6 +23,18 @@ pub struct EditorGraph {
     pub parameters: Vec<(String, String)>,
     pub errors: Vec<SyntaxError>,
     pub findings: Vec<NodeFinding>,
+    /// What the file provides.
+    pub provided: Option<Preview>,
+    /// What each place of the file is, where it was reached.
+    pub previews: Vec<(Span, Preview)>,
+}
+
+/// What an expression is, at the lowest level where it is fully known: its value where it
+/// depends on no input and no parameter of a function around it, else its type.
+#[derive(Clone, Debug)]
+pub enum Preview {
+    Value(Term),
+    Type(Term),
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +54,8 @@ pub struct InputRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeFinding {
     pub kind: FindingKind,
+    /// The finding in words, what did not fit said in the program's words where it can be.
+    pub message: String,
     pub severity: Severity,
     pub span: Option<Span>,
 }
@@ -51,12 +65,12 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
     let environment = core_environment();
     let (parsed, errors) = parse_file_recovering(source, &environment, host);
     let parsed = parsed?;
-    let checked = evaluate_parsed(&parsed, Supply::Types).ok()?;
+    let (checked, types) = evaluate_seen(&parsed, Supply::Types).ok()?;
     let outline = outline(source);
     let mut all_findings: Vec<NodeFinding> = checked
         .findings
         .iter()
-        .map(|f| to_node_finding(f, &parsed, source.len()))
+        .map(|f| to_node_finding(f, &parsed, source))
         .collect();
 
     let mut nodes = Vec::new();
@@ -73,10 +87,7 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
 
     let def_types = definition_types(&parsed.program, &given_types);
     for (index, def) in outline.definitions.iter().enumerate() {
-        let ty = def_types
-            .get(index)
-            .map(shown)
-            .unwrap_or_default();
+        let ty = def_types.get(index).map(shown).unwrap_or_default();
         let node_findings = take_findings(&mut all_findings, &def.statement_span);
         let inner = def
             .value
@@ -99,6 +110,7 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         .unwrap_or(0..source.len());
     let result_findings = take_findings(&mut all_findings, &result_span);
     let result_ty = checked.value.as_ref().map(shown).unwrap_or_default();
+    let (provided, previews) = previews(&parsed, checked.value.clone(), &types);
     nodes.push(EditorNode {
         key: RESULT.to_owned(),
         ty: result_ty,
@@ -112,7 +124,41 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         parameters: Vec::new(),
         errors,
         findings: all_findings,
+        provided,
+        previews,
     })
+}
+
+/// What the program provides and what each place of it is: a value from a run in which every
+/// input is `!`, which is the value itself where no input is read, else the type the check
+/// saw.
+fn previews(
+    parsed: &Parsed,
+    type_of: Option<Term>,
+    types: &Seen,
+) -> (Option<Preview>, Vec<(Span, Preview)>) {
+    let no_inputs = vec![nothing(); parsed.givens.len()];
+    let (value, values) = match evaluate_seen(parsed, Supply::Values(&no_inputs)) {
+        Ok((ran, values)) => (ran.value, values),
+        Err(_) => (None, Seen::new()),
+    };
+    let (whole, known) = parsed.program.places_without_inputs();
+    let provided = match whole {
+        true => value.map(Preview::Value),
+        false => type_of.map(Preview::Type),
+    };
+    let previews = (0..parsed.places.len())
+        .filter_map(|index| {
+            let place = Place(u32::try_from(index).ok()?);
+            let value = known.contains(&place).then(|| values.get(&place)).flatten();
+            let preview = match value {
+                Some(value) => Preview::Value(value.clone()),
+                None => Preview::Type(types.get(&place)?.clone()),
+            };
+            Some((parsed.span(place)?, preview))
+        })
+        .collect();
+    (provided, previews)
 }
 
 fn inner_graph(func: &OutlineFunction, fn_type: Option<&Term>) -> Option<EditorGraph> {
@@ -135,6 +181,8 @@ fn inner_graph(func: &OutlineFunction, fn_type: Option<&Term>) -> Option<EditorG
         parameters,
         errors: Vec::new(),
         findings: Vec::new(),
+        provided: None,
+        previews: Vec::new(),
     })
 }
 
@@ -151,7 +199,7 @@ fn definition_types(program: &Program, given_types: &[Term]) -> Vec<Term> {
     let mut env = given_types.to_vec();
     let mut out = Vec::new();
     let mut current = program;
-    while let Program::Define { value, body } = current {
+    while let Program::Define { value, body, .. } = current {
         let checked = check(value, &env);
         let ty = checked.type_of_result.unwrap_or_else(|| num_type(1));
         env.push(ty.clone());
@@ -161,11 +209,16 @@ fn definition_types(program: &Program, given_types: &[Term]) -> Vec<Term> {
     out
 }
 
-fn to_node_finding(finding: &Finding, parsed: &Parsed, _len: usize) -> NodeFinding {
+fn to_node_finding(finding: &Finding, parsed: &Parsed, source: &str) -> NodeFinding {
     let span = finding.place.and_then(|p| parsed.span(p));
     NodeFinding {
         severity: finding.severity(),
         kind: finding.kind.clone(),
+        message: message(
+            &finding.kind,
+            finding.misfit.as_ref(),
+            Some((source, parsed)),
+        ),
         span,
     }
 }

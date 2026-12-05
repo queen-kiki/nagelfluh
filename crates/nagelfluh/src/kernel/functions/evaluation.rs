@@ -14,13 +14,16 @@ use crate::kernel::{
     builtin::PrimitiveError,
     closure::closure,
     eval::deep,
-    findings::{Looked, active, at_place, report_application, report_lookup},
+    findings::{
+        Looked, Parameter, active, at_place, body_wanted, report_application, report_lookup, see,
+        seeing_only,
+    },
     label::{field, get_reported},
     level::levels,
-    lift::lift,
+    lift::{lift, lower_normal_form},
     program::Program,
     project::project_reported,
-    sum::sum,
+    sum::{nothing, sum},
     term::Term,
     tuple::tuple,
 };
@@ -168,16 +171,59 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
             unlevelled,
         } => labelled(name, &one(content)?, *unlevelled),
         Program::Apply(function, argument) => application(&one(function)?, &one(argument)?),
-        Program::Define { value: bound, body } => {
+        Program::Define {
+            value: bound, body, ..
+        } => {
             let mut inner = environment.to_vec();
             inner.push(one(bound)?);
             value(body, &inner)
         }
-        Program::At(place, inside) => at_place(Some(*place), || one(inside)),
-        Program::Lambda { domain, body } => {
-            Ok(closure(one(domain)?, body.clone(), environment.to_vec()))
+        Program::At(place, inside) => at_place(Some(*place), || {
+            let value = one(inside)?;
+            see(*place, &value);
+            Ok(value)
+        }),
+        Program::Lambda {
+            domain,
+            body,
+            scope,
+        } => {
+            let written_at = match &**domain {
+                Program::At(place, _) => Some(*place),
+                _ => None,
+            };
+            let domain = one(domain)?;
+            let environment = environment.to_vec();
+            if let Some(parameter) = body_wanted(body) {
+                see_body(body, parameter, &domain, &environment);
+            }
+            Ok(closure(
+                domain,
+                body.clone(),
+                environment,
+                scope.clone(),
+                written_at,
+            ))
         }
     })
+}
+
+/// Runs `body` once on `parameter`, `!` or the type one level below `domain`, under a budget
+/// of its own, seeing the values of its places and reporting nothing. A domain with nothing one
+/// level down runs nothing.
+fn see_body(body: &Program, parameter: Parameter, domain: &Term, environment: &[Term]) {
+    let parameter = match parameter {
+        Parameter::Nothing => nothing(),
+        Parameter::TypeOfDomain => match lower_normal_form(domain) {
+            Some(parameter) => parameter,
+            None => return,
+        },
+    };
+    let mut inner = environment.to_vec();
+    inner.push(parameter);
+    let outer = BUDGET.take();
+    let _ = seeing_only(|| with_budget(|| value(body, &inner)));
+    BUDGET.set(outer);
 }
 
 /// `function argument`, reported when recording.

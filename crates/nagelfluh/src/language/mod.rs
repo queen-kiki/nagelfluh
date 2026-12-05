@@ -1,5 +1,6 @@
 //! Language intelligence for nagelfluh documents: diagnostics, hover types, go-to-definition,
-//! document symbols, completions (including module members), and semantic tokens. Built on the
+//! document symbols, completions (including module members), semantic tokens, and what the
+//! document provides. Built on the
 //! checker's findings, `editor::editor_graph` types, `parse::outline`, and `Host` modules.
 
 pub mod lines;
@@ -8,12 +9,11 @@ pub mod server;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use logos::Logos;
-
-use crate::editor::{EditorGraph, EditorNode, GIVEN, RESULT, editor_graph};
+use crate::editor::{EditorGraph, EditorNode, GIVEN, Preview, RESULT, editor_graph};
 use crate::host::Host;
 use crate::parse::{
-    Outline, OutlineDefinition, OutlineFunction, Span, Token, core_environment, message, outline,
+    CORE_TYPES, Outline, OutlineDefinition, OutlineFunction, Span, Token, WIDTH, core_environment,
+    outline, print_lines, with_comments,
 };
 
 /// A diagnostic at a byte span.
@@ -29,6 +29,18 @@ pub struct Hover {
     pub span: Span,
     pub text: String,
 }
+
+/// What an expression is, as lines to show below where it ends, at `after`: `= value` or
+/// `:: type` (`editor::Preview`), formatted to the width of a file, and its tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewLines {
+    pub after: usize,
+    pub text: String,
+    pub highlights: Vec<Highlight>,
+}
+
+/// The most lines of a preview shown; a longer one is cut.
+const MAX_PREVIEW: usize = 40;
 
 /// One completion item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,8 +123,6 @@ const KEYWORDS: &[&str] = &[
     "intrinsic",
 ];
 
-const BASE_TYPES: &[&str] = &["Num", "Int", "Text"];
-
 impl Document {
     /// Analyses `text` against the standard modules.
     pub fn new(text: &str) -> Document {
@@ -173,9 +183,21 @@ impl Document {
         &self.diagnostics
     }
 
-    /// Hover information at byte `offset`.
+    /// Hover information at byte `offset`: on the name of a definition, what it is; on a
+    /// module's member, an input, a parameter or a core name, its type; anywhere else, what the
+    /// innermost expression around it is.
     pub fn hover(&self, offset: usize) -> Option<Hover> {
-        let (word, span) = word_at(&self.text, offset)?;
+        let Some((word, span)) = word_at(&self.text, offset) else {
+            let (span, text) = self.expression_at(offset)?;
+            return Some(Hover { span, text });
+        };
+        if let Some(text) = self.definition_preview(word) {
+            return Some(Hover { span, text });
+        }
+        let expression = || {
+            let (span, text) = self.expression_at(offset)?;
+            Some(Hover { span, text })
+        };
         if let Some((module, member)) = qualified_at(&self.text, &span)
             && !self.host.is_hidden(module, member)
             && let Some(ty) = self.member_type(module, member)
@@ -202,7 +224,68 @@ impl Document {
                 text: format!("{word} :: {}", crate::parse::print(term)),
             });
         }
-        None
+        expression()
+    }
+
+    /// What is at byte `offset`, as lines to show below it: on the name of a definition, the
+    /// definition, else the innermost expression around it. Nothing on the term `provide`
+    /// gives, which `provided` shows.
+    pub fn preview_at(&self, offset: usize) -> Option<PreviewLines> {
+        if !self.graph.errors.is_empty() {
+            return None;
+        }
+        let named = word_at(&self.text, offset)
+            .and_then(|(word, span)| Some((span, self.definition_preview(word)?)));
+        let (span, text) = named.or_else(|| self.expression_at(offset))?;
+        let provided = self.outline.provided.as_ref().map(|p| &p.value.span);
+        if provided.is_some_and(|provided| {
+            self.text[provided.clone()].trim() == self.text[span.clone()].trim()
+        }) {
+            return None;
+        }
+        Some(PreviewLines {
+            after: span.end,
+            highlights: highlights(&text, |_| None),
+            text,
+        })
+    }
+
+    /// What the top-level definition `name` is, when the run reached its value.
+    fn definition_preview(&self, name: &str) -> Option<String> {
+        let definition = self.outline.definitions.iter().find(|d| d.name == name)?;
+        let within = &definition.value.span;
+        let (_, preview) = self
+            .graph
+            .previews
+            .iter()
+            .filter(|(span, _)| span.start >= within.start && span.end <= within.end)
+            .max_by_key(|(span, _)| span.len())?;
+        Some(preview_text(&format!("{name} "), preview, WIDTH))
+    }
+
+    /// The innermost expression around `offset` that the run reached, and what it is.
+    fn expression_at(&self, offset: usize) -> Option<(Span, String)> {
+        let (span, preview) = self
+            .graph
+            .previews
+            .iter()
+            .filter(|(span, _)| span.start <= offset && offset < span.end)
+            .min_by_key(|(span, _)| span.len())?;
+        Some((span.clone(), preview_text("", preview, WIDTH)))
+    }
+
+    /// What the document provides, when it parses and its `provide` runs.
+    pub fn provided(&self) -> Option<PreviewLines> {
+        if !self.graph.errors.is_empty() {
+            return None;
+        }
+        let statement = &self.outline.provided.as_ref()?.statement_span;
+        let text = preview_text("", self.graph.provided.as_ref()?, WIDTH);
+        Some(PreviewLines {
+            after: statement.end,
+            highlights: highlights(&text, |_| None),
+            text,
+        })
     }
 
     /// Definition span of the identifier at byte `offset`.
@@ -274,7 +357,7 @@ impl Document {
         }
         for name in core_environment().keys() {
             if seen.insert(name.clone()) {
-                let kind = if BASE_TYPES.contains(&name.as_str()) {
+                let kind = if CORE_TYPES.contains(&name.as_str()) {
                     CompletionKind::BaseType
                 } else {
                     CompletionKind::Function
@@ -331,84 +414,83 @@ impl Document {
         Some(crate::parse::print(&value))
     }
 
-    /// Semantic tokens across the document, sorted by byte offset.
+    /// Semantic tokens across the document, in the order written.
     pub fn tokens(&self) -> Vec<Highlight> {
-        let mut out = Vec::new();
-        for (tok, span) in Token::lexer(&self.text).spanned() {
-            let Ok(tok) = tok else { continue };
-            let kind = match tok {
-                Token::Lift
-                | Token::Given
-                | Token::Provide
-                | Token::Use
-                | Token::Native
-                | Token::Private
-                | Token::Intrinsic => TokenKind::Keyword,
-                Token::Number(_) => TokenKind::Number,
-                Token::Text(_) => TokenKind::Text,
-                Token::Plus
-                | Token::Minus
-                | Token::Star
-                | Token::Slash
-                | Token::Assign
-                | Token::FatArrow
-                | Token::Arrow
-                | Token::DoubleColon
-                | Token::Bar
-                | Token::Bang
-                | Token::At
-                | Token::Hash => TokenKind::Operator,
-                Token::Name(name) => {
-                    if BASE_TYPES.contains(&name) {
-                        TokenKind::BaseType
-                    } else if self.givens.contains(name) {
-                        TokenKind::Given
-                    } else if self.parameters.contains(name) {
-                        TokenKind::Parameter
-                    } else if self.types.contains_key(name) {
-                        TokenKind::Definition
-                    } else {
-                        continue;
-                    }
-                }
-                _ => continue,
-            };
-            out.push(Highlight { span, kind });
-        }
-        // Comments are skipped by the lexer; scan them directly.
-        let mut offset = 0;
-        for line in self.text.split_inclusive('\n') {
-            if let Some(pos) = comment_start(line) {
-                let end = line.trim_end_matches(['\r', '\n']).len();
-                out.push(Highlight {
-                    span: offset + pos..offset + end,
-                    kind: TokenKind::Comment,
-                });
+        highlights(&self.text, |name| {
+            if self.givens.contains(name) {
+                Some(TokenKind::Given)
+            } else if self.parameters.contains(name) {
+                Some(TokenKind::Parameter)
+            } else if self.types.contains_key(name) {
+                Some(TokenKind::Definition)
+            } else {
+                None
             }
-            offset += line.len();
-        }
-        out.sort_by_key(|h| h.span.start);
-        out
+        })
     }
 }
 
-fn comment_start(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && in_string {
-            i += 2;
-            continue;
+/// `head` and `= value` or `:: type`, laid out to `width`, its lines after the first indented
+/// under the value, at most `MAX_PREVIEW` of them.
+fn preview_text(head: &str, preview: &Preview, width: usize) -> String {
+    let (sign, term) = match preview {
+        Preview::Value(value) => ("= ", value),
+        Preview::Type(type_of) => (":: ", type_of),
+    };
+    let head = format!("{head}{sign}");
+    let indent = " ".repeat(head.chars().count());
+    let lines = print_lines(term, width.saturating_sub(indent.len()).max(1));
+    let mut text = head;
+    for (n, line) in lines.lines().enumerate() {
+        if n == MAX_PREVIEW {
+            text.push_str(&format!("\n{indent}…"));
+            break;
         }
-        if bytes[i] == b'"' {
-            in_string = !in_string;
-        } else if !in_string && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            return Some(i);
+        if n > 0 {
+            text.push_str(&format!("\n{indent}"));
         }
-        i += 1;
+        text.push_str(line);
     }
-    None
+    text
+}
+
+/// The tokens of `text` by kind; a name that is not a core type is what `name` says of it.
+fn highlights(text: &str, name: impl Fn(&str) -> Option<TokenKind>) -> Vec<Highlight> {
+    let mut out = Vec::new();
+    for (tok, span) in with_comments(text) {
+        let kind = match tok {
+            Token::Comment(_) => TokenKind::Comment,
+            Token::Lift
+            | Token::Given
+            | Token::Provide
+            | Token::Use
+            | Token::Native
+            | Token::Private
+            | Token::Intrinsic => TokenKind::Keyword,
+            Token::Number(_) => TokenKind::Number,
+            Token::Text(_) => TokenKind::Text,
+            Token::Plus
+            | Token::Minus
+            | Token::Star
+            | Token::Slash
+            | Token::Assign
+            | Token::FatArrow
+            | Token::Arrow
+            | Token::DoubleColon
+            | Token::Bar
+            | Token::Bang
+            | Token::At
+            | Token::Hash => TokenKind::Operator,
+            Token::Name(found) if CORE_TYPES.contains(&found) => TokenKind::BaseType,
+            Token::Name(found) => match name(found) {
+                Some(kind) => kind,
+                None => continue,
+            },
+            _ => continue,
+        };
+        out.push(Highlight { span, kind });
+    }
+    out
 }
 
 fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
@@ -416,7 +498,7 @@ fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
         if let Some(span) = &finding.span {
             out.push(Diagnostic {
                 span: span.clone(),
-                message: message(&finding.kind),
+                message: finding.message.clone(),
             });
         }
     }
@@ -425,7 +507,7 @@ fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
             if let Some(span) = &finding.span {
                 out.push(Diagnostic {
                     span: span.clone(),
-                    message: message(&finding.kind),
+                    message: finding.message.clone(),
                 });
             }
         }

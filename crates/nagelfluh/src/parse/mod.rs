@@ -7,8 +7,10 @@
 //! `outline.rs` gives the spans an editor rewrites, from the syntax tree alone.
 //! Knows the kernel; the kernel knows nothing of it.
 
+mod format;
 mod formers;
 mod grammar;
+mod layout;
 mod lex;
 mod outline;
 mod print;
@@ -34,17 +36,18 @@ use crate::{
     modules::arithmetic,
 };
 
+pub use format::{WIDTH, format_file, format_term};
 pub use formers::{Former, formers};
 pub use grammar::{BINARY, NEGATION, Qualifier, Span};
-pub(crate) use lex::Token;
+pub(crate) use lex::{Token, with_comments};
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob,
     OutlineParameter, OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of,
     written_as,
 };
-pub use print::print;
+pub use print::{print, print_cut, print_lines};
 pub use render::{message, render_errors, render_findings};
-pub use supply::{Supply, SupplyError, evaluate_parsed};
+pub use supply::{Supply, SupplyError, evaluate_parsed, evaluate_seen};
 
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Term>;
@@ -76,6 +79,9 @@ fn core() -> Environment {
     environment.extend(bridge(&arithmetic::module()).members);
     environment
 }
+
+/// The names of the core that are types: the base types, `Any`, `Atom` and `NatTree`.
+pub const CORE_TYPES: &[&str] = &["Num", "Int", "Text", "Any", "Atom", "NatTree"];
 
 /// The name of the function `T*` applies.
 pub const REPETITION: &str = "many";

@@ -5,13 +5,19 @@
 //! programs' places and the error type; no kind of atom. Over 300 lines: the kinds, what formers
 //! tell, the recorder and the reports are one vocabulary.
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use crate::kernel::{
-    alternatives::{AlgebraError, within},
+    alternatives::{AlgebraError, alternatives, from_alternatives, within},
     apply::Fit,
+    closure::Closure,
     evaluation::EvalError,
-    program::Place,
+    function_type::dom,
+    program::{Place, Program},
     sum::{nothing, sum},
     term::Term,
 };
@@ -86,11 +92,39 @@ impl FindingKind {
 }
 
 /// One finding. `place` is the nearest place around the node it is about, `None` when there
-/// is none.
+/// is none; `misfit` what did not fit there, for `NothingFits` and `PartDropped`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub place: Option<Place>,
     pub kind: FindingKind,
+    pub misfit: Option<Misfit>,
+}
+
+/// What a function did not take: the alternatives of its argument it did not take whole, its
+/// domain when the kernel can tell it, and where that domain is written, when it is one
+/// function's whose domain has a place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Misfit {
+    pub left: Term,
+    pub domain: Option<Term>,
+    pub domain_written_at: Option<Place>,
+}
+
+impl Misfit {
+    /// Both, for one place reached more than once; what the size bound stops is not added.
+    fn merge(self, other: Misfit) -> Misfit {
+        let left = sum(&[self.left.clone(), other.left]).unwrap_or(self.left);
+        let domain = match (self.domain, other.domain) {
+            (Some(one), Some(two)) => sum(&[one.clone(), two]).ok().or(Some(one)),
+            (one, two) => one.or(two),
+        };
+        let same_place = self.domain_written_at == other.domain_written_at;
+        Misfit {
+            left,
+            domain,
+            domain_written_at: self.domain_written_at.filter(|_| same_place),
+        }
+    }
 }
 
 impl Finding {
@@ -182,7 +216,34 @@ struct Recorder {
     quiet: u32,
     /// Whether the error now travelling up has been recorded at its place.
     stop_recorded: bool,
+    /// The value at each place, when asked for: of a place reached more than once, the sum of
+    /// its values, up to `MAX_SEEN` alternatives.
+    seen: Option<BTreeMap<Place, Term>>,
+    /// What each function body is also run once on, when it is: so that its places are seen
+    /// whether the function is applied or not (`body_wanted`).
+    bodies_on: Option<Parameter>,
+    /// The bodies run so, by address.
+    bodies: HashSet<usize>,
+    /// Nesting of such runs: they see, and report nothing.
+    seeing_only: u32,
 }
+
+/// The values of each place: what a run saw where the program was written.
+pub type Seen = BTreeMap<Place, Term>;
+
+/// What a function body run for its places takes as its parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parameter {
+    /// `!`: in a run on values, the places that do not depend on the parameter see their values.
+    Nothing,
+    /// The type of the parameter, one level below the domain: in a check, the places that do
+    /// see their types.
+    TypeOfDomain,
+}
+
+/// The most alternatives the values of one place are summed to: a place in a loop is reached
+/// often, and summing each value into a large sum costs more than the preview it is for.
+const MAX_SEEN: usize = 32;
 
 thread_local! {
     static RECORDER: RefCell<Option<Recorder>> = const { RefCell::new(None) };
@@ -193,18 +254,91 @@ thread_local! {
 pub(in crate::kernel) fn recording<T>(
     work: impl FnOnce() -> Result<T, EvalError>,
 ) -> (Option<T>, Vec<Finding>) {
-    let outer = RECORDER.replace(Some(Recorder::default()));
+    let (value, findings, _) = recording_with(work, None, None);
+    (value, findings)
+}
+
+/// `recording`, and the value at each place, each function body also run once on `bodies_on`.
+pub(in crate::kernel) fn recording_seen<T>(
+    work: impl FnOnce() -> Result<T, EvalError>,
+    bodies_on: Parameter,
+) -> (Option<T>, Vec<Finding>, Seen) {
+    let (value, findings, seen) = recording_with(work, Some(Seen::new()), Some(bodies_on));
+    (value, findings, seen.unwrap_or_default())
+}
+
+fn recording_with<T>(
+    work: impl FnOnce() -> Result<T, EvalError>,
+    seen: Option<Seen>,
+    bodies_on: Option<Parameter>,
+) -> (Option<T>, Vec<Finding>, Option<Seen>) {
+    let recorder = Recorder {
+        seen,
+        bodies_on,
+        ..Recorder::default()
+    };
+    let outer = RECORDER.replace(Some(recorder));
     let result = work();
     let mut recorder = RECORDER.replace(outer).unwrap_or_default();
     match result {
-        Ok(value) => (Some(value), recorder.findings),
+        Ok(value) => (Some(value), recorder.findings, recorder.seen),
         Err(error) => {
             if !recorder.stop_recorded {
-                add(&mut recorder, None, FindingKind::Stopped(error));
+                add(&mut recorder, None, FindingKind::Stopped(error), None);
             }
-            (None, recorder.findings)
+            (None, recorder.findings, recorder.seen)
         }
     }
+}
+
+/// What `body` is to be run on for its places: when asked for, and not run yet.
+pub(in crate::kernel) fn body_wanted(body: &Arc<Program>) -> Option<Parameter> {
+    RECORDER.with_borrow_mut(|r| {
+        let r = r.as_mut().filter(|r| r.quiet == 0)?;
+        let parameter = r.bodies_on?;
+        r.bodies
+            .insert(Arc::as_ptr(body) as usize)
+            .then_some(parameter)
+    })
+}
+
+/// Runs `work` seeing the values of places and reporting nothing.
+pub(in crate::kernel) fn seeing_only<T>(work: impl FnOnce() -> T) -> T {
+    let change = |by: i64| {
+        RECORDER.with_borrow_mut(|r| {
+            if let Some(r) = r.as_mut() {
+                r.seeing_only = (i64::from(r.seeing_only) + by) as u32;
+            }
+        })
+    };
+    change(1);
+    let result = work();
+    change(-1);
+    result
+}
+
+/// Notes `value` as a value of `place`, when the values of places are asked for.
+pub(in crate::kernel) fn see(place: Place, value: &Term) {
+    RECORDER.with_borrow_mut(|r| {
+        let Some(seen) = r
+            .as_mut()
+            .filter(|r| r.quiet == 0)
+            .and_then(|r| r.seen.as_mut())
+        else {
+            return;
+        };
+        match seen.get_mut(&place) {
+            None => {
+                seen.insert(place, value.clone());
+            }
+            Some(known) if alternatives(known).len() < MAX_SEEN => {
+                if let Ok(both) = sum(&[known.clone(), value.clone()]) {
+                    *known = both;
+                }
+            }
+            Some(_) => {}
+        }
+    });
 }
 
 /// Whether findings are being recorded here: the evaluator then also goes on past the kernel's
@@ -215,18 +349,37 @@ pub(in crate::kernel) fn active() -> bool {
 
 /// Records `kind` at the current place.
 pub(in crate::kernel) fn record(kind: FindingKind) {
+    record_misfit(kind, None);
+}
+
+/// Records `kind` at the current place, with what did not fit.
+fn record_misfit(kind: FindingKind, misfit: Option<Misfit>) {
     RECORDER.with_borrow_mut(|r| {
-        if let Some(r) = r.as_mut().filter(|r| r.quiet == 0) {
+        if let Some(r) = r.as_mut().filter(|r| r.quiet == 0 && r.seeing_only == 0) {
             let place = r.place;
-            add(r, place, kind);
+            add(r, place, kind, misfit);
         }
     });
 }
 
-fn add(recorder: &mut Recorder, place: Option<Place>, kind: FindingKind) {
-    let finding = Finding { place, kind };
-    if !recorder.findings.contains(&finding) {
-        recorder.findings.push(finding);
+/// One finding per place and kind: a second one adds its misfit to the first.
+fn add(recorder: &mut Recorder, place: Option<Place>, kind: FindingKind, misfit: Option<Misfit>) {
+    let found = recorder
+        .findings
+        .iter_mut()
+        .find(|f| f.place == place && f.kind == kind);
+    match found {
+        Some(found) => {
+            found.misfit = match (found.misfit.take(), misfit) {
+                (Some(one), Some(two)) => Some(one.merge(two)),
+                (one, two) => one.or(two),
+            }
+        }
+        None => recorder.findings.push(Finding {
+            place,
+            kind,
+            misfit,
+        }),
     }
 }
 
@@ -241,9 +394,10 @@ pub(in crate::kernel) fn at_place<T>(
     swap_place(outer);
     if let Err(error) = &result {
         RECORDER.with_borrow_mut(|r| {
-            if let Some(r) = r.as_mut().filter(|r| r.quiet == 0 && !r.stop_recorded) {
+            let reports = |r: &&mut Recorder| r.quiet == 0 && r.seeing_only == 0;
+            if let Some(r) = r.as_mut().filter(reports).filter(|r| !r.stop_recorded) {
                 r.stop_recorded = true;
-                add(r, place, FindingKind::Stopped(error.clone()));
+                add(r, place, FindingKind::Stopped(error.clone()), None);
             }
         });
     }
@@ -296,10 +450,42 @@ pub(in crate::kernel) fn report_application(function: &Term, argument: &Term, ap
     match applied.fit(argument) {
         Fit::All => {}
         Fit::Nothing if applied.only_tuples => record(FindingKind::NoCut),
-        Fit::Nothing => record(FindingKind::NothingFits),
-        Fit::Part => record(FindingKind::PartDropped),
+        Fit::Nothing => record_misfit(
+            FindingKind::NothingFits,
+            Some(misfit(function, argument.clone())),
+        ),
+        Fit::Part => record_misfit(
+            FindingKind::PartDropped,
+            Some(misfit(function, not_taken(argument, &applied.taken))),
+        ),
         Fit::Unknown => record(FindingKind::CannotTell),
     }
+}
+
+fn misfit(function: &Term, left: Term) -> Misfit {
+    let written_at = match alternatives(function).as_slice() {
+        [word] => match word.as_slice() {
+            [atom] => atom
+                .get::<Closure>()
+                .and_then(|(c, ())| c.domain_written_at.0),
+            _ => None,
+        },
+        _ => None,
+    };
+    Misfit {
+        left,
+        domain: dom(function).ok(),
+        domain_written_at: written_at,
+    }
+}
+
+/// The alternatives of `argument` not within `taken`.
+fn not_taken(argument: &Term, taken: &Term) -> Term {
+    let words = alternatives(argument)
+        .into_iter()
+        .filter(|word| !within(&from_alternatives(vec![word.clone()]), taken))
+        .collect();
+    from_alternatives(words)
 }
 
 /// Reports a projection (`label` false) or label lookup at the current place.
