@@ -80,7 +80,7 @@ pub enum CompileError {
         findings: Vec<Finding>,
     },
     /// The program has holes: it is checked, not lowered. All its findings.
-    #[error("{} holes", .holes.len())]
+    #[error("{}", not_connected(.holes.len()))]
     Open {
         holes: Vec<OpenHole>,
         parsed: Box<Parsed>,
@@ -436,5 +436,13 @@ impl Residual {
         memo: &mut TrackMemo,
     ) -> Result<Tables, TrackError> {
         eval::tabulate_with(self, duration_seconds, features, knobs, inputs, memo)
+    }
+}
+
+/// How many inputs wait for a value, as one line.
+fn not_connected(holes: usize) -> String {
+    match holes {
+        1 => "1 input not connected".to_owned(),
+        more => format!("{more} inputs not connected"),
     }
 }
