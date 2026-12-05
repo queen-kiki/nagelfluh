@@ -589,7 +589,7 @@ fn an_application_of_a_sum_of_functions_has_its_alternatives_lit_by_the_argument
                 takes: true
             },
             Alternative {
-                domain: "Num, Num".into(),
+                domain: "Vec2".into(),
                 takes: false
             }
         ]

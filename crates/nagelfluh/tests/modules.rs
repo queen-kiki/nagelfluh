@@ -298,16 +298,18 @@ fn a_native_module_offers_types_constants_and_definitions() {
 
 #[test]
 fn a_file_over_a_native_module_is_the_module_and_reads_its_native_side() {
-    let file = "use native;\nsix = native.twice 3.0;\n\
+    let file = "native use dummy;\nsix = dummy.twice 3.0;\n\
         canvas_style = (Wave: (colour: #green));\n\
-        provide (Wave: native.Wave, twice: native.twice, six: six, canvas_style: canvas_style)";
+        provide (Wave: dummy.Wave, twice: dummy.twice, six: six, canvas_style: canvas_style)";
     let host = Host::new().with_native(dummy()).with_source("dummy", file);
     assert_eq!(value(&host, "use dummy;\nprovide dummy.six"), "6.0");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3.0");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "Wave");
-    // Outside such a file `native` is a name like another.
-    let outside = parse_file("use native;\nprovide 1.0", &core_environment(), &host);
-    assert!(outside.is_err());
+    // Any file reads the native side so; a name without one is an unknown module.
+    let beside = "native use dummy;\nprovide dummy.twice 1.0";
+    assert_eq!(value(&host, beside), "2.0");
+    let none = parse_file("native use std;\nprovide 1.0", &core_environment(), &host);
+    assert!(none.is_err());
     let styles = host.canvas_styles(&["dummy".to_owned()]);
     assert_eq!(styles.len(), 1);
     assert_eq!(print(&styles[0].0), "Wave");

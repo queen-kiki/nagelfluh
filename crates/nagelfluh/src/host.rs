@@ -6,7 +6,8 @@
 //! A module is evaluated once and its value shared. A file's value is cached by the hash of its
 //! content and of the modules it uses (BLAKE3), so an edited module is loaded again and an
 //! unchanged one is not. A file without givens provides its value; a file with givens is a
-//! function from the record of them. A cycle of `use` is `ModuleError::Cycle`. Knows the
+//! function from the record of them. A name served as a native module and as a file is the file;
+//! `native use name;` reads the native side. A cycle of `use` is `ModuleError::Cycle`. Knows the
 //! parser, the kernel's programs and the bridge; no particular module. Over 300 lines: one
 //! loader, its cache and its errors.
 
@@ -123,8 +124,6 @@ pub struct Host {
     state: RefCell<State>,
 }
 
-/// What the file of a module with a native side calls that side, `use native;`.
-pub const NATIVE: &str = "native";
 /// The label under which a module may say how its types look on a canvas: a record with, per
 /// type it provides, a record of what an editor reads (`colour`, `preview`).
 pub const CANVAS_STYLE: &str = "canvas_style";
@@ -220,14 +219,21 @@ impl Host {
         names
     }
 
-    /// The value of the module `name`, recorded as used by the file being loaded. In the file
-    /// of a module that has a native side, `native` is that side.
+    /// The value of the native module `name`, whatever file is served under that name: what
+    /// `native use name;` reads. It is the same for as long as the host lives, so the file
+    /// being loaded does not record it.
+    pub fn native_side(&self, name: &str) -> Result<Term, ModuleError> {
+        let Some(module) = self.natives.get(name) else {
+            return Err(ModuleError::Unknown {
+                name: name.to_owned(),
+                known: self.natives.keys().cloned().collect(),
+            });
+        };
+        Ok(self.native(module)?.value)
+    }
+
+    /// The value of the module `name`, recorded as used by the file being loaded.
     pub fn module(&self, name: &str) -> Result<Term, ModuleError> {
-        if name == NATIVE
-            && let Some(native) = self.native_of_loading()
-        {
-            return Ok(self.native(native)?.value);
-        }
         let (value, key) = self.load(name)?;
         if let Some(frame) = self.state.borrow_mut().frames.last_mut() {
             frame.push((name.to_owned(), key));
@@ -243,23 +249,17 @@ impl Host {
             .map_or_else(Vec::new, |n| n.unmapped)
     }
 
-    /// The native side of the file being loaded, when the module has both.
-    fn native_of_loading(&self) -> Option<&Module> {
-        let state = self.state.borrow();
-        self.natives.get(state.loading.last()?)
-    }
-
     /// Whether the module `name` is a file, which may wrap a native side of the same name.
     fn is_file(&self, name: &str) -> bool {
         matches!(self.find(name), Ok(Some(Found::File(_))))
     }
 
-    /// The modules `used` and those they use in turn, each once; one that does not load
-    /// reaches no further.
-    fn reached(&self, used: &[String]) -> Vec<(String, Term)> {
-        let mut waiting: Vec<String> = used.to_vec();
+    /// The modules `used` and those they use in turn, each once with its value, those named
+    /// first; one that does not load reaches no further.
+    pub fn reached(&self, used: &[String]) -> Vec<(String, Term)> {
+        let mut waiting: std::collections::VecDeque<String> = used.iter().cloned().collect();
         let mut reached: Vec<(String, Term)> = Vec::new();
-        while let Some(name) = waiting.pop() {
+        while let Some(name) = waiting.pop_front() {
             if reached.iter().any(|(seen, _)| *seen == name) {
                 continue;
             }

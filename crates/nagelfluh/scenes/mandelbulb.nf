@@ -12,9 +12,11 @@ bass = clamp ((track.smooth 0.3 track.mel_2 t + 70.0) / 40.0) 0.0 1.0;
 power = 6.0;
 bailout = 4.0;
 
-// One step on the state: the point z and the running derivative dr. Past the bailout the state
-// is kept as it is, in place of a break.
-step_bulb = (state :: (z: (Num, Num, Num), dr: Num)) =>
+// What a step works on: the point z and the running derivative dr.
+State = (z: std.math.Vec3, dr: Num);
+
+// One step on the state. Past the bailout the state is kept as it is, in place of a break.
+step_bulb = (state :: State) =>
     z = state.z;
     dr = state.dr;
     r = length z;

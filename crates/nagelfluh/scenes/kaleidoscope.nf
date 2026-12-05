@@ -4,8 +4,9 @@
 
 use sdf;
 use track;
+use std;
 
-open given (p: (Num, Num, Num), t: Num);
+open given (p: std.math.Vec3, t: Num);
 
 iterations = 8;
 

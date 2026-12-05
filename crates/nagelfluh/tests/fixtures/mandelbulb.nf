@@ -3,8 +3,9 @@
 // mapped from -70..-30 dB to 0..1.
 
 use track;
+use std;
 
-in = given (p: (Num, Num, Num), t: Num);
+in = given (p: std.math.Vec3, t: Num);
 
 iterations = 2;
 bass = clamp ((track.smooth 0.3 track.mel_2 in.t + 70.0) / 40.0) 0.0 1.0;
@@ -13,7 +14,7 @@ bailout = 4.0;
 
 // One step on the state: the point z and the running derivative dr. Past the bailout the state
 // is kept as it is, in place of a break.
-step_bulb = (state :: (z: (Num, Num, Num), dr: Num)) =>
+step_bulb = (state :: (z: std.math.Vec3, dr: Num)) =>
     z = state.z;
     dr = state.dr;
     r = length z;

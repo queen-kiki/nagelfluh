@@ -131,7 +131,7 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Universe(index) => constant(univ(*index)),
             Ast::Lift(inside) => Program::Lift(self.arc(inside)),
             Ast::Given(type_of, span) => self.given(type_of, span),
-            Ast::Use(name, span) => self.used(name, span),
+            Ast::Use(name, span, native) => self.used(name, span, *native),
             Ast::Hole(span) => {
                 let place =
                     Place(u32::try_from(self.places.len()).expect("fewer places than characters"));
@@ -298,8 +298,8 @@ impl<'a, 's> Resolver<'a, 's> {
         }
     }
 
-    /// The value of the module `name` from the host.
-    fn used(&mut self, name: &str, span: &Span) -> Program {
+    /// The value of the module `name` from the host, or of its native side.
+    fn used(&mut self, name: &str, span: &Span, native: bool) -> Program {
         let known = Vec::new;
         let Some(host) = self.host else {
             return self.error(SyntaxError::UnknownModule {
@@ -308,7 +308,11 @@ impl<'a, 's> Resolver<'a, 's> {
                 known: known(),
             });
         };
-        match host.module(name) {
+        let value = match native {
+            true => host.native_side(name),
+            false => host.module(name),
+        };
+        match value {
             Ok(value) => Program::Constant(value),
             Err(ModuleError::Unknown { known, .. }) => self.error(SyntaxError::UnknownModule {
                 name: name.into(),

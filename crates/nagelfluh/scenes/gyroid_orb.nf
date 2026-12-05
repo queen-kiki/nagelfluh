@@ -4,8 +4,9 @@
 
 use sdf;
 use track;
+use std;
 
-open given (p: (Num, Num, Num), t: Num);
+open given (p: std.math.Vec3, t: Num);
 
 bass = clamp ((track.smooth 0.25 track.mel_2 t + 70.0) / 40.0) 0.0 1.0;
 kick = clamp (track.envelope 0.01 0.32 track.onset_strength t / 6.0) 0.0 1.0;

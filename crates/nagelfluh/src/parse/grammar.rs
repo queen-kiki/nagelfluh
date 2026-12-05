@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! file      := use* statement* "provide" term ";"?
-//! use       := "use" name ";"
+//! use       := "native"? "use" name ";"
 //! statement := name "=" term ";" | "open" term ";"
 //! term      := statement* ascribed
 //! ascribed  := sum ("::" sum)?
@@ -51,7 +51,7 @@ pub const UNARY_BINDING: u8 = 3;
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
 /// `name = value;`: the span of the name, of the value, and of the whole statement to its
-/// semicolon. A `use name;` is a statement whose value is `Ast::Use`.
+/// semicolon. A `use name;` is a statement whose value is `Ast::Use`, `native use name;` too.
 #[derive(Debug, Clone)]
 pub struct Statement<'s> {
     pub name: &'s str,
@@ -93,8 +93,9 @@ pub enum Ast<'s> {
     Universe(u32),
     Lift(Box<Ast<'s>>),
     Given(Box<Ast<'s>>, Span),
-    /// The value of the module named so, from `use name;`; the span is the name's.
-    Use(&'s str, Span),
+    /// The value of the module named so, from `use name;`; the span is the name's. Of
+    /// `native use name;` the module's native side, whatever file is served under the name.
+    Use(&'s str, Span, bool),
     /// `_`, an input not connected yet.
     Hole(Span),
     /// `knob 0.3 (max: 1.0)`: its value, the span of the value, and the settings of its
@@ -192,13 +193,15 @@ where
 {
     let (term, _, opened) = parsers();
     let name = select! { Token::Name(n) => n }.labelled("module name");
-    let used = just(Token::Use)
-        .ignore_then(name.map_with(|n, e| (n, span(e))))
+    let used = just(Token::Native)
+        .or_not()
+        .then_ignore(just(Token::Use))
+        .then(name.map_with(|n, e| (n, span(e))))
         .then_ignore(just(Token::Semicolon))
-        .map_with(|(name, span), e| Statement {
+        .map_with(|(native, (name, span)), e| Statement {
             name,
             span: span.clone(),
-            value: Ast::Use(name, span.clone()),
+            value: Ast::Use(name, span.clone(), native.is_some()),
             value_span: span,
             whole: self::span(e),
             opened: false,

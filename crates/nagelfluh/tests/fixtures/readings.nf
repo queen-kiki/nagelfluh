@@ -3,11 +3,12 @@
 // with an error.
 
 use sdf;
+use std;
 
-open given (p: (Num, Num, Num), t: Num);
+open given (p: std.math.Vec3, t: Num);
 
 shape = (size: 0.4, speed: 2.0);
-grow = ((x :: Num) => 1.0 + 0.2 * sin x) | ((x :: (Num, Num)) => x.0 + x.1);
+grow = ((x :: Num) => 1.0 + 0.2 * sin x) | ((x :: std.math.Vec2) => x.0 + x.1);
 pulse = grow (t * shape.speed);
 either = (a: 0.1) | 0.2;
 loose = clamp either.a 0.0 1.0;

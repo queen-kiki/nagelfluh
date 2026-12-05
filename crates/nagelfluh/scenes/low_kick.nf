@@ -5,8 +5,9 @@
 use audio;
 use data;
 use sdf;
+use std;
 
-open given (p: (Num, Num, Num), t: Num, sound: data.Sound);
+open given (p: std.math.Vec3, t: Num, sound: data.Sound);
 a = audio (audio: sound);
 
 low = a.mel 64.0 80.0 (a.stft 2048.0 512.0 (a.band_pass 40.0 120.0 sound));

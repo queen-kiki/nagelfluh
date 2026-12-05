@@ -250,8 +250,9 @@ requires in scope. A native module that declares givens is a function from the r
 as a file with givens is: its definitions are a file whose givens are the module's, and
 everything it offers, constants and definitions alike, is a member of the record it gives
 (`a = audio (audio: in.sound); a.rms in.t`, `b = beat (beats: in.beats); b.beat_phase in.t`).
-A name served both as a native module and as a file is the file: in it `use native;` is the
-native side, and what the file provides is the module (`crates/render/src/module.nf`). A module
+A name served both as a native module and as a file is the file, and what the file provides is
+the module; `native use name;` is the native side of `name`, in that file or another
+(`crates/render/src/module.nf`). A module
 may provide a record `canvas_style` with, per type it provides, how the type looks in an editor:
 `canvas_style = (Curve: (colour: #green, preview: #curve))`. `canvas_style.rs` reads it for the
 modules a program uses and those they use: `colour` is a name of the editor's palette, `preview`

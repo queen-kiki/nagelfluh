@@ -179,5 +179,7 @@ fn radius_follows_the_smoothed_feature() {
 
 /// The modules scenes here may use: a track with `mel_2`.
 fn host() -> Host {
-    Host::new().with_native(track::module(&["mel_2"]))
+    Host::new()
+        .with_native(track::module(&["mel_2"]))
+        .with_directory(nagelfluh::modules::DIRECTORY)
 }

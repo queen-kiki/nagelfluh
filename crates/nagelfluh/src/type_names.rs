@@ -1,5 +1,5 @@
 //! The names modules give to types, for showing a checked type by its name: a type a used
-//! module provides under a label is shown as that label alone (`std.math.Vec3` as `Vec3`,
+//! module, or one it uses in turn, provides under a label is shown as that label alone (`std.math.Vec3` as `Vec3`,
 //! `render.Camera` as `Camera`). A record that holds values is a module inside the module and
 //! is looked into; a record that is wholly a type is one type, its labels no names. A base
 //! type on its own (`Num`) takes no name. The first name found wins. Knows the kernel and the host, not
@@ -17,13 +17,12 @@ pub struct TypeNames {
 }
 
 impl TypeNames {
-    /// The names the modules `used` give to types.
+    /// The names the modules `used`, and those they use in turn, give to types.
     pub fn of(host: &Host, used: impl IntoIterator<Item = impl AsRef<str>>) -> TypeNames {
+        let used: Vec<String> = used.into_iter().map(|u| u.as_ref().to_owned()).collect();
         let mut names = TypeNames::default();
-        for module in used {
-            if let Ok(value) = host.module(module.as_ref()) {
-                names.collect(&value);
-            }
+        for (_, value) in host.reached(&used) {
+            names.collect(&value);
         }
         names
     }

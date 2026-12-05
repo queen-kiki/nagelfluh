@@ -28,10 +28,12 @@ pub struct Outline {
     pub errors: Vec<SyntaxError>,
 }
 
-/// `use name;`.
+/// `use name;`, or `native use name;`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineUse {
     pub name: String,
+    /// Whether it is the module's native side that is used.
+    pub native: bool,
     pub name_span: Span,
     pub statement_span: Span,
 }
@@ -143,8 +145,9 @@ pub fn outline(source: &str) -> Outline {
     let writer = Writer { source };
     for statement in &file.statements {
         match &statement.value {
-            Ast::Use(name, span) => outline.uses.push(OutlineUse {
+            Ast::Use(name, span, native) => outline.uses.push(OutlineUse {
                 name: (*name).to_owned(),
+                native: *native,
                 name_span: span.clone(),
                 statement_span: statement.whole.clone(),
             }),
