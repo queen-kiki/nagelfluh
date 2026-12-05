@@ -306,7 +306,7 @@ impl Host {
     }
 
     /// Whether the member `member` of the module `name` is a type: a native module's declared
-    /// type, or a value whose atoms are all base types.
+    /// type, or a value every name of which is above level 0, a record of types too.
     pub fn is_type(&self, name: &str, member: &str) -> bool {
         if let Some(module) = self.natives.get(name).filter(|_| !self.is_file(name)) {
             let declared = module.declarations.iter().find(|d| d.name == member);
@@ -318,17 +318,8 @@ impl Host {
         let Ok(found) = crate::kernel::get(&value, member) else {
             return false;
         };
-        let words = alternatives(&found);
-        !words.is_empty()
-            && words.iter().flatten().all(|atom| {
-                atom.get::<OpaqueType>().is_some()
-                    || atom
-                        .get::<crate::kernel::BaseType<crate::kernel::Number>>()
-                        .is_some()
-                    || atom
-                        .get::<crate::kernel::BaseType<crate::kernel::Text>>()
-                        .is_some()
-            })
+        let found = levels(&found);
+        !found.is_empty() && found.iter().all(|&level| level >= 1)
     }
 
     /// The givens of the native module `name`, each label with its base type (`None` for
