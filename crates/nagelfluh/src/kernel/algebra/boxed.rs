@@ -68,6 +68,11 @@ impl Symbol for Boxed {
         atoms.iter().all(|atom| atom.on_level(level))
     }
 
+    /// When every atom inside is: a box may hold a universe, whose empty run is on every level.
+    fn level_pure(&self, atoms: &Vec<Term>) -> bool {
+        atoms.iter().all(Term::level_pure)
+    }
+
     fn levels(&self, atoms: &Vec<Term>, into: &mut BTreeSet<u32>) {
         for atom in atoms {
             atom.levels(into);

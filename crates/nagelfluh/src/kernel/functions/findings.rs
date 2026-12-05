@@ -53,11 +53,11 @@ pub enum FindingKind {
     MixedLevels,
     /// A builtin takes no arguments of these widths.
     WrongWidths { name: String, widths: Vec<usize> },
-    /// The count of `iterate` is not a number.
+    /// The count of `nat` is not one number.
     CountNotANumber,
-    /// The count of `iterate` is a number that is not whole, or negative.
+    /// The count of `nat` is a number that is not whole, or negative.
     CountNotWhole,
-    /// A known count of `iterate` above the steps the kernel unrolls.
+    /// A count of `nat` above the steps the kernel builds (`MAX_UNROLL`).
     TooManySteps { limit: usize },
     /// The type of the state of `fold` is not stable after widening it once.
     StepWidens,
@@ -102,12 +102,14 @@ pub struct Finding {
 
 /// What a function did not take: the alternatives of its argument it did not take whole, its
 /// domain when the kernel can tell it, and where that domain is written, when it is one
-/// function's whose domain has a place.
+/// function's whose domain has a place. `left_is_type` when the misfit is a check's, which runs
+/// one level up: `left` is then the type of what was written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Misfit {
     pub left: Term,
     pub domain: Option<Term>,
     pub domain_written_at: Option<Place>,
+    pub left_is_type: bool,
 }
 
 impl Misfit {
@@ -123,6 +125,7 @@ impl Misfit {
             left,
             domain,
             domain_written_at: self.domain_written_at.filter(|_| same_place),
+            left_is_type: self.left_is_type,
         }
     }
 }
@@ -241,8 +244,9 @@ pub enum Parameter {
     TypeOfDomain,
 }
 
-/// The most alternatives the values of one place are summed to: a place in a loop is reached
-/// often, and summing each value into a large sum costs more than the preview it is for.
+/// The most alternatives the values of one place are summed to: a place in a function applied
+/// often is reached often, and summing each value into a large sum costs more than the preview it
+/// is for.
 const MAX_SEEN: usize = 32;
 
 thread_local! {
@@ -293,10 +297,11 @@ fn recording_with<T>(
 
 /// What `body` is to be run on for its places: when asked for, and not run yet.
 pub(in crate::kernel) fn body_wanted(body: &Arc<Program>) -> Option<Parameter> {
-    RECORDER.with_borrow_mut(|r| {
-        let r = r.as_mut().filter(|r| r.quiet == 0)?;
-        let parameter = r.bodies_on?;
-        r.bodies
+    RECORDER.with_borrow_mut(|recorder| {
+        let recorder = recorder.as_mut().filter(|recorder| recorder.quiet == 0)?;
+        let parameter = recorder.bodies_on?;
+        recorder
+            .bodies
             .insert(Arc::as_ptr(body) as usize)
             .then_some(parameter)
     })
@@ -305,9 +310,9 @@ pub(in crate::kernel) fn body_wanted(body: &Arc<Program>) -> Option<Parameter> {
 /// Runs `work` seeing the values of places and reporting nothing.
 pub(in crate::kernel) fn seeing_only<T>(work: impl FnOnce() -> T) -> T {
     let change = |by: i64| {
-        RECORDER.with_borrow_mut(|r| {
-            if let Some(r) = r.as_mut() {
-                r.seeing_only = (i64::from(r.seeing_only) + by) as u32;
+        RECORDER.with_borrow_mut(|recorder| {
+            if let Some(recorder) = recorder.as_mut() {
+                recorder.seeing_only = (i64::from(recorder.seeing_only) + by) as u32;
             }
         })
     };
@@ -317,26 +322,33 @@ pub(in crate::kernel) fn seeing_only<T>(work: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Notes `value` as a value of `place`, when the values of places are asked for.
+/// Notes `value` as a value of `place`, when the values of places are asked for. The sum with
+/// what the place had is made outside the recorder: summing functions may evaluate, which
+/// reaches the recorder again.
 pub(in crate::kernel) fn see(place: Place, value: &Term) {
-    RECORDER.with_borrow_mut(|r| {
-        let Some(seen) = r
+    let known = RECORDER.with_borrow_mut(|recorder| {
+        let seen = recorder
             .as_mut()
-            .filter(|r| r.quiet == 0)
-            .and_then(|r| r.seen.as_mut())
-        else {
-            return;
-        };
-        match seen.get_mut(&place) {
+            .filter(|recorder| recorder.quiet == 0)
+            .and_then(|recorder| recorder.seen.as_mut())?;
+        match seen.get(&place) {
             None => {
                 seen.insert(place, value.clone());
+                None
             }
-            Some(known) if alternatives(known).len() < MAX_SEEN => {
-                if let Ok(both) = sum(&[known.clone(), value.clone()]) {
-                    *known = both;
-                }
-            }
-            Some(_) => {}
+            Some(known) if alternatives(known).len() < MAX_SEEN => Some(known.clone()),
+            Some(_) => None,
+        }
+    });
+    let Some(both) = known.and_then(|known| sum(&[known, value.clone()]).ok()) else {
+        return;
+    };
+    RECORDER.with_borrow_mut(|recorder| {
+        if let Some(seen) = recorder
+            .as_mut()
+            .and_then(|recorder| recorder.seen.as_mut())
+        {
+            seen.insert(place, both);
         }
     });
 }
@@ -344,7 +356,11 @@ pub(in crate::kernel) fn see(place: Place, value: &Term) {
 /// Whether findings are being recorded here: the evaluator then also goes on past the kernel's
 /// limits with larger values instead of failing.
 pub(in crate::kernel) fn active() -> bool {
-    RECORDER.with_borrow(|r| r.as_ref().is_some_and(|r| r.quiet == 0))
+    RECORDER.with_borrow(|recorder| {
+        recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.quiet == 0)
+    })
 }
 
 /// Records `kind` at the current place.
@@ -353,28 +369,44 @@ pub(in crate::kernel) fn record(kind: FindingKind) {
 }
 
 /// Records `kind` at the current place, with what did not fit.
+/// The misfit of a second finding of one place and kind is merged with the first's outside the
+/// recorder: merging sums terms, and summing functions may evaluate, which reaches the recorder
+/// again.
 fn record_misfit(kind: FindingKind, misfit: Option<Misfit>) {
-    RECORDER.with_borrow_mut(|r| {
-        if let Some(r) = r.as_mut().filter(|r| r.quiet == 0 && r.seeing_only == 0) {
-            let place = r.place;
-            add(r, place, kind, misfit);
+    let earlier = RECORDER.with_borrow_mut(|recorder| {
+        let recorder = recorder
+            .as_mut()
+            .filter(|recorder| recorder.quiet == 0 && recorder.seeing_only == 0)?;
+        let place = recorder.place;
+        let found = recorder
+            .findings
+            .iter_mut()
+            .find(|f| f.place == place && f.kind == kind);
+        Some(found.and_then(|found| found.misfit.take()))
+    });
+    let Some(earlier) = earlier else {
+        return;
+    };
+    let misfit = match (earlier, misfit) {
+        (Some(one), Some(two)) => Some(one.merge(two)),
+        (one, two) => one.or(two),
+    };
+    RECORDER.with_borrow_mut(|recorder| {
+        if let Some(recorder) = recorder.as_mut() {
+            let place = recorder.place;
+            add(recorder, place, kind, misfit);
         }
     });
 }
 
-/// One finding per place and kind: a second one adds its misfit to the first.
+/// One finding per place and kind: a second one takes the misfit given, merged already.
 fn add(recorder: &mut Recorder, place: Option<Place>, kind: FindingKind, misfit: Option<Misfit>) {
     let found = recorder
         .findings
         .iter_mut()
         .find(|f| f.place == place && f.kind == kind);
     match found {
-        Some(found) => {
-            found.misfit = match (found.misfit.take(), misfit) {
-                (Some(one), Some(two)) => Some(one.merge(two)),
-                (one, two) => one.or(two),
-            }
-        }
+        Some(found) => found.misfit = misfit.or(found.misfit.take()),
         None => recorder.findings.push(Finding {
             place,
             kind,
@@ -393,11 +425,16 @@ pub(in crate::kernel) fn at_place<T>(
     let result = work();
     swap_place(outer);
     if let Err(error) = &result {
-        RECORDER.with_borrow_mut(|r| {
-            let reports = |r: &&mut Recorder| r.quiet == 0 && r.seeing_only == 0;
-            if let Some(r) = r.as_mut().filter(reports).filter(|r| !r.stop_recorded) {
-                r.stop_recorded = true;
-                add(r, place, FindingKind::Stopped(error.clone()), None);
+        RECORDER.with_borrow_mut(|recorder| {
+            let reports =
+                |recorder: &&mut Recorder| recorder.quiet == 0 && recorder.seeing_only == 0;
+            if let Some(recorder) = recorder
+                .as_mut()
+                .filter(reports)
+                .filter(|recorder| !recorder.stop_recorded)
+            {
+                recorder.stop_recorded = true;
+                add(recorder, place, FindingKind::Stopped(error.clone()), None);
             }
         });
     }
@@ -405,8 +442,8 @@ pub(in crate::kernel) fn at_place<T>(
 }
 
 fn swap_place(place: Option<Place>) -> Option<Place> {
-    RECORDER.with_borrow_mut(|r| match r.as_mut() {
-        Some(r) => std::mem::replace(&mut r.place, place),
+    RECORDER.with_borrow_mut(|recorder| match recorder.as_mut() {
+        Some(recorder) => std::mem::replace(&mut recorder.place, place),
         None => None,
     })
 }
@@ -423,9 +460,9 @@ pub(in crate::kernel) fn in_body<T>(work: impl FnOnce() -> T) -> T {
 /// Runs `work`, an evaluation the kernel makes for itself, without recording.
 pub(in crate::kernel) fn quietly<T>(work: impl FnOnce() -> T) -> T {
     let change = |by: i64| {
-        RECORDER.with_borrow_mut(|r| {
-            if let Some(r) = r.as_mut() {
-                r.quiet = (i64::from(r.quiet) + by) as u32;
+        RECORDER.with_borrow_mut(|recorder| {
+            if let Some(recorder) = recorder.as_mut() {
+                recorder.quiet = (i64::from(recorder.quiet) + by) as u32;
             }
         })
     };
@@ -476,6 +513,7 @@ fn misfit(function: &Term, left: Term) -> Misfit {
         left,
         domain: dom(function).ok(),
         domain_written_at: written_at,
+        left_is_type: false,
     }
 }
 

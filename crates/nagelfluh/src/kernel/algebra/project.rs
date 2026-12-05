@@ -34,10 +34,7 @@ pub(in crate::kernel) fn project_reported(
     let mut found = Vec::new();
     for (part, word) in words.iter().enumerate() {
         let at = || Former::Project { part };
-        let first_universe = word
-            .iter()
-            .take(position + 1)
-            .position(|atom| atom.covers_run(&[]));
+        let first_universe = word.iter().take(position + 1).position(Term::covers_runs);
         match (first_universe, word.get(position)) {
             (Some(_), _) if !at_least => return Err(AlgebraError::MeetsUniverse { at: at() }),
             (Some(start), _) => {

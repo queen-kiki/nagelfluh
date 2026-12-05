@@ -53,10 +53,12 @@ pub fn check_seen(program: &Program, types_of_givens: &[Term]) -> (Checked, Seen
 }
 
 /// `finding` of the `up` run with the domain of its misfit one level down, where the program
-/// wrote it; the argument is a type already. No domain when it has nothing one level down.
+/// wrote it, and its argument marked a type, which it is. No domain when it has nothing one level
+/// down.
 fn domain_as_written(mut finding: Finding) -> Finding {
     if let Some(misfit) = &mut finding.misfit {
         misfit.domain = misfit.domain.take().and_then(|d| lower_normal_form(&d));
+        misfit.left_is_type = true;
     }
     finding
 }

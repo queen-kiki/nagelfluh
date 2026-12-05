@@ -32,7 +32,7 @@ pub use fold::{Fold, MAX_UNROLL, Nat, NatTree, fold, fold_fn, nat_fn, nat_tree};
 pub use function_type::{arrow, cod, dom};
 pub use label::{field, get, get_at};
 pub use level::levels;
-pub use lift::lift;
+pub use lift::{lift, lower_normal_form};
 pub use literal::{BaseType, Literal, LiteralKind, base_type, literal};
 pub use named::{Named, named};
 pub use number::{IntType, Number, NumberValue, int_type, is_whole, num_type, number};

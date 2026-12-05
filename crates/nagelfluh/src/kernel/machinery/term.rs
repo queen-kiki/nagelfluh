@@ -52,9 +52,13 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
         None
     }
 
-    /// This atom one level down; `None` when it has none.
-    fn lower(&self, _children: &Self::Children) -> Option<Term> {
-        None
+    /// This atom one level down; `None` when it has none. An atom that lifts to itself lowers to
+    /// itself.
+    fn lower(&self, children: &Self::Children) -> Option<Term> {
+        match self.lift(children) {
+            None => Some(Term::new(self.clone(), children.clone())),
+            Some(_) => None,
+        }
     }
 
     /// The part of this atom within `domain` when neither equality nor `holds` decides it.
@@ -70,6 +74,22 @@ pub trait Symbol: PartialEq + Clone + Debug + Send + Sync + 'static {
     /// Whether this atom covers the run `run` beyond one atom.
     fn covers_run(&self, _children: &Self::Children, _run: &[Term]) -> bool {
         false
+    }
+
+    /// When this atom covers a run atom by atom, each within some `T` (a run type `T*`): `T`.
+    fn run_content(&self, _children: &Self::Children) -> Option<Term> {
+        None
+    }
+
+    /// When this atom is a universe, every run of atoms on one level (`Atom@n*`): that level.
+    fn universe_level(&self, _children: &Self::Children) -> Option<u32> {
+        None
+    }
+
+    /// Whether the values of this atom are all on a level or none are, so `on_level` decides
+    /// it: an atom that covers no runs.
+    fn level_pure(&self, children: &Self::Children) -> bool {
+        !self.covers_run(children, &[])
     }
 
     /// Whether this atom is on level `level`.
@@ -98,6 +118,9 @@ trait AnyNode: Any + Debug + Send + Sync {
     fn part_within(&self, domain: &Term) -> AtomPart;
     fn holds(&self, other: &Term) -> bool;
     fn covers_run(&self, run: &[Term]) -> bool;
+    fn run_content(&self) -> Option<Term>;
+    fn universe_level(&self) -> Option<u32>;
+    fn level_pure(&self) -> bool;
     fn on_level(&self, level: u32) -> bool;
     fn levels(&self, into: &mut BTreeSet<u32>);
 }
@@ -141,6 +164,18 @@ impl<S: Symbol> AnyNode for Node<S> {
 
     fn covers_run(&self, run: &[Term]) -> bool {
         self.sym.covers_run(&self.children, run)
+    }
+
+    fn run_content(&self) -> Option<Term> {
+        self.sym.run_content(&self.children)
+    }
+
+    fn universe_level(&self) -> Option<u32> {
+        self.sym.universe_level(&self.children)
+    }
+
+    fn level_pure(&self) -> bool {
+        self.sym.level_pure(&self.children)
     }
 
     fn on_level(&self, level: u32) -> bool {
@@ -209,6 +244,24 @@ impl Term {
 
     pub fn covers_run(&self, run: &[Term]) -> bool {
         self.0.covers_run(run)
+    }
+
+    /// Whether this atom stands for runs of any length (a universe, a run type): it covers the
+    /// empty run.
+    pub fn covers_runs(&self) -> bool {
+        self.covers_run(&[])
+    }
+
+    pub fn run_content(&self) -> Option<Term> {
+        self.0.run_content()
+    }
+
+    pub fn universe_level(&self) -> Option<u32> {
+        self.0.universe_level()
+    }
+
+    pub fn level_pure(&self) -> bool {
+        self.0.level_pure()
     }
 
     pub fn on_level(&self, level: u32) -> bool {

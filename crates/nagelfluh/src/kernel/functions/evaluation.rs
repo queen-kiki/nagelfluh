@@ -22,7 +22,7 @@ use crate::kernel::{
     label::{field, get_reported},
     level::levels,
     lift::{lift, lower_normal_form},
-    program::Program,
+    program::{Program, Written},
     project::project_reported,
     sum::{nothing, sum},
     term::Term,
@@ -33,9 +33,9 @@ use crate::kernel::{
 /// of a program whose result is too large to compute.
 pub const MAX_APPLICATIONS: usize = 10_000;
 
-/// The most applications the steps of unrolled loops may make, nested loops together. Their own
-/// budget: `MAX_UNROLL` already bounds the steps, and a loop of loops is work the program asks
-/// for, not a runaway evaluation.
+/// The most applications the steps of `fold` may make, nested folds together. Their own budget:
+/// the folded term bounds the steps (a `nat` chain at most `MAX_UNROLL`), and a fold of folds is
+/// work the program asks for, not a runaway evaluation.
 pub const MAX_UNROLLED_APPLICATIONS: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -62,7 +62,7 @@ pub enum EvalError {
 struct Budget {
     left: usize,
     unrolled_left: usize,
-    /// Nesting of unrolled loops being stepped.
+    /// Nesting of folds being stepped.
     unrolling: u32,
     ran_out: bool,
 }
@@ -123,7 +123,7 @@ pub(in crate::kernel) fn spend_application() -> Result<(), EvalError> {
     }
 }
 
-/// Runs `work`, the steps of an unrolled loop, spending from the budget of unrolling.
+/// Runs `work`, the steps of a `fold`, spending from the budget of unrolling.
 pub(in crate::kernel) fn unrolling<T>(work: impl FnOnce() -> T) -> T {
     let change = |by: i64| {
         if let Some(mut budget) = BUDGET.get() {
@@ -179,7 +179,7 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
             inner.push(one(bound)?);
             value(body, &inner)
         }
-        Program::At(place, inside) => at_place(Some(*place), || {
+        Program::At(Written(place), inside) => at_place(Some(*place), || {
             let value = one(inside)?;
             see(*place, &value);
             Ok(value)
@@ -190,7 +190,7 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
             scope,
         } => {
             let written_at = match &**domain {
-                Program::At(place, _) => Some(*place),
+                Program::At(Written(place), _) => Some(*place),
                 _ => None,
             };
             let domain = one(domain)?;

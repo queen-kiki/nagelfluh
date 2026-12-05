@@ -65,7 +65,7 @@ pub(in crate::kernel) fn lift_normal_form(term: &Term) -> Term {
 }
 
 /// A normal form one level down, atom by atom; `None` when an atom has nothing one level down.
-pub(in crate::kernel) fn lower_normal_form(term: &Term) -> Option<Term> {
+pub fn lower_normal_form(term: &Term) -> Option<Term> {
     let words = alternatives(term)
         .iter()
         .map(|word| word.iter().map(Term::lower_atom).collect())

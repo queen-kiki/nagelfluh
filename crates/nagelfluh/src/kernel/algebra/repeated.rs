@@ -45,9 +45,25 @@ impl Symbol for Repeated {
         Some(repeated(&lower_normal_form(content)?))
     }
 
-    /// Every atom of the run on its own within `T`.
+    /// Every atom of the run on its own within `T`. A run type `S*` in the run stands for runs
+    /// of atoms of `S`, so it is covered also when `S` is within `T`: `S*` within `T*`.
     fn covers_run(&self, content: &Term, run: &[Term]) -> bool {
-        run.iter().all(|atom| within(atom, content))
+        run.iter().all(|atom| {
+            within(atom, content)
+                || atom
+                    .get::<Repeated>()
+                    .is_some_and(|(Repeated, inner)| within(inner, content))
+        })
+    }
+
+    fn run_content(&self, content: &Term) -> Option<Term> {
+        Some(content.clone())
+    }
+
+    /// `Atom@n*` is the universe of the atoms on level `n`.
+    fn universe_level(&self, content: &Term) -> Option<u32> {
+        let (atom, ()) = content.get::<Atom>()?;
+        atom.level
     }
 
     /// When every atom of `T` is.

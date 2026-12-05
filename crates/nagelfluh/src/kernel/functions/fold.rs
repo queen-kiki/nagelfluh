@@ -18,7 +18,7 @@ use crate::kernel::{
     findings::{Applied, FindingKind, active, record, report_application},
     fitting::part,
     level::levels,
-    lift::lift_normal_form,
+    lift::{lift_normal_form, lower_normal_form},
     literal::{BaseType, Literal},
     named::{Named, named},
     number::{IntType, Number, int_type, num_type},
@@ -52,6 +52,11 @@ impl Symbol for Fold {
 
     fn lift(&self, held: &Vec<Term>) -> Option<Term> {
         (!held.is_empty()).then(|| Term::new(Fold, held.iter().map(lift_normal_form).collect()))
+    }
+
+    fn lower(&self, held: &Vec<Term>) -> Option<Term> {
+        let lowered: Option<Vec<Term>> = held.iter().map(lower_normal_form).collect();
+        Some(Term::new(Fold, lowered?))
     }
 
     fn levels(&self, held: &Vec<Term>, into: &mut BTreeSet<u32>) {

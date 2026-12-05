@@ -3,10 +3,11 @@
 //! In the model an intersection. Computed per alternative `u` of `X` and `d` of `D`:
 //!
 //! 1. `d` covers `lift u`: all of `u`.
-//! 2. `lift u` covers `d`: `d` one level down, when every atom of `u` is the one value below its
-//!    lift (`lift_is_own`; not an unknown, which asks `part_within` in rule 3).
+//! 2. `lift u` covers `d`: `d` one level down.
 //!    A domain alternative that is one universe, not covering the argument's: nothing, or `()`
 //!    when the argument is made of universes (`against_universe`).
+//!    A domain alternative that is one run type `T*`: each atom of `u` within `T`
+//!    (`each_atom_within`).
 //!    A universe of the argument whose level the domain alternative does not reach stands for
 //!    its empty run only (`universes_as_empty_runs`).
 //! 3. Same length, no atom covering runs: position by position, the narrower of the two atoms
@@ -21,16 +22,12 @@
 //! In rules 2 and 3 a piece of the domain is covered or held by a lifted atom, so it sits on
 //! level 1 or above and has a `lower`; where `lower` gives nothing anyway, rule 4 applies.
 //! Knows the alternatives view and the hooks `lift`, `lower`, `holds`, `covers_run`,
-//! `part_within`; of the kinds of atom holes (all of the argument, whatever the domain), boxes (`level_pure`), universes (`against_universe`) and
-//! run types (`each_atom_within`).
+//! `run_content`, `universe_level`, `level_pure` and `part_within`; no kind of atom.
 
 use crate::kernel::{
     alternatives::{
         AlgebraError, Alternative, Former, alternatives, covers, from_alternatives, push_new,
     },
-    atom::Atom,
-    boxed::Boxed,
-    repeated::Repeated,
     term::Term,
 };
 
@@ -101,20 +98,20 @@ pub(in crate::kernel) fn word_part(word: &[Term], piece: &[Term]) -> WordPart {
         };
     }
     if let [universe] = piece
-        && covers_runs(universe)
+        && universe.covers_runs()
         && let Some(found) = against_universe(word, &lifted, universe)
     {
         return found;
     }
     if let [run_type] = piece
-        && let Some((Repeated, content)) = run_type.get::<Repeated>()
+        && let Some(content) = run_type.run_content()
     {
-        return each_atom_within(word, content);
+        return each_atom_within(word, &content);
     }
     if let Some(found) = universes_as_empty_runs(word, &lifted, piece) {
         return found;
     }
-    if lifted.iter().chain(piece).any(covers_runs) {
+    if lifted.iter().chain(piece).any(Term::covers_runs) {
         return WordPart::Unknown;
     }
     if word.len() != piece.len() {
@@ -144,46 +141,24 @@ fn each_atom_within(word: &[Term], content: &Term) -> WordPart {
     WordPart::Words(words)
 }
 
-fn covers_runs(atom: &Term) -> bool {
-    atom.covers_run(&[])
-}
-
-/// An atom whose values are all on a level or none are, so `on_level` decides a universe: an
-/// atom that covers no runs, and for a box every atom inside likewise (a box may hold a
-/// universe, whose empty run is on every level).
-fn level_pure(atom: &Term) -> bool {
-    match atom.get::<Boxed>() {
-        Some((Boxed, inside)) => inside.iter().all(level_pure),
-        None => !covers_runs(atom),
-    }
-}
-
-fn universe_level(atom: &Term) -> Option<u32> {
-    let (Repeated, content) = atom.get::<Repeated>()?;
-    let (Atom { level: Some(level) }, ()) = content.get::<Atom>()? else {
-        return None;
-    };
-    Some(*level)
-}
-
 /// An argument alternative, not covered, against a domain that is one universe `Atom@(n+1)*`. A
 /// level-pure atom off level n + 1 has no value on it: nothing fits. A universe of the argument
 /// off the level can only stand for its empty run: when every other atom is level-pure and on
 /// the level, the part is the word without those universes. Else unknown (`None`).
 fn against_universe(word: &[Term], lifted: &[Term], universe: &Term) -> Option<WordPart> {
-    let level = universe_level(universe)?;
+    let level = universe.universe_level()?;
     if lifted
         .iter()
-        .any(|atom| level_pure(atom) && !atom.on_level(level))
+        .any(|atom| atom.level_pure() && !atom.on_level(level))
     {
         return Some(WordPart::Words(Vec::new()));
     }
     let mut rest = Vec::new();
     for (atom, lifted) in word.iter().zip(lifted) {
-        if covers_runs(lifted) && !lifted.on_level(level) {
+        if lifted.covers_runs() && !lifted.on_level(level) {
             continue;
         }
-        if !level_pure(lifted) {
+        if !lifted.level_pure() {
             return None;
         }
         rest.push(atom.clone());
@@ -195,11 +170,12 @@ fn against_universe(word: &[Term], lifted: &[Term], universe: &Term) -> Option<W
 /// run there, when `piece` covers no runs and is level-pure: the part is that of the word
 /// without it. `None` when no universe can be dropped so.
 fn universes_as_empty_runs(word: &[Term], lifted: &[Term], piece: &[Term]) -> Option<WordPart> {
-    if !piece.iter().all(level_pure) {
+    if !piece.iter().all(Term::level_pure) {
         return None;
     }
     let empty_only = |atom: &Term| {
-        universe_level(atom).is_some_and(|level| !piece.iter().any(|p| p.on_level(level)))
+        atom.universe_level()
+            .is_some_and(|level| !piece.iter().any(|p| p.on_level(level)))
     };
     if !lifted.iter().any(empty_only) {
         return None;

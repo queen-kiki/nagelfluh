@@ -97,10 +97,9 @@ fn labelled<'a>(atom: &'a Term, name: &str, level: Option<u32>) -> Option<&'a [T
 /// An atom covering runs (a universe), or a box that starts with one: either may stand for a
 /// box with any label.
 fn may_hide_label(atom: &Term) -> bool {
-    let covers_runs = |atom: &Term| atom.covers_run(&[]);
-    covers_runs(atom)
+    atom.covers_runs()
         || atom
             .get::<Boxed>()
             .and_then(|(Boxed, inside)| inside.first())
-            .is_some_and(covers_runs)
+            .is_some_and(Term::covers_runs)
 }

@@ -71,7 +71,7 @@ fn beside(
     argument: &Term,
 ) -> Result<Applied, EvalError> {
     let words = alternatives(argument);
-    if let Some(alternative) = words.iter().position(|w| w.iter().any(covers_runs)) {
+    if let Some(alternative) = words.iter().position(|w| w.iter().any(Term::covers_runs)) {
         return Err(EvalError::CannotCut { alternative });
     }
     let rest_domain = row_domain(rest)?;
@@ -137,11 +137,6 @@ fn at_least_as_large(
                 Ok(applied)
             }),
     )
-}
-
-/// An atom standing for runs of any length (a universe).
-fn covers_runs(atom: &Term) -> bool {
-    atom.covers_run(&[])
 }
 
 /// The domain of a row of functions: the tuple of their domains.

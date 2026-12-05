@@ -12,7 +12,7 @@ use crate::kernel::{
     evaluation::{EvalError, spend_application},
     findings::Applied,
     level::levels,
-    lift::lift_normal_form,
+    lift::{lift_normal_form, lower_normal_form},
     named::named,
     sum::sum,
     term::{Symbol, Term},
@@ -36,6 +36,11 @@ impl Symbol for Within {
 
     fn lift(&self, held: &Vec<Term>) -> Option<Term> {
         (!held.is_empty()).then(|| Term::new(Within, held.iter().map(lift_normal_form).collect()))
+    }
+
+    fn lower(&self, held: &Vec<Term>) -> Option<Term> {
+        let lowered: Option<Vec<Term>> = held.iter().map(lower_normal_form).collect();
+        Some(Term::new(Within, lowered?))
     }
 
     fn levels(&self, held: &Vec<Term>, into: &mut BTreeSet<u32>) {

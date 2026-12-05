@@ -14,7 +14,7 @@ use crate::kernel::{
     evaluation::{EvalError, evaluate, with_budget},
     findings::quietly,
     fitting::{AtomPart, part},
-    lift::lift_normal_form,
+    lift::{lift_normal_form, lower_normal_form},
     program::{Place, Program, Scope, Written},
     sum::nothing,
     term::{Symbol, Term},
@@ -74,7 +74,7 @@ impl Closure {
             body: Arc::new(self.body.up()),
             arguments: Some(self.domain.clone()),
             scope: self.scope.clone(),
-            domain_written_at: self.domain_written_at.clone(),
+            domain_written_at: self.domain_written_at,
         }
     }
 
@@ -101,6 +101,15 @@ impl Closure {
         })
         .unwrap_or(false)
     }
+
+    /// Whether `narrower` is this function on a narrower domain: the same body, its domain
+    /// within this one. Every step of `narrower` is then a step of this closure (`graph_mono` in
+    /// `ReducedCore.lean`). A lifted closure may take less than its domain says [9.15], so when
+    /// this one is lifted, `narrower` must be lifted too.
+    fn holds_as_restriction(&self, narrower: &Closure) -> bool {
+        let comparable = self.arguments.is_none() || narrower.arguments.is_some();
+        comparable && self.body == narrower.body && within(&narrower.domain, &self.domain)
+    }
 }
 
 impl Symbol for Closure {
@@ -114,13 +123,27 @@ impl Symbol for Closure {
         Some(Term::new(self.lifted(), ()))
     }
 
+    /// This closure one level down: domain lowered, body `down`; what a lift made, lowered
+    /// again, is what was lifted.
+    fn lower(&self, _: &()) -> Option<Term> {
+        let lowered = Closure {
+            domain: lower_normal_form(&self.domain)?,
+            body: Arc::new(self.body.down()?),
+            arguments: None,
+            scope: self.scope.clone(),
+            domain_written_at: self.domain_written_at,
+        };
+        Some(Term::new(lowered, ()))
+    }
+
     /// Whether the kernel can show that the closure `other` is within this one; `false` means
-    /// "not shown", never "shown not to be". Beyond equality it shows one case: this closure is
-    /// an arrow (`holds_as_arrow`).
+    /// "not shown", never "shown not to be". Beyond equality it shows two cases: `other` is this
+    /// closure on a narrower domain (`holds_as_restriction`), or this closure is an arrow
+    /// (`holds_as_arrow`).
     fn holds(&self, _: &(), other: &Term) -> bool {
-        other
-            .get::<Closure>()
-            .is_some_and(|(narrower, ())| self.holds_as_arrow(narrower))
+        other.get::<Closure>().is_some_and(|(narrower, ())| {
+            self.holds_as_restriction(narrower) || self.holds_as_arrow(narrower)
+        })
     }
 
     /// Against a closure `domain` the kernel cannot show `lift self` within: they share nothing

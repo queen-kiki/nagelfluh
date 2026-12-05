@@ -29,8 +29,12 @@ impl Symbol for Atom {
         self.level.map(|level| atom_at(level + 1))
     }
 
+    /// `Atom`, on no level, is its own lower, as it is its own lift.
     fn lower(&self, _: &()) -> Option<Term> {
-        Some(atom_at(self.level?.checked_sub(1)?))
+        match self.level {
+            None => Some(atom_any()),
+            Some(level) => Some(atom_at(level.checked_sub(1)?)),
+        }
     }
 
     fn holds(&self, _: &(), other: &Term) -> bool {

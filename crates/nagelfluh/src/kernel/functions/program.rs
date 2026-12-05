@@ -12,16 +12,19 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use crate::kernel::{lift::lift_normal_form, term::Term};
+use crate::kernel::{
+    lift::{lift_normal_form, lower_normal_form},
+    term::Term,
+};
 
 /// Where in a program a finding is: an identifier chosen by whoever builds the program (the
 /// parser maps it to a span; tests use integers). The kernel only compares and returns it.
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash, PartialOrd, Ord)]
 pub struct Place(pub u32);
 
-/// How a program was written, kept for printing it back: equality ignores it, so programs that
-/// differ only in it are the same program.
-#[derive(Clone, Debug)]
+/// How a program was written, kept for printing it back and for reporting where: equality
+/// ignores it, so programs that differ only in it are the same program.
+#[derive(Clone, Copy, Debug)]
 pub struct Written<T>(pub T);
 
 impl<T> PartialEq for Written<T> {
@@ -95,8 +98,9 @@ pub enum Program {
         scope: Scope,
     },
     /// `program`, written at `place`: what is found while evaluating it, outside any nearer
-    /// place and outside the bodies of the functions it applies, is reported there.
-    At(Place, Arc<Program>),
+    /// place and outside the bodies of the functions it applies, is reported there. The place
+    /// is `Written`: functions written alike in two places are one function.
+    At(Written<Place>, Arc<Program>),
 }
 
 impl Program {
@@ -125,7 +129,7 @@ impl Program {
 
     /// `program` at `place`.
     pub fn at(place: u32, program: Program) -> Program {
-        Program::At(Place(place), Arc::new(program))
+        Program::At(Written(Place(place)), Arc::new(program))
     }
 
     /// `function argument`.
@@ -137,6 +141,10 @@ impl Program {
     /// every lambda domain lifted by lifting the program that computes it, the fixed levels of a
     /// label and of a lookup by level one up, nothing else changed.
     pub fn up(&self) -> Program {
+        crate::kernel::eval::deep(|| self.raised())
+    }
+
+    fn raised(&self) -> Program {
         let up = |p: &Arc<Program>| Arc::new(p.up());
         match self {
             Program::Variable(index) => Program::Variable(*index),
@@ -180,6 +188,60 @@ impl Program {
             },
             Program::At(place, inside) => Program::At(*place, up(inside)),
         }
+    }
+
+    /// `up` undone: every constant lowered, captured values too, every lambda domain lowered by
+    /// lowering the program that computes it, the fixed levels of a label and of a lookup by
+    /// level one down. `None` where a part has nothing one level down.
+    pub fn down(&self) -> Option<Program> {
+        crate::kernel::eval::deep(|| self.lowered())
+    }
+
+    fn lowered(&self) -> Option<Program> {
+        let down = |p: &Arc<Program>| p.down().map(Arc::new);
+        let all = |parts: &[Program]| parts.iter().map(Program::down).collect::<Option<Vec<_>>>();
+        Some(match self {
+            Program::Variable(index) => Program::Variable(*index),
+            Program::Constant(term) => Program::Constant(lower_normal_form(term)?),
+            Program::Captured { value, name } => Program::Captured {
+                value: lower_normal_form(value)?,
+                name: name.clone(),
+            },
+            Program::Tuple(parts) => Program::Tuple(all(parts)?),
+            Program::Sum(parts) => Program::Sum(all(parts)?),
+            Program::Boxed(inside) => Program::Boxed(down(inside)?),
+            Program::Lift(inside) => Program::Lift(down(inside)?),
+            Program::Project(inside, position) => Program::Project(down(inside)?, *position),
+            Program::Get(inside, name) => Program::Get(down(inside)?, name.clone()),
+            Program::GetAt(inside, name, level) => {
+                Program::GetAt(down(inside)?, name.clone(), level.checked_sub(1)?)
+            }
+            Program::Field {
+                name,
+                content,
+                unlevelled,
+            } => Program::Field {
+                name: name.clone(),
+                content: down(content)?,
+                unlevelled: unlevelled.checked_sub(1)?,
+            },
+            Program::Apply(function, argument) => Program::Apply(down(function)?, down(argument)?),
+            Program::Define { value, body, name } => Program::Define {
+                value: down(value)?,
+                body: down(body)?,
+                name: name.clone(),
+            },
+            Program::Lambda {
+                domain,
+                body,
+                scope,
+            } => Program::Lambda {
+                domain: down(domain)?,
+                body: down(body)?,
+                scope: scope.clone(),
+            },
+            Program::At(place, inside) => Program::At(*place, down(inside)?),
+        })
     }
 
     /// The program with every place taken out: what a module offers, so that findings in its
@@ -238,7 +300,7 @@ impl Program {
     /// gives the value itself. Also whether the whole program's value is.
     pub fn places_without_inputs(&self) -> (bool, BTreeSet<Place>) {
         let mut places = BTreeSet::new();
-        let mentioned = crate::kernel::eval::deep(|| self.mentioned(&mut Vec::new(), &mut places));
+        let mentioned = self.mentioned(&mut Vec::new(), &mut places);
         (mentioned.is_empty(), places)
     }
 
@@ -246,6 +308,10 @@ impl Program {
     /// `known` says of each variable bound around it, innermost last, whether its value is.
     /// Adds the places of it that depend on none to `places`.
     fn mentioned(&self, known: &mut Vec<bool>, places: &mut BTreeSet<Place>) -> BTreeSet<usize> {
+        crate::kernel::eval::deep(|| self.depends_on(known, places))
+    }
+
+    fn depends_on(&self, known: &mut Vec<bool>, places: &mut BTreeSet<Place>) -> BTreeSet<usize> {
         let unknown = |index: &usize, known: &[bool]| {
             known
                 .len()
@@ -298,7 +364,7 @@ impl Program {
                 known.pop();
                 all(&mut [domain, inside(body)].into_iter())
             }
-            Program::At(place, inside) => {
+            Program::At(Written(place), inside) => {
                 let mentioned = inside.mentioned(known, places);
                 if mentioned.is_empty() {
                     places.insert(*place);
@@ -310,6 +376,10 @@ impl Program {
 
     /// Whether the variable `index`, counted from outside this program, occurs in it.
     pub fn mentions(&self, index: usize) -> bool {
+        crate::kernel::eval::deep(|| self.occurs(index))
+    }
+
+    fn occurs(&self, index: usize) -> bool {
         match self {
             Program::Variable(k) => *k == index,
             Program::Constant(_) | Program::Captured { .. } => false,
@@ -534,7 +604,7 @@ impl Display for Program {
             Program::Apply(function, argument) => write!(f, "({function}) ({argument})"),
             Program::Define { value, body, name } => write!(f, "{} = {value}; {body}", name.0),
             Program::Lambda { domain, body, .. } => write!(f, "(:: {domain}) => {body}"),
-            Program::At(place, inside) => write!(f, "@{}({inside})", place.0),
+            Program::At(Written(place), inside) => write!(f, "@{}({inside})", place.0),
         }
     }
 }
