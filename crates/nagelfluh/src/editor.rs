@@ -40,6 +40,8 @@ use crate::{
 pub const RESULT: &str = "result";
 /// The keys of input nodes start so: `given p`. A name cannot hold a space.
 pub const GIVEN: &str = "given ";
+/// The name of a hole that is neither an argument nor after a label.
+const HOLE_NAME: &str = "_";
 /// The name a probe's own inputs are bound to, numbered when the program defines it.
 const PROBE_INPUTS: &str = "probe_inputs";
 /// Longest text an expression row shows; a node shows its whole text.
@@ -109,7 +111,21 @@ pub struct EditorNode {
     pub outlets: Vec<String>,
     /// For an application of a sum of functions: each alternative. Empty for one.
     pub alternatives: Vec<Alternative>,
+    /// The holes of a definition's value, in the order written; empty for any other node.
+    pub holes: Vec<Hole>,
 }
+
+/// A hole of a definition's value: the parameter it is an argument for, the label written
+/// before it, `WHOLE_HOLE` when it is the whole value, else `HOLE`; and the type expected,
+/// when known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hole {
+    pub name: String,
+    pub ty: String,
+}
+
+/// The name of the hole that is a definition's whole value.
+pub const WHOLE_HOLE: &str = "value";
 
 /// An alternative of a function that is a sum: its domain, and whether it takes the type of
 /// the argument it is applied to.
@@ -590,6 +606,7 @@ impl Builder<'_> {
                     labels: record_labels(&type_of, &self.type_names),
                     outlets: Vec::new(),
                     alternatives: Vec::new(),
+                    holes: Vec::new(),
                 }
             })
             .collect()
@@ -737,6 +754,7 @@ impl Builder<'_> {
             (false, Some(_)) => self.outlets(&written.key, &labels),
             _ => Vec::new(),
         };
+        let holes = self.holes(&value.span, &inputs, &written.type_of);
         EditorNode {
             key: written.key.clone(),
             title,
@@ -759,7 +777,30 @@ impl Builder<'_> {
             labels,
             outlets,
             alternatives,
+            holes,
         }
+    }
+
+    /// The holes written in the value at `span`, whose rows are `rows`, of type `type_of`.
+    fn holes(&self, span: &Span, rows: &[InputRow], type_of: &Term) -> Vec<Hole> {
+        let within = self
+            .outline
+            .holes
+            .iter()
+            .filter(|h| span.contains(&h.start));
+        let hole = |at: &Span| match at == span {
+            true => Hole {
+                name: WHOLE_HOLE.to_owned(),
+                ty: self.shown(type_of),
+            },
+            false => argument_hole(rows, at).unwrap_or_else(|| Hole {
+                name: label_before(self.source, at.start)
+                    .unwrap_or(HOLE_NAME)
+                    .to_owned(),
+                ty: String::new(),
+            }),
+        };
+        within.map(hole).collect()
     }
 
     /// The node of an application nested in an argument, keyed `key`, in top-level value
@@ -809,6 +850,7 @@ impl Builder<'_> {
             labels: record_labels(&type_of, &self.type_names),
             outlets: Vec::new(),
             alternatives: index.map_or_else(Vec::new, |i| self.alternatives(call, scope, i)),
+            holes: Vec::new(),
             key,
         }
     }
@@ -1746,6 +1788,32 @@ pub fn declared(ty: &Type) -> String {
             format!("{} -> {}", declared(parameter), declared(result))
         }
     }
+}
+
+/// The hole at `at` as an argument of the rows `rows` or of an application nested in them.
+fn argument_hole(rows: &[InputRow], at: &Span) -> Option<Hole> {
+    rows.iter().find_map(|row| match (&row.nested, &row.feed) {
+        (Some(nested), _) => argument_hole(&nested.inputs, at),
+        (None, Feed::Missing) if row.span.as_ref() == Some(at) => Some(Hole {
+            name: row.name.clone(),
+            ty: row.ty.clone(),
+        }),
+        (None, _) => None,
+    })
+}
+
+/// The label written right before `at` in `source`, as in `(camera: _)`.
+fn label_before(source: &str, at: usize) -> Option<&str> {
+    let before = source[..at].trim_end().strip_suffix(':')?;
+    if before.ends_with(':') {
+        return None;
+    }
+    let before = before.trim_end();
+    let start = before
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    let label = &before[start..];
+    (!label.is_empty()).then_some(label)
 }
 
 /// `text`, cut at `MAX_TEXT` characters.

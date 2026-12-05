@@ -16,7 +16,8 @@ use crate::{
     editor::{NESTED, RESULT, editor_graph},
     host::Host,
     kernel::{
-        Builtin, Closure, Identities, Term, alternatives, apply as applied, dom, get, unknowns,
+        Builtin, Closure, Identities, Term, alternatives, anything, apply as applied, dom, get,
+        unknowns,
     },
     parse::{
         ArgumentForm, Call, Outline, OutlineDefinition, OutlineValue, SyntaxError,
@@ -92,6 +93,16 @@ pub enum Edit {
         from: String,
         source: String,
     },
+    /// Hole `hole` of the value of `definition` (or the result), counted in the order
+    /// written, becomes the name of `source`, which is moved up when written after it.
+    Fill {
+        definition: String,
+        hole: usize,
+        source: String,
+    },
+    /// The file states the input `label` of type `ty` in its `open given (..)`, written when
+    /// it has none; the module a type `m.T` names is used.
+    Given { label: String, ty: String },
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -122,6 +133,8 @@ pub enum EditError {
     NoFirstArgument(String),
     #[error("{0} has no default")]
     NoDefault(String),
+    #[error("{definition} has no hole {hole}")]
+    NoHole { definition: String, hole: usize },
     #[error("{name} is read {times} times, not once")]
     NotReadOnce { name: String, times: usize },
 }
@@ -181,6 +194,12 @@ pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError
             from,
             source: with,
         } => replace(source, definition, from, with)?,
+        Edit::Fill {
+            definition,
+            hole,
+            source: from,
+        } => fill(source, definition, *hole, from)?,
+        Edit::Given { label, ty } => given(source, &outline, label, ty)?,
     };
     parses_as_before(source, &edited, host)?;
     Ok(edited)
@@ -480,7 +499,7 @@ fn default_knob(ty: &Type, default: Option<&ModuleValue>) -> String {
 /// there is exactly one, else a hole; another function's a hole each.
 fn arguments_for(source: &str, value: &Term, host: &Host) -> Vec<String> {
     let Some(parameters) = declared_parameters(value) else {
-        return vec![HOLE.to_owned(); arity(value)];
+        return blank_arguments(value);
     };
     let constant = value
         .get::<Builtin>()
@@ -498,24 +517,37 @@ fn arguments_for(source: &str, value: &Term, host: &Host) -> Vec<String> {
         .collect()
 }
 
-/// How many arguments a function takes one after another: applied to an unknown of its domain
-/// until it gives no function.
-fn arity(value: &Term) -> usize {
+/// The arguments a function takes one after another, written blank: applied to an unknown of
+/// its domain until it gives no function. A domain with no unknowns, as of `x => e` written
+/// without one, takes anything. A record is written with a hole per label.
+fn blank_arguments(value: &Term) -> Vec<String> {
     let mut identities = Identities::new();
     let mut function = value.clone();
-    let mut count = 0;
-    while count < MOST_PARAMETERS && is_function(&function) {
-        let next = dom(&function)
-            .ok()
-            .and_then(|d| unknowns(&d, &mut identities).ok())
+    let mut blanks = Vec::new();
+    while blanks.len() < MOST_PARAMETERS && is_function(&function) {
+        let domain = dom(&function).ok();
+        blanks.push(domain.as_ref().map_or_else(|| HOLE.to_owned(), blank));
+        let next = domain
+            .map(|d| unknowns(&d, &mut identities).unwrap_or_else(|_| anything()))
             .and_then(|argument| applied(&function, &argument).ok());
-        count += 1;
         match next {
             Some(next) => function = next,
             None => break,
         }
     }
-    count
+    blanks
+}
+
+/// A value of the type `domain` written blank: a record as its labels with holes, else a hole.
+fn blank(domain: &Term) -> String {
+    let labels = crate::host::labels(domain);
+    match labels.is_empty() {
+        true => HOLE.to_owned(),
+        false => {
+            let fields: Vec<String> = labels.iter().map(|l| format!("{l}: {HOLE}")).collect();
+            format!("({})", fields.join(", "))
+        }
+    }
 }
 
 fn is_function(value: &Term) -> bool {
@@ -704,16 +736,7 @@ fn used(source: &str, module: &str) -> String {
 
 /// `source` with `use module;` after its other `use` lines, or else after its header comment.
 fn with_use(source: &str, outline: &Outline, module: &str) -> String {
-    match outline.uses.last() {
-        Some(last) => {
-            let end = last.statement_span.end;
-            replaced(source, end..end, &format!("\nuse {module};"))
-        }
-        None => {
-            let at = after_header(source);
-            replaced(source, at..at, &format!("use {module};\n"))
-        }
-    }
+    with_statement(source, outline, &format!("use {module};"))
 }
 
 /// Where the file's header ends: after its leading comment lines and the blank lines after
@@ -795,4 +818,64 @@ fn replace(source: &str, definition: &str, from: &str, with: &str) -> Result<Str
         edited.replace_range(span, with);
     }
     Ok(edited)
+}
+
+/// Hole `hole` of the value of `definition` as the name `from`.
+fn fill(source: &str, definition: &str, hole: usize, from: &str) -> Result<String, EditError> {
+    let written = definition.split(WITHIN).next().unwrap_or(definition);
+    let source = defined_before(source, from, written)?;
+    let outline = outline(&source);
+    let value = value_of(&outline, definition)?.span.clone();
+    let mut holes = outline.holes.iter().filter(|h| value.contains(&h.start));
+    let no_hole = || EditError::NoHole {
+        definition: definition.into(),
+        hole,
+    };
+    let span = holes.nth(hole).ok_or_else(no_hole)?.clone();
+    Ok(replaced(&source, span, from))
+}
+
+/// The statement that opens the file's inputs, as the parser writes it before the record.
+const OPEN_GIVEN: &str = "open given";
+
+/// `source` stating the input `label: ty`: added to the last field of its `open given (..)`, or
+/// that statement written after the `use` lines; the module of a type `m.T` used.
+fn given(source: &str, outline: &Outline, label: &str, ty: &str) -> Result<String, EditError> {
+    if outline.definitions.iter().any(|d| d.name == label) {
+        return Err(EditError::Taken(label.into()));
+    }
+    let field = format!("{label}: {ty}");
+    let opened = outline
+        .definitions
+        .iter()
+        .find(|d| d.opened && source[d.statement_span.clone()].starts_with(OPEN_GIVEN));
+    let stated = match opened.and_then(|d| record_end(source, d.statement_span.clone())) {
+        Some(end) => replaced(source, end..end, &format!(", {field}")),
+        None => with_statement(source, outline, &format!("{OPEN_GIVEN} ({field});")),
+    };
+    Ok(match ty.split_once('.') {
+        Some((module, _)) => used(&stated, module),
+        None => stated,
+    })
+}
+
+/// Where the record of the statement at `statement` closes: its last `)`.
+fn record_end(source: &str, statement: Range<usize>) -> Option<usize> {
+    let close = source[statement.clone()].rfind(')')?;
+    Some(statement.start + close)
+}
+
+/// `source` with `statement` on a line of its own after the `use` lines, or else after the
+/// header comment.
+fn with_statement(source: &str, outline: &Outline, statement: &str) -> String {
+    match outline.uses.last() {
+        Some(last) => {
+            let end = last.statement_span.end;
+            replaced(source, end..end, &format!("\n{statement}"))
+        }
+        None => {
+            let at = after_header(source);
+            replaced(source, at..at, &format!("{statement}\n"))
+        }
+    }
 }

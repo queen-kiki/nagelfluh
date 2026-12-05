@@ -734,3 +734,168 @@ fn a_number_is_reset_to_the_default_its_module_declares() {
         Err(error) => assert!(error.to_string().contains("no default"), "{error}"),
     }
 }
+
+#[test]
+fn a_hole_that_is_the_whole_result_is_filled_by_a_definition_written_after() {
+    let source = "use sdf;\nr = 0.5;\nprovide _\n";
+    let filled = apply(
+        source,
+        &Edit::Fill {
+            definition: name("result"),
+            hole: 0,
+            source: name("r"),
+        },
+        &host(),
+    );
+    assert_eq!(filled.as_deref(), Ok("use sdf;\nr = 0.5;\nprovide r\n"));
+}
+
+#[test]
+fn a_definition_written_later_moves_up_to_fill_a_hole() {
+    let source = "a = _;\nb = 0.5;\nprovide a\n";
+    let filled = apply(
+        source,
+        &Edit::Fill {
+            definition: name("a"),
+            hole: 0,
+            source: name("b"),
+        },
+        &host(),
+    );
+    assert_eq!(filled.as_deref(), Ok("b = 0.5;\na = b;\nprovide a\n"));
+}
+
+#[test]
+fn the_second_hole_of_a_record_is_filled_and_named_by_its_label() {
+    let source = "b = 0.5;\na = (camera: _, samples: _);\nprovide a\n";
+    let graph = editor_graph(source, &host()).unwrap();
+    let a = graph.nodes.iter().find(|n| n.key == "a").unwrap();
+    let names: Vec<&str> = a.holes.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["camera", "samples"]);
+    let filled = apply(
+        source,
+        &Edit::Fill {
+            definition: name("a"),
+            hole: 1,
+            source: name("b"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        filled.as_deref(),
+        Ok("b = 0.5;\na = (camera: _, samples: b);\nprovide a\n")
+    );
+}
+
+#[test]
+fn a_hole_that_is_an_argument_is_named_by_its_parameter() {
+    let source = "use sdf;\na = sdf.sphere _ 1.0;\nprovide _\n";
+    let graph = editor_graph(source, &host()).unwrap();
+    let holes = |key: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.key == key)
+            .unwrap()
+            .holes
+            .clone()
+    };
+    let names = |key: &str| holes(key).into_iter().map(|h| h.name).collect::<Vec<_>>();
+    assert_eq!(names("a"), ["pos"]);
+    assert_eq!(names("result"), ["value"]);
+}
+
+#[test]
+fn a_hole_past_the_last_is_refused() {
+    let filled = edited(Edit::Fill {
+        definition: name("gain"),
+        hole: 0,
+        source: name("pos"),
+    });
+    assert_eq!(
+        filled,
+        Err(EditError::NoHole {
+            definition: name("gain"),
+            hole: 0
+        })
+    );
+}
+
+#[test]
+fn an_input_is_stated_in_a_new_open_given_and_its_module_used() {
+    let source = "use sdf;\nprovide _\n";
+    let stated = apply(
+        source,
+        &Edit::Given {
+            label: name("camera"),
+            ty: name("std.math.Vec3"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        stated.as_deref(),
+        Ok("use sdf;\nuse std;\nopen given (camera: std.math.Vec3);\nprovide _\n")
+    );
+}
+
+#[test]
+fn an_input_joins_the_open_given_there_is() {
+    let source = "open given (t: Num);\nprovide t\n";
+    let stated = apply(
+        source,
+        &Edit::Given {
+            label: name("x"),
+            ty: name("Num"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        stated.as_deref(),
+        Ok("open given (t: Num, x: Num);\nprovide t\n")
+    );
+}
+
+#[test]
+fn an_input_already_stated_is_refused() {
+    let source = "open given (t: Num);\nprovide t\n";
+    let stated = apply(
+        source,
+        &Edit::Given {
+            label: name("t"),
+            ty: name("Num"),
+        },
+        &host(),
+    );
+    assert_eq!(stated, Err(EditError::Taken(name("t"))));
+}
+
+#[test]
+fn a_function_whose_first_parameter_has_no_type_is_added_with_a_hole_per_parameter() {
+    let module = "f = shape => (s :: Num) => s;\nprovide (f: f)\n";
+    let host = host().with_source("m", module);
+    let added = apply(
+        "provide _\n",
+        &Edit::Add {
+            callee: name("m.f"),
+        },
+        &host,
+    );
+    assert_eq!(added.as_deref(), Ok("use m;\nf_1 = m.f _ _;\nprovide _\n"));
+}
+
+#[test]
+fn a_parameter_that_is_a_record_is_added_as_its_labels_with_holes() {
+    let module = "g = shape => (s :: (a: Num, b: Num)) => s.a;\nprovide (g: g)\n";
+    let host = host().with_source("m", module);
+    let added = apply(
+        "provide _\n",
+        &Edit::Add {
+            callee: name("m.g"),
+        },
+        &host,
+    );
+    assert_eq!(
+        added.as_deref(),
+        Ok("use m;\ng_1 = m.g _ (a: _, b: _);\nprovide _\n")
+    );
+}
