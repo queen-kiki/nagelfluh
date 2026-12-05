@@ -1041,3 +1041,92 @@ fn a_function_added_inside_a_function_does_not_hide_its_parameter() {
         Ok("shape = x => (function_1 = x_1 => _; _);\nprovide _\n")
     );
 }
+
+#[test]
+fn a_blank_says_what_an_addition_writes_and_writes_nothing() {
+    let source = "provide _\n";
+    let blank = nagelfluh::blank::blank(
+        source,
+        &Edit::Add {
+            callee: name("sdf.sphere"),
+        },
+        &host(),
+    )
+    .unwrap();
+    assert_eq!(blank.value, "sdf.sphere _ _");
+    assert_eq!(blank.uses, ["sdf"]);
+    let names: Vec<&str> = blank.holes.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["pos", "r"]);
+}
+
+#[test]
+fn an_expression_with_the_modules_it_needs_fills_a_hole_at_once() {
+    let source = "open given (p: (Num, Num, Num));\nprovide _\n";
+    let filled = apply(
+        source,
+        &Edit::Uses {
+            modules: vec![name("sdf")],
+            edit: Box::new(Edit::Fill {
+                definition: name("result"),
+                hole: 0,
+                source: name("(sdf.sphere p 1.0)"),
+            }),
+        },
+        &host(),
+    );
+    assert_eq!(
+        filled.as_deref(),
+        Ok("use sdf;\nopen given (p: (Num, Num, Num));\nprovide (sdf.sphere p 1.0)\n")
+    );
+}
+
+#[test]
+fn iterate_is_added_with_a_hole_for_its_count_its_step_and_its_state() {
+    let added = apply(
+        "provide _\n",
+        &Edit::Add {
+            callee: name("iterate"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        added.as_deref(),
+        Ok("iterate_1 = iterate _ _ _;\nprovide _\n")
+    );
+}
+
+#[test]
+fn an_expression_filling_a_hole_moves_up_the_definitions_it_reads() {
+    let source = "shape = x => (t = (_, 1.0); a = 2.0; b = a; t);\nprovide _\n";
+    let filled = apply(
+        source,
+        &Edit::Fill {
+            definition: name("shape>t"),
+            hole: 0,
+            source: name("(mul b a)"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        filled.as_deref(),
+        Ok("shape = x => (a = 2.0; b = a; t = ((mul b a), 1.0); t);\nprovide _\n")
+    );
+}
+
+#[test]
+fn what_a_definition_inside_a_function_reads_is_replaced() {
+    let source = "shape = x => (a = 1.0; b = 2.0; a);\nprovide _\n";
+    let replaced = apply(
+        source,
+        &Edit::Replace {
+            definition: name("shape>result"),
+            from: name("a"),
+            source: name("b"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        replaced.as_deref(),
+        Ok("shape = x => (a = 1.0; b = 2.0; b);\nprovide _\n")
+    );
+}

@@ -600,16 +600,31 @@ fn reached(ast: &Ast, name: &str, into: &mut Vec<Span>) {
 /// Every name written in `source` as a name, as the lexer reads it: definitions, uses,
 /// parameters and names read; not a label (`l: e`) nor a member or label after a dot.
 pub fn names_in(source: &str) -> Vec<String> {
-    let tokens: Vec<Token> = lex::tokens(source).map(|(token, _)| token).collect();
+    names_written(source)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Where `name` is written in `source` as a name, as `names_in` reads names: what binds it
+/// inside `source` is not told apart.
+pub fn written_as(source: &str, name: &str) -> Vec<Span> {
+    let found = names_written(source).into_iter();
+    found.filter(|(n, _)| n == name).map(|(_, at)| at).collect()
+}
+
+/// Each name written as a name in `source`, with where.
+fn names_written(source: &str) -> Vec<(String, Span)> {
+    let tokens: Vec<(Token, Span)> = lex::tokens(source).collect();
     let mut names = Vec::new();
-    for (position, token) in tokens.iter().enumerate() {
+    for (position, (token, at)) in tokens.iter().enumerate() {
         let Token::Name(name) = token else {
             continue;
         };
-        let after_dot = position > 0 && tokens[position - 1] == Token::Dot;
-        let label = tokens.get(position + 1) == Some(&Token::Colon);
+        let after_dot = position > 0 && tokens[position - 1].0 == Token::Dot;
+        let label = tokens.get(position + 1).map(|(t, _)| t) == Some(&Token::Colon);
         if !after_dot && !label {
-            names.push((*name).to_owned());
+            names.push(((*name).to_owned(), at.clone()));
         }
     }
     names

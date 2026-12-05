@@ -16,12 +16,12 @@ use crate::{
     editor::{NESTED, RESULT, editor_graph},
     host::Host,
     kernel::{
-        Builtin, Closure, Identities, Term, alternatives, anything, apply as applied, dom, get,
-        unknowns,
+        Builtin, Closure, Identities, Iterate, Term, alternatives, anything, apply as applied, dom,
+        get, unknowns,
     },
     parse::{
         ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineValue, SyntaxError,
-        core_environment, names_in, outline, parse_file_recovering, print, uses_of,
+        core_environment, names_in, outline, parse_file_recovering, print, uses_of, written_as,
     },
     restructure,
 };
@@ -114,6 +114,11 @@ pub enum Edit {
         definition: String,
         from: String,
         to: String,
+    },
+    /// `edit`, with each of `modules` used first.
+    Uses {
+        modules: Vec<String>,
+        edit: Box<Edit>,
     },
     /// The file states the input `label` of type `ty` in its `open given (..)`, written when
     /// it has none; the module a type `m.T` names is used.
@@ -238,6 +243,10 @@ fn rewritten(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError
             from,
             to,
         } => restructure::rename_label(source, &outline, definition, from, to)?,
+        Edit::Uses { modules, edit } => {
+            let used = modules.iter().fold(source.to_owned(), |s, m| used(&s, m));
+            rewritten(&used, edit, host)?
+        }
         Edit::Inside { function, edit } => {
             let added = rewritten(source, edit, host)?;
             restructure::moved_inside(source, &added, function)?
@@ -450,6 +459,19 @@ fn from_knob(
 /// is, else its statement moved up to just before `target`'s. `target` is a key (`WITHIN`):
 /// inside a function both are definitions of its body. Refused when `from` reads a definition
 /// written from `target` on, which would then come after it.
+/// The source with every definition the value `from` reads written before `target`, each as
+/// `defined_before` writes one, in the order they are written: a value written whole, a name
+/// alone among them.
+fn read_before(source: &str, from: &str, target: &str) -> Result<String, EditError> {
+    let mut names = names_in(from);
+    names.dedup();
+    let written_at = |name: &String| source.find(&format!("{name} =")).unwrap_or(usize::MAX);
+    names.sort_by_key(written_at);
+    names.iter().try_fold(source.to_owned(), |moved, name| {
+        defined_before(&moved, name, target)
+    })
+}
+
 fn defined_before(source: &str, from: &str, target: &str) -> Result<String, EditError> {
     let outline = outline(source);
     let (scope, name) = match target.rsplit_once(WITHIN) {
@@ -502,7 +524,7 @@ fn connect(
     from: &str,
 ) -> Result<String, EditError> {
     let written = definition.split(NESTED).next().unwrap_or(definition);
-    let source = defined_before(source, from, written)?;
+    let source = read_before(source, from, written)?;
     let outline = outline(&source);
     let span = argument_of(&outline, definition, argument)?.span.clone();
     Ok(replaced(&source, span, from))
@@ -587,7 +609,7 @@ fn arguments_for(source: &str, value: &Term, host: &Host) -> Vec<String> {
 
 /// The arguments a function takes one after another, written blank: applied to an unknown of
 /// its domain until it gives no function. A domain with no unknowns, as of `x => e` written
-/// without one, takes anything. A record is written with a hole per label.
+/// without one, or none known, as of `iterate`, takes anything. A record is written with a hole per label.
 fn blank_arguments(value: &Term) -> Vec<String> {
     let mut identities = Identities::new();
     let mut function = value.clone();
@@ -595,9 +617,10 @@ fn blank_arguments(value: &Term) -> Vec<String> {
     while blanks.len() < MOST_PARAMETERS && is_function(&function) {
         let domain = dom(&function).ok();
         blanks.push(domain.as_ref().map_or_else(|| HOLE.to_owned(), blank));
-        let next = domain
-            .map(|d| unknowns(&d, &mut identities).unwrap_or_else(|_| anything()))
-            .and_then(|argument| applied(&function, &argument).ok());
+        let argument = domain
+            .and_then(|d| unknowns(&d, &mut identities).ok())
+            .unwrap_or_else(anything);
+        let next = applied(&function, &argument).ok();
         match next {
             Some(next) => function = next,
             None => break,
@@ -620,7 +643,12 @@ fn blank(domain: &Term) -> String {
 
 fn is_function(value: &Term) -> bool {
     let words = alternatives(value);
-    matches!(words.as_slice(), [word] if matches!(word.as_slice(), [atom] if atom.get::<Closure>().is_some() || atom.get::<Builtin>().is_some()))
+    let applies = |atom: &Term| {
+        atom.get::<Closure>().is_some()
+            || atom.get::<Builtin>().is_some()
+            || atom.get::<Iterate>().is_some()
+    };
+    matches!(words.as_slice(), [word] if matches!(word.as_slice(), [atom] if applies(atom)))
 }
 
 /// What a parameter of the type printed `ty` is connected to when a node is added: the one
@@ -870,19 +898,20 @@ fn rename(
 }
 
 fn replace(source: &str, definition: &str, from: &str, with: &str) -> Result<String, EditError> {
-    let source = &defined_before(source, with, definition)?;
+    let source = &read_before(source, with, definition)?;
     let outline = &outline(source);
-    let value = match definition == RESULT {
-        true => outline.provided.as_ref().map(|p| p.value.span.clone()),
-        false => Some(definition_of(outline, definition)?.value.span.clone()),
+    let value = value_of(outline, definition)?.span.clone();
+    // A definition of the file is read through its uses, which know what binds them; one
+    // inside a function is read where its name is written in the value.
+    let uses = match definition.contains(WITHIN) {
+        false => uses_of(source, from),
+        true => written_as(&source[value.clone()], from)
+            .into_iter()
+            .map(|at| value.start + at.start..value.start + at.end)
+            .collect(),
     };
-    let value = value.ok_or_else(|| EditError::NoDefinition(definition.into()))?;
     let mut edited = source.to_owned();
-    for span in uses_of(source, from)
-        .into_iter()
-        .rev()
-        .filter(|s| value.contains(&s.start))
-    {
+    for span in uses.into_iter().rev().filter(|s| value.contains(&s.start)) {
         edited.replace_range(span, with);
     }
     Ok(edited)
@@ -890,7 +919,7 @@ fn replace(source: &str, definition: &str, from: &str, with: &str) -> Result<Str
 
 /// Hole `hole` of the value of `definition` as the name `from`.
 fn fill(source: &str, definition: &str, hole: usize, from: &str) -> Result<String, EditError> {
-    let source = defined_before(source, from, definition)?;
+    let source = read_before(source, from, definition)?;
     let outline = outline(&source);
     let value = value_of(&outline, definition)?.span.clone();
     let mut holes = outline.holes.iter().filter(|h| value.contains(&h.start));

@@ -36,6 +36,7 @@ pub use grammar::{Setting, Span};
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob,
     OutlineParameter, OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of,
+    written_as,
 };
 pub use print::print;
 pub use render::{message, render_errors, render_findings};
