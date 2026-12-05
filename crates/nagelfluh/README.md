@@ -250,6 +250,12 @@ requires in scope. A native module that declares givens is a function from the r
 as a file with givens is: its definitions are a file whose givens are the module's, and
 everything it offers, constants and definitions alike, is a member of the record it gives
 (`a = audio (audio: in.sound); a.rms in.t`, `b = beat (beats: in.beats); b.beat_phase in.t`).
+A name served both as a native module and as a file is the file: in it `use native;` is the
+native side, and what the file provides is the module (`crates/render/src/module.nf`). A module
+may provide a record `canvas_style` with, per type it provides, how the type looks in an editor:
+`canvas_style = (Curve: (colour: #green, preview: #curve))`. `canvas_style.rs` reads it for the
+modules a program uses and those they use: `colour` is a name of the editor's palette, `preview`
+one of `Preview`.
 One rule, because a value is a function or a record, not both. A module requiring it sees its
 constants, which need no given. What does not map is `Host::unmapped`. `Host::members` lists
 the labels of a module's value, or of the record a module with givens gives, for an add menu;
@@ -396,9 +402,9 @@ node per definition, one per input label (`given p`) and one for the result (`RE
 by name. A node's `ty` is the checked type of its definition, the program up to it run one level
 up, printed; a function definition's is an arrow from its inside, `(Num, Num, Num) -> Num`. Its
 `kind` comes from that type's atoms (`kind_of`): numbers (with their count), a function, a
-record, a whole-track value (a base type), a sum, `!`; a whole-track value takes the colour role
-its module declares for its type (`Host::colour_role`). A number or tuple of numbers can show a
-value per frame, a whole-track value whose role is `Signal` a curve. A value that is one
+record, a whole-track value (a base type), a sum, `!`. Its `style` is what a module states for
+that type in `canvas_style`. A number or tuple of numbers can show a value per frame, a value
+whose type states the preview `curve` a curve. A value that is one
 application has a row per argument, each with its parameter's name, type and control (a
 builtin's from the module's declaration, another function's from its
 domain, applied to an unknown of it for the next), and its feed: another node, a knob, a

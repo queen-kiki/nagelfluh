@@ -10,7 +10,7 @@ use nagelfluh::{
     parse::{Supply, core_environment, evaluate_parsed, parse_file, unknowns_of_givens},
 };
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
+    Constant, Control, Declaration, Kind, Module, Parameter, Realisations, Type, Value,
 };
 
 const PROGRAM: &str = "use m;\nx = given (a: Num);\nprovide m.f x.a";
@@ -40,7 +40,6 @@ fn module(factor: f64) -> Module {
             name: "f".into(),
             kind: Kind::Constant(f),
             tooltip: None,
-            colour: ColourRole::Number,
         }],
     }
 }

@@ -14,7 +14,7 @@ pub use declaration::{
     Compute, Constant, Declaration, FilterRun, Given, GivenStage, Kind, Parameter, Realisations,
     TrackComputation, Wgsl, Widths,
 };
-pub use editor::{ColourRole, Control};
+pub use editor::Control;
 pub use handle::{Handle, HandleError};
 pub use module::Module;
 pub use ty::Type;

@@ -13,8 +13,8 @@ use nagelfluh::{
     wgsl::{Functions, emit, emit_function},
 };
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Function, Handle, Kind, Module, Parameter,
-    RealisationError, Realisations, Type, Value,
+    Constant, Control, Declaration, Function, Handle, Kind, Module, Parameter, RealisationError,
+    Realisations, Type, Value,
 };
 
 /// A module with `probe.at`, a constant taking a function of three numbers and a number.
@@ -44,7 +44,6 @@ fn probe() -> Module {
             name: "at".into(),
             kind: Kind::Constant(at),
             tooltip: None,
-            colour: ColourRole::Number,
         }],
     }
 }
@@ -93,7 +92,6 @@ fn paint() -> Module {
         name: name.into(),
         kind,
         tooltip: None,
-        colour: ColourRole::Number,
     };
     Module {
         name: "paint".into(),

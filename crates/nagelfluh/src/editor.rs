@@ -2,7 +2,7 @@
 //! checked program. Every definition, the provided result and every input label is a node,
 //! keyed by name (`RESULT`, `given <label>`). A node's type is the checked type of its
 //! definition, the program up to it run one level up, printed; its kind and what it can show
-//! live come from what that type is, and the colour role a module declares for a base type,
+//! live come from what that type is, and the canvas style a module states for a type,
 //! never from a name. A value that is one application of a name has a row per argument: a
 //! builtin's from the module's declaration, another function's from its domain. Any other value
 //! is one node with its text and a row per definition, parameter, input and knob it reads. A
@@ -15,10 +15,11 @@
 
 use std::{cell::RefCell, sync::Arc};
 
-use nagelfluh_module::{ColourRole, Control, Type};
+use nagelfluh_module::{Control, Type};
 
 use crate::{
     builtin::declared_parameters,
+    canvas_style::{Preview, Style, Styles},
     host::Host,
     kernel::{
         BaseType, Boxed, Builtin, Closure, FindingKind, Identities, Iterate, Literal, Named,
@@ -82,8 +83,8 @@ pub struct EditorNode {
     /// The checked type, in surface syntax, each literal shown as its base type (`shown`).
     pub ty: String,
     pub kind: NodeKind,
-    /// The colour role a module declares for the node's base type.
-    pub role: Option<ColourRole>,
+    /// What a module says of how the node's type looks on a canvas.
+    pub style: Option<Style>,
     /// The input labels its value depends on, in the order of the inputs, from the value run on
     /// unknowns of them; empty inside a function.
     pub depends: Vec<String>,
@@ -297,6 +298,7 @@ pub fn editor_graph(source: &str, host: &Host) -> Result<EditorGraph, EditorErro
     let mut identities = Identities::new();
     let inputs = inputs_of(&parsed, &mut identities);
     let given_records = given_records(&outline, &parsed);
+    let used: Vec<String> = outline.uses.iter().map(|used| used.name.clone()).collect();
     let builder = Builder {
         source,
         outline: &outline,
@@ -310,6 +312,7 @@ pub fn editor_graph(source: &str, host: &Host) -> Result<EditorGraph, EditorErro
         inputs,
         given_records,
         type_names: TypeNames::of(host, outline.uses.iter().map(|used| &used.name)),
+        styles: Styles::of(host, &used),
     };
     let mut graph = builder.program(builder.outline);
     graph.errors = errors;
@@ -435,6 +438,8 @@ struct Builder<'a> {
     given_records: Vec<(String, Vec<String>)>,
     /// The names the used modules give to types.
     type_names: TypeNames,
+    /// How the used modules say their types look on a canvas.
+    styles: Styles,
 }
 
 impl Builder<'_> {
@@ -562,7 +567,7 @@ impl Builder<'_> {
             .map(|(position, given)| {
                 let label = given.label.clone().unwrap_or_else(|| position.to_string());
                 let type_of = evaluate(&given.type_of, &[]).unwrap_or_else(|_| nothing());
-                let (kind, role, live) = self.classify(&type_of);
+                let (kind, style, live) = self.classify(&type_of);
                 EditorNode {
                     key: format!("{GIVEN}{label}"),
                     title: label.clone(),
@@ -572,7 +577,7 @@ impl Builder<'_> {
                     reads_parameters: Vec::new(),
                     ty: self.shown(&type_of),
                     kind,
-                    role,
+                    style,
                     depends: vec![label.clone()],
                     live,
                     text: None,
@@ -693,7 +698,7 @@ impl Builder<'_> {
     }
 
     fn node(&self, written: &Written, scope: &[Bound]) -> EditorNode {
-        let (kind, role, live) = self.classify(&written.type_of);
+        let (kind, style, live) = self.classify(&written.type_of);
         let value = written.value;
         let (callee, inputs, text) = match &value.call {
             Some(call) => (
@@ -741,7 +746,7 @@ impl Builder<'_> {
             reads_parameters: read_parameters(&value.reads, scope),
             ty: self.shown(&written.type_of),
             kind,
-            role,
+            style,
             depends: Vec::new(),
             live,
             text,
@@ -781,7 +786,7 @@ impl Builder<'_> {
             (None, Some((type_of, staged))) => (type_of, (staged, Vec::new())),
             (None, None) => (nothing(), Default::default()),
         };
-        let (kind, role, live) = self.classify(&type_of);
+        let (kind, style, live) = self.classify(&type_of);
         let inputs = self.call_rows(call, scope, &key, index, inner);
         EditorNode {
             title: call.symbol.clone().unwrap_or_else(|| call.head.clone()),
@@ -791,7 +796,7 @@ impl Builder<'_> {
             inputs,
             ty: self.shown(&type_of),
             kind,
-            role,
+            style,
             depends,
             live,
             text: None,
@@ -854,21 +859,17 @@ impl Builder<'_> {
         outlets
     }
 
-    /// Kind, colour role and what can be shown live, from a type.
-    fn classify(&self, type_of: &Term) -> (NodeKind, Option<ColourRole>, Live) {
+    /// Kind, canvas style and what can be shown live, from a type.
+    fn classify(&self, type_of: &Term) -> (NodeKind, Option<Style>, Live) {
         let kind = kind_of(type_of);
-        let role = match kind {
-            NodeKind::Track => {
-                opaque(type_of).and_then(|t| self.host.colour_role(&t.module, &t.name))
-            }
-            _ => None,
-        };
-        let live = match (kind, role) {
+        let style = self.styles.style(type_of).cloned();
+        let preview = style.as_ref().and_then(|style| style.preview);
+        let live = match (kind, preview) {
             (NodeKind::Numbers { .. }, _) => Live::Frame,
-            (NodeKind::Track, Some(ColourRole::Signal)) => Live::Curve,
+            (_, Some(Preview::Curve)) => Live::Curve,
             _ => Live::Nothing,
         };
-        (kind, role, live)
+        (kind, style, live)
     }
 
     /// A row per argument of an application of the node `key`, in top-level value `index`
@@ -1733,18 +1734,6 @@ pub fn kind_of(type_of: &Term) -> NodeKind {
         atoms if atoms.iter().all(labelled) => NodeKind::Record,
         _ => NodeKind::Other,
     }
-}
-
-/// The base type a type of one atom is.
-fn opaque(type_of: &Term) -> Option<OpaqueType> {
-    let words = alternatives(type_of);
-    let [word] = words.as_slice() else {
-        return None;
-    };
-    let [atom] = word.as_slice() else {
-        return None;
-    };
-    atom.get::<OpaqueType>().map(|(t, ())| t.clone())
 }
 
 /// A module's declared type, as the surface writes it.

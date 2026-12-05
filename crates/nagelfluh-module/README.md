@@ -33,7 +33,7 @@ the function, which takes one vector and that struct), the two names, the struct
 the uniform buffer of this frame. The text changes once per edit, the uniforms once per frame. Numbers are `f64`.
 
 Editor metadata is plain data the language ignores: per parameter a `Control` (label, bounds,
-step, unit, default, options, tooltip), and per declaration a tooltip and a `ColourRole`.
+step, unit, default, options, tooltip), and per declaration a tooltip.
 
 ## Handles
 
@@ -68,7 +68,6 @@ pub fn module() -> Module {
         name: "twice".into(),
         kind: Kind::Constant(constant),
         tooltip: Some("Doubles a number".into()),
-        colour: ColourRole::Number,
     };
     Module { name: "doubling".into(), requires: vec![], declarations: vec![declaration] }
 }

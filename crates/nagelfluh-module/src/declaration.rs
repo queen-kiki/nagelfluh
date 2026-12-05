@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::{
-    editor::{ColourRole, Control},
+    editor::Control,
     ty::Type,
     value::{RealisationError, Value},
 };
@@ -25,7 +25,6 @@ pub struct Declaration {
     pub name: String,
     pub kind: Kind,
     pub tooltip: Option<String>,
-    pub colour: ColourRole,
 }
 
 #[derive(Clone)]

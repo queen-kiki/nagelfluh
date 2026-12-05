@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Kind as DeclarationKind, Module, Parameter,
-    RealisationError, Realisations, Type, Value, Wgsl,
+    Constant, Control, Declaration, Kind as DeclarationKind, Module, Parameter, RealisationError,
+    Realisations, Type, Value, Wgsl,
 };
 
 pub use super::arithmetic_table::GROUPS;
@@ -94,7 +94,6 @@ fn declaration(entry: &'static Entry) -> Declaration {
         name: entry.name.into(),
         kind: DeclarationKind::Constant(constant),
         tooltip: None,
-        colour: ColourRole::Number,
     }
 }
 

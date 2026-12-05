@@ -1,6 +1,6 @@
 //! The givens of a scene as a module: the position `p` per pixel and the time `t` per frame.
 
-use nagelfluh_module::{ColourRole, Declaration, Given, GivenStage, Kind, Module, Type};
+use nagelfluh_module::{Declaration, Given, GivenStage, Kind, Module, Type};
 
 pub const NAME: &str = "scene";
 /// The position, `Num 3`; in WGSL the scene function's parameter `p`.
@@ -13,7 +13,6 @@ pub fn module() -> Module {
         name: name.into(),
         kind: Kind::Given(Given { ty, stage }),
         tooltip: None,
-        colour: ColourRole::Number,
     };
     Module {
         name: NAME.into(),

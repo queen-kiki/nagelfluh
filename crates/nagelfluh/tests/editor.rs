@@ -14,7 +14,6 @@ use nagelfluh::{
     residual::Stage,
     scene::{Source, sources_of},
 };
-use nagelfluh_module::ColourRole;
 
 const SOURCE: &str = "use track;
 in = given (p: (Num, Num, Num), t: Num);
@@ -38,6 +37,7 @@ fn scenes_host() -> Host {
             "centroid",
         ]))
         .with_native(viz_data::module::module())
+        .with_source(viz_data::module::NAME, viz_data::module::SOURCE)
         .with_native(viz_audio::module::module())
         .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
 }
@@ -159,14 +159,13 @@ fn the_kind_comes_from_the_type_and_a_modules_colour_role() {
     let either = sum(&[number.clone(), opaque_type("data", "Sound", 1)]).unwrap();
     assert_eq!(kind_of(&either), NodeKind::Sum { alternatives: 2 });
     assert_eq!(kind_of(&opaque_type("data", "Sound", 1)), NodeKind::Track);
-    // A whole-track value takes the colour its module declares for its type.
+    // A value takes the style its module states for its type in `canvas_style`.
     let graph = editor_graph(&scene_source("low_kick.nf"), &scenes_host()).unwrap();
     let sound = node(&graph, "given sound");
     assert_eq!(sound.kind, NodeKind::Track);
-    let declared = scenes_host().colour_role("data", "Sound");
-    assert!(declared.is_some());
-    assert_eq!(sound.role, declared);
-    assert_ne!(sound.role, Some(ColourRole::Number));
+    let style = sound.style.as_ref().unwrap();
+    assert_eq!(style.colour.as_deref(), Some("green"));
+    assert_eq!(style.preview, None);
 }
 
 #[test]
@@ -221,7 +220,14 @@ fn no_kind_is_decided_by_a_name() {
                     let labels = n.labels.clone();
                     let staged = without_identities(&n.staged);
                     let reading = (n.depends.clone(), staged, n.alternatives.clone());
-                    (n.kind, n.role, n.live, n.ty.clone(), labels, reading)
+                    (
+                        n.kind,
+                        n.style.clone(),
+                        n.live,
+                        n.ty.clone(),
+                        labels,
+                        reading,
+                    )
                 })
                 .collect()
         };

@@ -17,16 +17,3 @@ pub struct Control {
     pub options: Vec<String>,
     pub tooltip: Option<String>,
 }
-
-/// The colour role of what a declaration produces, for wires and sockets.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ColourRole {
-    #[default]
-    Number,
-    Vector,
-    Signal,
-    Track,
-    Field,
-    Image,
-    Shape,
-}

@@ -18,7 +18,7 @@ use nagelfluh::{
     scene::{CompileError, Compiled, Source, compile, sources_of},
 };
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Handle, Kind, Module, Parameter, Realisations,
+    Constant, Control, Declaration, Handle, Kind, Module, Parameter, Realisations,
     TrackComputation, Type, Value,
 };
 
@@ -47,7 +47,6 @@ fn waves() -> Module {
         name: name.into(),
         kind,
         tooltip: None,
-        colour: ColourRole::Track,
     };
     let track = |compute: nagelfluh_module::Compute| Realisations {
         track: Some(TrackComputation { compute }),

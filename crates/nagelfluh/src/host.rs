@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use nagelfluh_module::{ColourRole, Declaration, Kind, Module};
+use nagelfluh_module::{Declaration, Kind, Module};
 
 use crate::{
     builtin::{Unmapped, member},
@@ -123,6 +123,12 @@ pub struct Host {
     state: RefCell<State>,
 }
 
+/// What the file of a module with a native side calls that side, `use native;`.
+pub const NATIVE: &str = "native";
+/// The label under which a module may say how its types look on a canvas: a record with, per
+/// type it provides, a record of what an editor reads (`colour`, `preview`).
+pub const CANVAS_STYLE: &str = "canvas_style";
+
 /// The extension of a module's file in a directory.
 const EXTENSION: &str = "nf";
 
@@ -214,8 +220,14 @@ impl Host {
         names
     }
 
-    /// The value of the module `name`, recorded as used by the file being loaded.
+    /// The value of the module `name`, recorded as used by the file being loaded. In the file
+    /// of a module that has a native side, `native` is that side.
     pub fn module(&self, name: &str) -> Result<Term, ModuleError> {
+        if name == NATIVE
+            && let Some(native) = self.native_of_loading()
+        {
+            return Ok(self.native(native)?.value);
+        }
         let (value, key) = self.load(name)?;
         if let Some(frame) = self.state.borrow_mut().frames.last_mut() {
             frame.push((name.to_owned(), key));
@@ -231,20 +243,63 @@ impl Host {
             .map_or_else(Vec::new, |n| n.unmapped)
     }
 
-    /// The colour role the native module `module` declares for its base type `name`: the
-    /// metadata of the type `OpaqueType { module, name }`, for an editor.
-    pub fn colour_role(&self, module: &str, name: &str) -> Option<ColourRole> {
-        let declarations = &self.natives.get(module)?.declarations;
-        let declared = declarations
-            .iter()
-            .find(|d| d.name == name && matches!(d.kind, Kind::Type))?;
-        Some(declared.colour)
+    /// The native side of the file being loaded, when the module has both.
+    fn native_of_loading(&self) -> Option<&Module> {
+        let state = self.state.borrow();
+        self.natives.get(state.loading.last()?)
+    }
+
+    /// Whether the module `name` is a file, which may wrap a native side of the same name.
+    fn is_file(&self, name: &str) -> bool {
+        matches!(self.find(name), Ok(Some(Found::File(_))))
+    }
+
+    /// The modules `used` and those they use in turn, each once; one that does not load
+    /// reaches no further.
+    fn reached(&self, used: &[String]) -> Vec<(String, Term)> {
+        let mut waiting: Vec<String> = used.to_vec();
+        let mut reached: Vec<(String, Term)> = Vec::new();
+        while let Some(name) = waiting.pop() {
+            if reached.iter().any(|(seen, _)| *seen == name) {
+                continue;
+            }
+            let Ok((value, key)) = self.load(&name) else {
+                continue;
+            };
+            let state = self.state.borrow();
+            let file = state.files.values().find(|loaded| loaded.key == key);
+            waiting.extend(file.iter().flat_map(|l| l.uses.iter().map(|u| u.0.clone())));
+            let native = self.natives.get(&name);
+            waiting.extend(native.iter().flat_map(|m| m.requires.iter().cloned()));
+            reached.push((name, value));
+        }
+        reached
+    }
+
+    /// What the modules `used`, and those they use, say of how their types look on a canvas:
+    /// per type a module provides and names in its optional record `canvas_style`, the type
+    /// and its style.
+    pub fn canvas_styles(&self, used: &[String]) -> Vec<(Term, Term)> {
+        let mut styles = Vec::new();
+        for (_, value) in self.reached(used) {
+            let Ok(declared) = crate::kernel::get(&value, CANVAS_STYLE) else {
+                continue;
+            };
+            for label in labels(&declared) {
+                let ty = crate::kernel::get(&value, &label);
+                let style = crate::kernel::get(&declared, &label);
+                if let (Ok(ty), Ok(style)) = (ty, style) {
+                    styles.push((ty, style));
+                }
+            }
+        }
+        styles
     }
 
     /// The labels of the module `name`'s value, in order: what `name.label` can read; for a
     /// native module with givens, what the record it gives for them offers. Loads the module.
     pub fn members(&self, name: &str) -> Result<Vec<String>, ModuleError> {
-        if let Some(module) = self.natives.get(name) {
+        if let Some(module) = self.natives.get(name).filter(|_| !self.is_file(name)) {
             return Ok(self.native(module)?.offers);
         }
         Ok(labels(&self.load(name)?.0))
@@ -253,7 +308,7 @@ impl Host {
     /// Whether the member `member` of the module `name` is a type: a native module's declared
     /// type, or a value whose atoms are all base types.
     pub fn is_type(&self, name: &str, member: &str) -> bool {
-        if let Some(module) = self.natives.get(name) {
+        if let Some(module) = self.natives.get(name).filter(|_| !self.is_file(name)) {
             let declared = module.declarations.iter().find(|d| d.name == member);
             return declared.is_some_and(|d| matches!(d.kind, Kind::Type));
         }
@@ -332,11 +387,11 @@ impl Host {
     }
 
     fn find(&self, name: &str) -> Result<Option<Found<'_>>, ModuleError> {
-        if let Some(module) = self.natives.get(name) {
-            return Ok(Some(Found::Native(module)));
-        }
         if let Some(source) = self.sources.get(name) {
             return Ok(Some(Found::File(source.clone())));
+        }
+        if let Some(module) = self.natives.get(name) {
+            return Ok(Some(Found::Native(module)));
         }
         if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || self.is_scene(name) {
             return Ok(None);
@@ -441,7 +496,7 @@ impl Host {
     fn bridge_native(&self, module: &Module) -> Result<Native, ModuleError> {
         let mut environment = core_environment();
         for required in &module.requires {
-            if let Some(Found::Native(other)) = self.find(required)? {
+            if let Some(other) = self.natives.get(required) {
                 environment.extend(self.native(other)?.members);
             }
         }

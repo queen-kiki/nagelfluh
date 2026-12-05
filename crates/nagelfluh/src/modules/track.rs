@@ -7,8 +7,7 @@
 use std::sync::Arc;
 
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, FilterRun, Kind, Module, Parameter, Realisations,
-    Type,
+    Constant, Control, Declaration, FilterRun, Kind, Module, Parameter, Realisations, Type,
 };
 
 /// The name of this module.
@@ -62,7 +61,6 @@ fn feature(name: &str) -> Declaration {
         name: name.into(),
         kind: Kind::Constant(constant),
         tooltip: None,
-        colour: ColourRole::Signal,
     }
 }
 
@@ -89,7 +87,6 @@ fn filter(name: &str, numbers: &[&str], run: FilterRun) -> Declaration {
         name: name.into(),
         kind: Kind::Constant(constant),
         tooltip: None,
-        colour: ColourRole::Signal,
     }
 }
 

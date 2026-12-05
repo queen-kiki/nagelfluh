@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use nagelfluh_module::{
-    ColourRole, Constant, Control, Declaration, Given, GivenStage, Handle, HandleError, Kind,
-    Module, Parameter, Realisations, TrackComputation, Type, Value, Wgsl,
+    Constant, Control, Declaration, Given, GivenStage, Handle, HandleError, Kind, Module,
+    Parameter, Realisations, TrackComputation, Type, Value, Wgsl,
 };
 
 /// The payload of a dummy base type.
@@ -16,7 +16,6 @@ fn declaration(name: &str, kind: Kind) -> Declaration {
         name: name.into(),
         kind,
         tooltip: None,
-        colour: ColourRole::Number,
     }
 }
 
