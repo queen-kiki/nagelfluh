@@ -957,3 +957,87 @@ fn a_definition_of_a_body_written_later_moves_up_inside_the_body() {
         Ok("shape = x => (k = 0.5; s = max x k; _);\nprovide _\n")
     );
 }
+
+#[test]
+fn a_tuple_grows_by_a_hole_and_a_record_by_a_label() {
+    let source = "v = (_, _);\nr = (label: _);\nprovide v\n";
+    let grown = apply(
+        source,
+        &Edit::AddPart {
+            definition: name("v"),
+            label: None,
+        },
+        &host(),
+    );
+    assert_eq!(
+        grown.as_deref(),
+        Ok("v = (_, _, _);\nr = (label: _);\nprovide v\n")
+    );
+    let grown = apply(
+        source,
+        &Edit::AddPart {
+            definition: name("r"),
+            label: Some(name("dr")),
+        },
+        &host(),
+    );
+    assert_eq!(
+        grown.as_deref(),
+        Ok("v = (_, _);\nr = (label: _, dr: _);\nprovide v\n")
+    );
+}
+
+#[test]
+fn a_label_is_renamed_and_not_a_type_ascription_or_an_inner_record() {
+    let source = "r = (label: (label: 1.0), b: (x :: Num) => x);\nprovide r\n";
+    let renamed = apply(
+        source,
+        &Edit::RenameLabel {
+            definition: name("r"),
+            from: name("label"),
+            to: name("z"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        renamed.as_deref(),
+        Ok("r = (z: (label: 1.0), b: (x :: Num) => x);\nprovide r\n")
+    );
+    let missing = apply(
+        source,
+        &Edit::RenameLabel {
+            definition: name("r"),
+            from: name("x"),
+            to: name("y"),
+        },
+        &host(),
+    );
+    assert_eq!(
+        missing,
+        Err(EditError::NoLabel {
+            definition: name("r"),
+            label: name("x")
+        })
+    );
+}
+
+#[test]
+fn a_function_added_inside_a_function_does_not_hide_its_parameter() {
+    let source = "shape = x => _;\nprovide _\n";
+    let added = apply(
+        source,
+        &Edit::Inside {
+            function: name("shape"),
+            edit: Box::new(Edit::Define {
+                name: name("function"),
+                value: name("x => _"),
+                uses: None,
+            }),
+        },
+        &host(),
+    );
+    assert_eq!(
+        added.as_deref(),
+        Ok("shape = x => (function_1 = x_1 => _; _);\nprovide _\n")
+    );
+}

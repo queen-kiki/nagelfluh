@@ -390,6 +390,16 @@ enum Bound {
     },
 }
 
+/// `scope` as a function nested in it sees it: the parameters of the functions around it are
+/// names from outside, like their definitions; its own parameters take the positions.
+fn outside(scope: &[Bound]) -> Vec<Bound> {
+    let outer = |bound: &Bound| match bound {
+        Bound::Parameter { name, .. } => Bound::Inner { name: name.clone() },
+        other => other.clone(),
+    };
+    scope.iter().map(outer).collect()
+}
+
 impl Bound {
     fn name(&self) -> &str {
         match self {
@@ -1146,7 +1156,8 @@ impl Builder<'_> {
     }
 
     /// The inside of `function`, whose program is `program` when known, defined as top-level
-    /// value `index`: its parameters as boundaries, its definitions and its result as nodes.
+    /// value `index`: its parameters as boundaries, its definitions and its result as nodes. A
+    /// function defined inside has an inside of its own, untyped.
     fn inside(
         &self,
         function: &OutlineFunction,
@@ -1189,6 +1200,9 @@ impl Builder<'_> {
             };
             let mut node = self.node(&written, &scope);
             node.staged = staged;
+            if let Some(nested) = &definition.value.function {
+                node.inner = Some(self.inside(nested, None, index, &outside(&scope)));
+            }
             graph.nodes.push(node);
             scope.push(Bound::Inner {
                 name: definition.name.clone(),

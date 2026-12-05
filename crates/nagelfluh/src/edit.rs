@@ -103,6 +103,18 @@ pub enum Edit {
     /// `edit`, which adds one definition, adds it to the body of the function `function`
     /// (with the functions it is inside before it, `WITHIN`) in place of the file.
     Inside { function: String, edit: Box<Edit> },
+    /// The tuple or record that is the value of `definition` gets one part more: a hole, after
+    /// `label:` when one is given.
+    AddPart {
+        definition: String,
+        label: Option<String>,
+    },
+    /// The label `from` of the record that is the value of `definition` is written `to`.
+    RenameLabel {
+        definition: String,
+        from: String,
+        to: String,
+    },
     /// The file states the input `label` of type `ty` in its `open given (..)`, written when
     /// it has none; the module a type `m.T` names is used.
     Given { label: String, ty: String },
@@ -136,6 +148,10 @@ pub enum EditError {
     NoFirstArgument(String),
     #[error("{0} has no default")]
     NoDefault(String),
+    #[error("{0} is not a tuple or record")]
+    NotATuple(String),
+    #[error("{definition} has no label {label}")]
+    NoLabel { definition: String, label: String },
     #[error("{0} is not a function")]
     NotAFunction(String),
     #[error("the edit adds no definition")]
@@ -148,6 +164,13 @@ pub enum EditError {
 
 /// The source after `edit`; or why the edit is not made.
 pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError> {
+    let edited = rewritten(source, edit, host)?;
+    parses_as_before(source, &edited, host)?;
+    Ok(edited)
+}
+
+/// The source after `edit`, not yet checked to parse as before.
+fn rewritten(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError> {
     let outline = outline(source);
     let edited = match edit {
         Edit::SetValue {
@@ -207,12 +230,19 @@ pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError
             source: from,
         } => fill(source, definition, *hole, from)?,
         Edit::Given { label, ty } => given(source, &outline, label, ty)?,
+        Edit::AddPart { definition, label } => {
+            restructure::add_part(source, &outline, definition, label.as_deref())?
+        }
+        Edit::RenameLabel {
+            definition,
+            from,
+            to,
+        } => restructure::rename_label(source, &outline, definition, from, to)?,
         Edit::Inside { function, edit } => {
-            let added = apply(source, edit, host)?;
+            let added = rewritten(source, edit, host)?;
             restructure::moved_inside(source, &added, function)?
         }
     };
-    parses_as_before(source, &edited, host)?;
     Ok(edited)
 }
 

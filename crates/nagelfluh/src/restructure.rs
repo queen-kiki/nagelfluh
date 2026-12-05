@@ -1,7 +1,8 @@
 //! Edits that change how a program is written, not what it computes or only by taking a step
 //! out: a definition copied, an application bypassed, an argument reset to its default, an
 //! application nested in an argument named as a definition of its own, a definition read once
-//! written where it is read, a definition just added moved into a function's body. Each gives the new source text; `edit::apply` checks that it
+//! written where it is read, a definition just added moved into a function's body, a tuple or
+//! record grown by a part, a label of a record renamed. Each gives the new source text; `edit::apply` checks that it
 //! parses as before. Knows the outline and the spans of the source, not the kernel's values
 //! beyond a parameter's declared default.
 
@@ -160,7 +161,8 @@ pub(crate) fn moved_inside(before: &str, added: &str, function: &str) -> Result<
         .iter()
         .find(|d| !known.iter().any(|k| k.name == d.name));
     let new = new.ok_or(EditError::AddsNoDefinition)?;
-    let statement = added[new.statement_span.clone()].to_owned();
+    let taken = parameters_around(&outline, function)?;
+    let statement = unshadowed(added, &outline, new, &taken);
     let cut = new.statement_span.start..line_end(added, new.statement_span.end);
     let mut edited = added.to_owned();
     edited.replace_range(cut, "");
@@ -179,7 +181,137 @@ pub(crate) fn moved_inside(before: &str, added: &str, function: &str) -> Result<
     })
 }
 
+/// The parameters of the function `function` and of those it is inside.
+fn parameters_around(outline: &Outline, function: &str) -> Result<Vec<String>, EditError> {
+    let mut taken = Vec::new();
+    let mut key = String::new();
+    for name in function.split(WITHIN) {
+        if !key.is_empty() {
+            key.push(WITHIN);
+        }
+        key.push_str(name);
+        let found = function_of(outline, &key)?;
+        taken.extend(found.parameters.iter().map(|p| p.name.clone()));
+    }
+    Ok(taken)
+}
+
+/// The statement of the definition `new` of `source`, a function's parameter that one of
+/// `taken` would hide renamed to a free name with every use in it. A definition just added is
+/// the catalogue's text, whose parameters are read by name only.
+fn unshadowed(
+    source: &str,
+    outline: &Outline,
+    new: &crate::parse::OutlineDefinition,
+    taken: &[String],
+) -> String {
+    let mut statement = source[new.statement_span.clone()].to_owned();
+    let Some(function) = &new.value.function else {
+        return statement;
+    };
+    for parameter in function
+        .parameters
+        .iter()
+        .filter(|p| taken.contains(&p.name))
+    {
+        let free = free_name(source, outline, &parameter.name);
+        statement = renamed_word(&statement, &parameter.name, &free);
+    }
+    statement
+}
+
+/// `text` with each whole word `from` written `to`.
+fn renamed_word(text: &str, from: &str, to: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + from.len()..].chars().next();
+        out.push_str(&rest[..at]);
+        match before.is_some_and(word) || after.is_some_and(word) {
+            true => out.push_str(from),
+            false => out.push_str(to),
+        }
+        rest = &rest[at + from.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Past the newline after `end`, when one follows it.
 fn line_end(source: &str, end: usize) -> usize {
     end + usize::from(source[end..].starts_with('\n'))
+}
+
+/// `source` with the tuple or record that is the value of `definition` one part longer: `_`,
+/// or `label: _`, before its closing parenthesis.
+pub(crate) fn add_part(
+    source: &str,
+    outline: &Outline,
+    definition: &str,
+    label: Option<&str>,
+) -> Result<String, EditError> {
+    let value = value_of(outline, definition)?;
+    let text = &source[value.span.clone()];
+    let tuple = value.call.is_none() && value.function.is_none() && text.ends_with(')');
+    if !tuple || !text.starts_with('(') {
+        return Err(EditError::NotATuple(definition.into()));
+    }
+    let part = match label {
+        Some(label) => format!(", {label}: _"),
+        None => ", _".to_owned(),
+    };
+    let close = value.span.end - 1;
+    Ok(replaced(source, close..close, &part))
+}
+
+/// `source` with the label `from` of the record that is the value of `definition` written
+/// `to`: the name before a single `:` at the record's own depth.
+pub(crate) fn rename_label(
+    source: &str,
+    outline: &Outline,
+    definition: &str,
+    from: &str,
+    to: &str,
+) -> Result<String, EditError> {
+    let value = value_of(outline, definition)?.span.clone();
+    let no_label = || EditError::NoLabel {
+        definition: definition.into(),
+        label: from.into(),
+    };
+    let at = label_at(&source[value.clone()], from).ok_or_else(no_label)?;
+    let start = value.start + at;
+    Ok(replaced(source, start..start + from.len(), to))
+}
+
+/// Where the label `label` is written in the record `text`: at depth one of its parentheses,
+/// after `(` or `,`, before a `:` that is not `::`.
+fn label_at(text: &str, label: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut after_separator = false;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => {
+                depth += 1;
+                after_separator = depth == 1;
+                continue;
+            }
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 1 => {
+                after_separator = true;
+                continue;
+            }
+            c if c.is_whitespace() => continue,
+            _ => {}
+        }
+        if after_separator && depth == 1 && text[at..].starts_with(label) {
+            let rest = text[at + label.len()..].trim_start();
+            if rest.starts_with(':') && !rest.starts_with("::") {
+                return Some(at);
+            }
+        }
+        after_separator = false;
+    }
+    None
 }
