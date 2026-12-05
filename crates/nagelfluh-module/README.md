@@ -13,6 +13,7 @@ declarations. A program reads them qualified (`use audio;` then `audio.rms_curve
 | kind | what it is |
 |---|---|
 | `Type` | a base type (`Sound`); its values are opaque to the language |
+| `Kind::Uncurried` | a `Constant` that takes its parameters as one record, each under its name (`f (a: 1.0, b: 2.0)`), so a record holding some of them dissolves into the argument |
 | `Constant` | a function or value: its parameters (name, type, editor control), its result type, `widths` (the result width for other argument widths, for constants that work at every width), whether it is component-wise, and its realisations |
 | `Given` | a value the host supplies, with its type and stage |
 | `Definition` | source text in nagelfluh, a term that may name the declarations before it and the members of the modules required |

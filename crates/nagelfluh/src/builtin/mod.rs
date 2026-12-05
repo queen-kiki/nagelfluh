@@ -290,7 +290,9 @@ pub type BaseTypes<'a> = &'a dyn Fn(&str) -> Option<Term>;
 pub fn member(module: &str, declaration: &Declaration, types: BaseTypes) -> Result<Term, Unmapped> {
     match &declaration.kind {
         Kind::Type => Ok(opaque_type(module, &declaration.name, 1)),
-        Kind::Constant(constant) => as_builtin(module, &declaration.name, constant, types),
+        Kind::Constant(constant) | Kind::Uncurried(constant) => {
+            as_builtin(module, &declaration.name, constant, types)
+        }
         Kind::Given(_) => Err(Unmapped::Given),
         Kind::Definition { .. } => Err(Unmapped::Definition),
     }

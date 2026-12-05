@@ -524,7 +524,13 @@ impl Host {
                         let found = environment.get(name);
                         found.filter(|t| t.get::<OpaqueType>().is_some()).cloned()
                     };
-                    member(&module.name, declaration, &types)
+                    let bridged = member(&module.name, declaration, &types);
+                    match &declaration.kind {
+                        Kind::Uncurried(constant) => {
+                            bridged.and_then(|curried| uncurried(constant, curried, &environment))
+                        }
+                        _ => bridged,
+                    }
                 }
             };
             match mapped {
@@ -633,6 +639,26 @@ fn type_source(ty: &nagelfluh_module::Type) -> Option<String> {
         Type::Named(name) => Some(name.clone()),
         Type::Function { .. } => None,
     }
+}
+
+/// The name the builtin of an uncurried constant has inside the function written around it.
+const CURRIED: &str = "curried";
+/// The parameter of that function: the record of the constant's parameters.
+const ARGUMENTS: &str = "arguments";
+
+/// The function from the record of `constant`'s parameters, each under its name, that applies
+/// the builtin `curried` to them in order.
+fn uncurried(
+    constant: &nagelfluh_module::Constant,
+    curried: Term,
+    environment: &Environment,
+) -> Result<Term, Unmapped> {
+    let read = |p: &nagelfluh_module::Parameter| format!(" {ARGUMENTS}.{}", p.name);
+    let applied: String = constant.parameters.iter().map(read).collect();
+    let source = format!("{ARGUMENTS} => {CURRIED}{applied}");
+    let mut inside = environment.clone();
+    inside.insert(CURRIED.to_owned(), curried);
+    definition(&source, &inside)
 }
 
 /// Why the file of a native module's definitions failed, for each of its definitions.

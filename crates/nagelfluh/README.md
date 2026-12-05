@@ -244,7 +244,9 @@ per host and its value shared; a file's value is cached by the BLAKE3 hash of it
 the keys of the modules it used, so an edited module, or one using an edited module, is loaded
 again (`Host::loads` counts). A cycle is `ModuleError::Cycle` naming it. A module's program is
 taken without its places, so a finding inside one of its functions is reported where it is
-applied. A native module without givens is a record of its declarations as bridged; its
+applied. A native module without givens is a record of its declarations as bridged (an
+uncurried constant as a function from the record of its parameters to its builtin applied to
+them in order); its
 definitions are parsed as terms with the members before them and those of the modules it
 requires in scope. A native module that declares givens is a function from the record of them,
 as a file with givens is: its definitions are a file whose givens are the module's, and

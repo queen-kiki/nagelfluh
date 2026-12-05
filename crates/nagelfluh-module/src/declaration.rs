@@ -32,6 +32,10 @@ pub enum Kind {
     /// A base type (`Sound`), named by the declaration; its values are opaque to the language.
     Type,
     Constant(Constant),
+    /// A constant that takes its parameters as one record, each under its name, in place of
+    /// one after the other: `f (a: 1.0, b: 2.0)`. A record with some of the labels dissolves
+    /// into it (`f (a: 1.0, rest)`).
+    Uncurried(Constant),
     Given(Given),
     /// Written in nagelfluh: a term that may name the declarations before it and the members of
     /// the modules required.

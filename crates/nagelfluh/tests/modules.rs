@@ -271,7 +271,8 @@ fn dummy() -> Module {
         requires: vec![],
         declarations: vec![
             declaration("Wave", Kind::Type),
-            declaration("twice", Kind::Constant(twice)),
+            declaration("twice", Kind::Constant(twice.clone())),
+            declaration("twice_of", Kind::Uncurried(twice)),
             declaration("level", Kind::Constant(level)),
             declaration(
                 "four",
@@ -294,6 +295,17 @@ fn a_native_module_offers_types_constants_and_definitions() {
     let ran = evaluate_parsed(&parsed, Supply::Types).unwrap();
     assert_eq!(print(&ran.value.unwrap()), "Wave");
     assert!(host.unmapped("dummy").is_empty());
+}
+
+#[test]
+fn an_uncurried_constant_takes_the_record_of_its_parameters() {
+    let host = Host::new().with_native(dummy());
+    let labelled = "use dummy;\nprovide dummy.twice_of (x: 1.5)";
+    assert_eq!(value(&host, labelled), "3.0");
+    // A record that holds the label dissolves into the argument.
+    let dissolved = "use dummy;\nsettings = (inner: (x: 2.0));\n\
+        provide dummy.twice_of (settings.inner)";
+    assert_eq!(value(&host, dissolved), "4.0");
 }
 
 #[test]
