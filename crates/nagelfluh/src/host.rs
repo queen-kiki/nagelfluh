@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use nagelfluh_module::{ColourRole, Kind, Module};
+use nagelfluh_module::{ColourRole, Declaration, Kind, Module};
 
 use crate::{
     builtin::{Unmapped, member},
@@ -291,6 +291,12 @@ impl Host {
         let native = self.native(self.natives.get(name)?).ok()?;
         let found = native.members.into_iter().find(|(m, _)| m == member);
         found.map(|(_, term)| term)
+    }
+
+    /// The declaration `member` of the native module `name`.
+    pub fn declaration(&self, name: &str, member: &str) -> Option<&Declaration> {
+        let declarations = &self.natives.get(name)?.declarations;
+        declarations.iter().find(|d| d.name == member)
     }
 
     /// The first module, by name, that provides `label`, among the native modules and the files

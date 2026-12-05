@@ -10,6 +10,7 @@ use nagelfluh_module::{
     RealisationError, Realisations, Type, Value, Wgsl,
 };
 
+pub use super::arithmetic_table::GROUPS;
 use super::arithmetic_table::TABLE;
 
 /// The name of this module.

@@ -59,6 +59,13 @@ pub enum Edit {
     },
     /// A new definition applying `callee`, a name of the core or a module's member `m.f`.
     Add { callee: String },
+    /// A new definition named from `name` whose value is `value` as written; `uses` is the
+    /// module the value reads, which the file then uses.
+    Define {
+        name: String,
+        value: String,
+        uses: Option<String>,
+    },
     /// Removes a definition; where it was read there is a hole.
     Delete { definition: String },
     /// Renames a definition and every use it reaches.
@@ -130,6 +137,11 @@ pub fn apply(source: &str, edit: &Edit, host: &Host) -> Result<String, EditError
             host,
         )?,
         Edit::Add { callee } => add(source, &outline, callee, host)?,
+        Edit::Define { name, value, uses } => {
+            let defined = insert(source, &outline, name, value, &[]);
+            uses.as_ref()
+                .map_or(defined.clone(), |module| used(&defined, module))
+        }
         Edit::Delete { definition } => delete(source, &outline, definition)?,
         Edit::Rename { from, to } => rename(source, &outline, from, to, host)?,
         Edit::Replace {

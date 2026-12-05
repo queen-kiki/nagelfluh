@@ -560,3 +560,28 @@ provide length p - size
     let after = set(&max.key, 0, 0.25);
     assert!(after.contains("clamp (max 0.25 (track.smooth 0.2 track.bass t)) 0.1 2.0"));
 }
+
+#[test]
+fn a_definition_of_a_written_value_is_added_under_a_free_name_with_its_module_used() {
+    let host = Host::new().with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+    let source =
+        "open given (p: (Num, Num, Num), t: Num);\nnumber_1 = 2.0;\nprovide length p - number_1";
+    let number = Edit::Define {
+        name: "number".into(),
+        value: "0.0".into(),
+        uses: None,
+    };
+    let after = apply(source, &number, &host).unwrap();
+    assert!(
+        after.contains("number_1 = 2.0;\nnumber_2 = 0.0;"),
+        "{after}"
+    );
+    let turn = Edit::Define {
+        name: "tau".into(),
+        value: "std.math.tau".into(),
+        uses: Some("std".into()),
+    };
+    let after = apply(source, &turn, &host).unwrap();
+    assert!(after.starts_with("use std;\n"), "{after}");
+    assert!(after.contains("tau_1 = std.math.tau;"), "{after}");
+}

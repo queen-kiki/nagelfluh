@@ -1748,7 +1748,7 @@ fn opaque(type_of: &Term) -> Option<OpaqueType> {
 }
 
 /// A module's declared type, as the surface writes it.
-fn declared(ty: &Type) -> String {
+pub fn declared(ty: &Type) -> String {
     match ty {
         Type::Num(1) => "Num".into(),
         Type::Num(width) => format!("({})", vec!["Num"; *width].join(", ")),

@@ -1,6 +1,25 @@
-//! The standard builtins. A table: one entry per builtin, nothing else.
+//! The standard builtins. A table: one entry per builtin, and the groups an editor lists them
+//! in, nothing else.
 
 use super::arithmetic::{Entry, Kind};
+
+/// The builtins in the groups an editor lists them in, each builtin in one.
+pub static GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Arithmetic",
+        &[
+            "add", "sub", "mul", "div", "neg", "mod", "pow", "sqrt", "exp", "log",
+        ],
+    ),
+    (
+        "Trigonometry",
+        &["sin", "cos", "tan", "asin", "acos", "atan", "atan2"],
+    ),
+    ("Limits", &["min", "max", "clamp", "abs", "sign", "step"]),
+    ("Rounding", &["floor", "fract", "count"]),
+    ("Blending", &["mix", "smoothstep"]),
+    ("Vectors", &["length", "dot", "normalize"]),
+];
 
 pub static TABLE: &[Entry] = &[
     Entry {
@@ -181,4 +200,22 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 fn normalize(v: &[f32]) -> Vec<f32> {
     let length = dot(v, v).sqrt();
     v.iter().map(|x| x / length).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GROUPS, TABLE};
+
+    #[test]
+    fn every_builtin_is_in_one_group() {
+        let grouped: Vec<&str> = GROUPS
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
+        for entry in TABLE {
+            let times = grouped.iter().filter(|name| **name == entry.name).count();
+            assert_eq!(times, 1, "{}", entry.name);
+        }
+        assert_eq!(grouped.len(), TABLE.len());
+    }
 }
