@@ -39,7 +39,7 @@ pub enum Edit {
         argument: usize,
         value: f64,
     },
-    /// A literal argument becomes a knob.
+    /// A literal argument becomes a knob, written in brackets.
     ToKnob { definition: String, argument: usize },
     /// A knob argument becomes its literal.
     FromKnob { definition: String, argument: usize },
@@ -283,11 +283,11 @@ fn to_knob(
 ) -> Result<String, EditError> {
     let found = argument_of(outline, definition, argument)?;
     match found.form {
-        ArgumentForm::Number(_) => Ok(replaced(
-            source,
-            found.span.start..found.span.start,
-            "knob ",
-        )),
+        // In brackets: a record written after the knob would else be read as its settings.
+        ArgumentForm::Number(_) => {
+            let knob = format!("(knob {})", &source[found.span.clone()]);
+            Ok(replaced(source, found.span.clone(), &knob))
+        }
         _ => Err(EditError::NotANumber(source[found.span.clone()].into())),
     }
 }

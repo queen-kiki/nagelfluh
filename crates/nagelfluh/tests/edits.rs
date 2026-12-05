@@ -67,7 +67,7 @@ fn a_literal_becomes_a_knob_and_back() {
         argument: 1,
     })
     .unwrap();
-    assert_eq!(changed_lines(&knob), ["size = clamp gain knob 0.1 2.0;"]);
+    assert_eq!(changed_lines(&knob), ["size = clamp gain (knob 0.1) 2.0;"]);
     let back = apply(
         &knob,
         &Edit::FromKnob {
