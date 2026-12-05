@@ -13,8 +13,8 @@ use std::sync::Arc;
 use crate::{
     host::{Host, ModuleError},
     kernel::{
-        Boxed, Named, Names, Place, Program, Scope, Term, Written, alternatives, anything,
-        evaluate, named, nothing, number, same, text, tuple,
+        Boxed, Named, Names, Program, Scope, Term, Written, alternatives, anything, evaluate,
+        named, nothing, number, same, text, tuple,
     },
 };
 
@@ -62,7 +62,6 @@ pub struct Resolved {
     pub program: Program,
     pub givens: Vec<Given>,
     pub places: Vec<Span>,
-    pub holes: Vec<Place>,
     pub errors: Vec<SyntaxError>,
 }
 
@@ -88,7 +87,6 @@ fn resolve_with(
         host,
         scope: Vec::new(),
         places: Vec::new(),
-        holes: Vec::new(),
         givens: Vec::new(),
         all_givens,
         in_given_type: false,
@@ -99,7 +97,6 @@ fn resolve_with(
         program,
         givens: resolver.givens,
         places: resolver.places,
-        holes: resolver.holes,
         errors: resolver.errors,
     }
 }
@@ -109,7 +106,6 @@ struct Resolver<'a, 's> {
     host: Option<&'a Host>,
     scope: Vec<Binder<'a, 's>>,
     places: Vec<Span>,
-    holes: Vec<Place>,
     givens: Vec<Given>,
     /// The inputs of the whole program, known before resolving.
     all_givens: usize,
@@ -118,7 +114,12 @@ struct Resolver<'a, 's> {
 }
 
 impl<'a, 's> Resolver<'a, 's> {
+    /// `ast` as a program: a walk as deep as the tree, so each level through `deep`.
     fn resolve(&mut self, ast: &'a Ast<'s>) -> Program {
+        crate::kernel::deep(|| self.resolved(ast))
+    }
+
+    fn resolved(&mut self, ast: &'a Ast<'s>) -> Program {
         let constant = Program::Constant;
         match ast {
             Ast::Number(x, level, _, _) => constant(number(*x, *level)),

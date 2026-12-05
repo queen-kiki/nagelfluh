@@ -10,7 +10,7 @@ use nagelfluh::{
     kernel::Term,
     parse::{
         Environment, Line, Parsed, Supply, core_environment, evaluate_parsed, format_file,
-        parse_file, parse_line, parse_term, print, render_errors, render_findings,
+        parse_file, parse_line, parse_term, print, print_type, render_errors, render_findings,
     },
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
@@ -112,12 +112,18 @@ fn answer(line: &str, environment: &mut Environment) {
     }
 }
 
-/// Runs `parsed`, prints its value and findings, and returns the value.
+/// Runs `parsed`, prints its value, a type as people read one, and its findings, and returns
+/// the value.
 fn show(source: &str, parsed: &Parsed, supply: Supply) -> Option<Term> {
+    let types = matches!(supply, Supply::Types);
     match evaluate_parsed(parsed, supply) {
         Ok(ran) => {
             if let Some(value) = &ran.value {
-                println!("{}", print(value));
+                let printed = match types {
+                    true => print_type(value),
+                    false => print(value),
+                };
+                println!("{printed}");
             }
             eprint!("{}", render_findings(source, parsed, &ran.findings));
             ran.value

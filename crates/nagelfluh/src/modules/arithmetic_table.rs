@@ -71,7 +71,7 @@ pub static MATH_INTRINSICS: &[Entry] = &[
     float("exp", Kind::Map1(f32::exp), "exp({0})"),
     float("log", Kind::Map1(f32::ln), "log({0})"),
     int_returning("floor", Kind::Map1(f32::floor), "floor({0})"),
-    // `count x`: the whole number below `x`, at least 0: a loop count from a frame-stage value.
+    // `count x`: the whole number at most `x`, at least 0.
     int_returning(
         "count",
         Kind::Map1(|x| x.max(0.0).floor()),

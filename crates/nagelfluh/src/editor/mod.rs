@@ -1,14 +1,16 @@
-//! Checked type & diagnostic projection of a nagelfluh program for the language server.
+//! A program as the language server reads it: per given, definition and the result its checked
+//! type, shown as people read types, and the findings in its statement; a function's parameters;
+//! what the program provides and what each place is.
 
 use crate::{
     host::Host,
     kernel::{
-        BaseType, Boxed, Closure, Finding, FindingKind, Literal, Number, Place, Program, Seen,
-        Severity, Term, alternatives, check, evaluate, nothing, num_type, sum, tuple,
+        Closure, Finding, FindingKind, Place, Program, Seen, Severity, Term, check, evaluate,
+        lower_normal_form, nothing, num_type,
     },
     parse::{
         OutlineFunction, Parsed, Span, Supply, SyntaxError, core_environment, evaluate_seen,
-        message, outline, parse_file_recovering, print,
+        message, outline, parse_file_recovering, print_type,
     },
 };
 
@@ -41,13 +43,7 @@ pub enum Preview {
 pub struct EditorNode {
     pub key: String,
     pub ty: String,
-    pub inputs: Vec<InputRow>,
     pub inner: Option<EditorGraph>,
-    pub findings: Vec<NodeFinding>,
-}
-
-#[derive(Clone, Debug)]
-pub struct InputRow {
     pub findings: Vec<NodeFinding>,
 }
 
@@ -79,13 +75,14 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         nodes.push(EditorNode {
             key: format!("{GIVEN}{}", given.label.as_deref().unwrap_or("")),
             ty: shown(ty),
-            inputs: Vec::new(),
             inner: None,
             findings: Vec::new(),
         });
     }
 
-    let def_types = definition_types(&parsed.program, &given_types);
+    let all_types = definition_types(&parsed.program, &given_types);
+    // The program defines the module of each `use` first, then the file's definitions.
+    let def_types = all_types.get(outline.uses.len()..).unwrap_or_default();
     for (index, def) in outline.definitions.iter().enumerate() {
         let ty = def_types.get(index).map(shown).unwrap_or_default();
         let node_findings = take_findings(&mut all_findings, &def.statement_span);
@@ -97,7 +94,6 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         nodes.push(EditorNode {
             key: def.name.clone(),
             ty,
-            inputs: Vec::new(),
             inner,
             findings: node_findings,
         });
@@ -114,7 +110,6 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
     nodes.push(EditorNode {
         key: RESULT.to_owned(),
         ty: result_ty,
-        inputs: Vec::new(),
         inner: None,
         findings: result_findings,
     });
@@ -168,13 +163,14 @@ fn inner_graph(func: &OutlineFunction, fn_type: Option<&Term>) -> Option<EditorG
         let domain = current
             .as_ref()
             .and_then(|t| t.get::<Closure>())
-            .map(|(c, ())| shown(&c.domain))
-            .unwrap_or_else(|| "Any".to_owned());
-        parameters.push((param.name.clone(), domain));
+            .and_then(|(c, ())| lower_normal_form(&c.domain));
+        let shown_domain = domain.as_ref().map_or_else(|| "Any".to_owned(), shown);
+        parameters.push((param.name.clone(), shown_domain));
         current = current
             .as_ref()
             .and_then(|t| t.get::<Closure>())
-            .and_then(|(c, ())| c.result_on(&c.domain).ok());
+            .zip(domain)
+            .and_then(|((c, ()), domain)| c.result_on(&domain).ok());
     }
     Some(EditorGraph {
         nodes: Vec::new(),
@@ -239,39 +235,7 @@ fn take_findings(findings: &mut Vec<NodeFinding>, span: &Span) -> Vec<NodeFindin
     inside
 }
 
-/// Prints a checked type with number literals shown as `Num`.
+/// A checked type, as people read one.
 fn shown(term: &Term) -> String {
-    let widened = widen_literals(term).unwrap_or_else(|| term.clone());
-    print(&widened)
-}
-
-fn widen_literals(term: &Term) -> Option<Term> {
-    let words: Vec<Term> = alternatives(term)
-        .iter()
-        .map(|w| {
-            let atoms: Vec<Term> = w.iter().map(widen_atom).collect();
-            tuple(&atoms).ok()
-        })
-        .collect::<Option<Vec<_>>>()?;
-    sum(&words).ok()
-}
-
-fn widen_atom(atom: &Term) -> Term {
-    if let Some((lit, ())) = atom.get::<Literal<Number>>() {
-        return BaseType::<Number>::level_term(lit.level);
-    }
-    if let Some((Boxed, inside)) = atom.get::<Boxed>() {
-        return Term::new(Boxed, inside.iter().map(widen_atom).collect());
-    }
-    atom.clone()
-}
-
-trait LevelTerm {
-    fn level_term(level: u32) -> Term;
-}
-
-impl LevelTerm for BaseType<Number> {
-    fn level_term(level: u32) -> Term {
-        num_type(level)
-    }
+    print_type(term)
 }

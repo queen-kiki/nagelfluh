@@ -4,7 +4,7 @@ use ariadne::{Label, Report, ReportKind, Source};
 
 use crate::kernel::{Finding, FindingKind, Misfit, Severity};
 
-use super::{Parsed, Span, SyntaxError, print_cut};
+use super::{Parsed, Span, SyntaxError, print_cut, print_type};
 
 /// The most characters of a term a message shows; a longer one is cut.
 const MAX_SHOWN: usize = 80;
@@ -20,7 +20,10 @@ pub fn message(
     let Some(misfit) = misfit else {
         return words;
     };
-    let left = print_cut(&misfit.left, MAX_SHOWN);
+    let left = match misfit.left_is_type {
+        true => cut(&print_type(&misfit.left), MAX_SHOWN),
+        false => print_cut(&misfit.left, MAX_SHOWN),
+    };
     let as_written = written
         .zip(misfit.domain_written_at)
         .and_then(|((source, parsed), at)| {

@@ -4,7 +4,7 @@
 //! ```text
 //! file      := use* statement* "provide" term ";"?
 //! use       := "native"? "use" name ";"
-//! statement := name "=" term ";"
+//! statement := ("private" | "intrinsic")? name "=" term ";"
 //! term      := statement* ascribed
 //! ascribed  := sum ("::" sum)?
 //! sum       := tuple ("|" tuple)*
@@ -18,11 +18,9 @@
 //! proj      := primary ("." index)*
 //! index     := nat | name ("@" nat)?
 //! primary   := atom ("@" nat)? | name ("@" nat)? | "!" | "(" ")" | "(" term ")" | "{" term? "}"
-//!            | "given" primary | knob | "_"
+//!            | "given" proj | lambda
 //! atom      := number | text | "#" name
-//! knob      := "knob" "-"? number ("(" setting ("," setting)* ")")?
-//! setting   := name ":" ("-"? number | text)
-//!            | name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
+//! lambda    := name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
 //! body      := statement* sum
 //! ```
 //!
@@ -60,7 +58,7 @@ pub enum Qualifier {
     Public,
     /// Usable in its file, not offered to users of the module.
     Private,
-    /// Native-side primitive with CPU and WGSL realisations; hidden from editor add menus.
+    /// A native primitive the module's own definitions build on; not offered in completions.
     Intrinsic,
 }
 

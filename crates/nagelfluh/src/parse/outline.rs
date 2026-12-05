@@ -1,7 +1,6 @@
 //! Where the parts of a file are written, from its syntax tree alone: what an editor rewrites
 //! and shows. Each `use`, each definition (its name, value and whole statement), each argument
-//! of an application, each knob, each hole, the `provide`; a function's parameters and its
-//! inside. `uses_of` finds every use a definition's name reaches. Neither resolves names or
+//! of an application, the `provide`; a function's parameters and its inside. `uses_of` finds every use a definition's name reaches. Neither resolves names or
 //! checks, so both work on a file that does not check; on a file that does not parse they see
 //! what the grammar's recovery keeps (`grammar::file_grammar`). Knows the syntax tree and the
 //! tokens; nothing of programs. Over 300 lines: one walk over the syntax tree for the outline
@@ -23,8 +22,6 @@ pub struct Outline {
     pub uses: Vec<OutlineUse>,
     pub definitions: Vec<OutlineDefinition>,
     pub provided: Option<OutlineProvide>,
-    pub holes: Vec<Span>,
-    pub knobs: Vec<OutlineKnob>,
     pub errors: Vec<SyntaxError>,
 }
 
@@ -57,14 +54,13 @@ pub struct OutlineProvide {
 
 /// A value as written: its span; the application it is, when it is one application of a name
 /// or a module's member; the function it is, when it is one; the names it reads that it does
-/// not bind itself, in order, once each; the knobs in it.
+/// not bind itself, in order, once each.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineValue {
     pub span: Span,
     pub call: Option<Call>,
     pub function: Option<OutlineFunction>,
     pub reads: Vec<String>,
-    pub knobs: Vec<OutlineKnob>,
 }
 
 /// A name, or a module's member `m.f`, applied to arguments written one after another.
@@ -102,9 +98,6 @@ pub enum ArgumentForm {
     /// Anything larger.
     Expression,
 }
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct OutlineKnob;
 
 /// A function: its parameters, outermost first, its definitions inside and its result.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,14 +137,12 @@ pub fn outline(source: &str) -> Outline {
             }),
             _ => outline.definitions.push(writer.definition(statement)),
         }
-        collect_leaves(&statement.value, &mut outline.holes, &mut outline.knobs);
     }
     if let Some(provided) = &file.provided {
         outline.provided = Some(OutlineProvide {
             statement_span: provided.whole.clone(),
             value: writer.value(&provided.term, provided.span.clone()),
         });
-        collect_leaves(&provided.term, &mut outline.holes, &mut outline.knobs);
     }
     outline
 }
@@ -173,15 +164,12 @@ impl Writer<'_> {
     }
 
     fn value(&self, ast: &Ast, span: Span) -> OutlineValue {
-        let mut knobs = Vec::new();
-        collect_leaves(ast, &mut Vec::new(), &mut knobs);
         let mut reads = Vec::new();
         free_names(ast, &mut Vec::new(), &mut reads);
         OutlineValue {
             call: self.call(ast, &span),
             function: self.function(ast, &span),
             reads,
-            knobs,
             span,
         }
     }
@@ -438,8 +426,6 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         Ast::Define(statement, body) => vec![&statement.value, body],
     }
 }
-
-fn collect_leaves(_ast: &Ast, _holes: &mut Vec<Span>, _knobs: &mut Vec<OutlineKnob>) {}
 
 /// The names `ast` reads that it does not bind, in order, each once; `bound` holds the names
 /// bound around the part being walked.

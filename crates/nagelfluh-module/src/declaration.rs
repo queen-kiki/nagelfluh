@@ -83,7 +83,7 @@ pub struct Realisations {
     pub preserves_int: bool,
     /// Whether the result is always `Int` (e.g. `count`).
     pub returns_int: bool,
-    /// Whether this constant is a native-side intrinsic hidden from editor add menus.
+    /// Whether this constant is a native-side intrinsic, not offered in completions.
     pub intrinsic: bool,
     /// Over whole-track values, once per edit.
     pub track: Option<TrackComputation>,

@@ -2,13 +2,12 @@
 //! places, and values back to text. logos lexes (`lex.rs`), chumsky parses into an AST
 //! (`grammar.rs`, which holds the grammar), `resolve.rs` turns names into de Bruijn indices
 //! and the environment's values. `print.rs` writes values so they read back where that is
-//! possible; `supply.rs` runs a parsed program on values, types or unknowns of its givens;
+//! possible; `supply.rs` runs a parsed program on values or types of its givens;
 //! `render.rs` renders errors and findings with ariadne, the one place that makes text of them;
 //! `outline.rs` gives the spans an editor rewrites, from the syntax tree alone.
 //! Knows the kernel; the kernel knows nothing of it.
 
 mod format;
-mod formers;
 mod grammar;
 mod layout;
 mod lex;
@@ -37,15 +36,13 @@ use crate::{
 };
 
 pub use format::{WIDTH, format_file, format_term};
-pub use formers::{Former, formers};
 pub use grammar::{BINARY, NEGATION, Qualifier, Span};
 pub(crate) use lex::{Token, with_comments};
 pub use outline::{
-    Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob,
-    OutlineParameter, OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of,
-    written_as,
+    Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineParameter,
+    OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
 };
-pub use print::{print, print_cut, print_lines};
+pub use print::{print, print_cut, print_lines, print_type, print_type_lines};
 pub use render::{message, render_errors, render_findings};
 pub use supply::{Supply, SupplyError, evaluate_parsed, evaluate_seen};
 
@@ -54,8 +51,8 @@ pub type Environment = BTreeMap<String, Term>;
 
 /// The environment of the core: the base types `Num`, `Int` and `Text` on level 1, `Any`,
 /// `Atom` and `NatTree`, `unbox`, `fold`, `nat`, `many`, `within` and the builtins of the
-/// arithmetic module. Built once per process, so every program's `add` is one
-/// instance and their computed unknowns meet (`kernel::Primitive`).
+/// arithmetic module. Built once per process, so every program's `add` is one builtin: two
+/// builtins are equal when their primitive is one instance (`kernel::Primitive`).
 pub fn core_environment() -> Environment {
     CORE.clone()
 }
@@ -111,13 +108,12 @@ pub struct Given {
 }
 
 /// A parsed program: free variable `i` from the outside is given `i`; place `p` is written at
-/// `places[p]`; `holes` are the places of its holes.
+/// `places[p]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub program: Program,
     pub givens: Vec<Given>,
     pub places: Vec<Span>,
-    pub holes: Vec<Place>,
 }
 
 impl Parsed {
@@ -278,7 +274,6 @@ pub fn parse_file_recovering(
         program: resolved.program,
         givens: resolved.givens,
         places: resolved.places,
-        holes: resolved.holes,
     };
     (Some(parsed), errors)
 }
@@ -330,7 +325,6 @@ fn resolved(
         program: resolved.program,
         givens: resolved.givens,
         places: resolved.places,
-        holes: resolved.holes,
     })
 }
 

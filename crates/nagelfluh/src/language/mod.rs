@@ -13,7 +13,7 @@ use crate::editor::{EditorGraph, EditorNode, GIVEN, Preview, RESULT, editor_grap
 use crate::host::Host;
 use crate::parse::{
     CORE_TYPES, Outline, OutlineDefinition, OutlineFunction, Span, Token, WIDTH, core_environment,
-    outline, print_lines, with_comments,
+    outline, print_lines, print_type_lines, with_comments,
 };
 
 /// A diagnostic at a byte span.
@@ -260,7 +260,11 @@ impl Document {
             .iter()
             .filter(|(span, _)| span.start >= within.start && span.end <= within.end)
             .max_by_key(|(span, _)| span.len())?;
-        Some(preview_text(&format!("{name} "), preview, WIDTH))
+        let prefix = match self.givens.contains(name) {
+            true => format!("given {name} "),
+            false => format!("{name} "),
+        };
+        Some(preview_text(&prefix, preview, WIDTH))
     }
 
     /// The innermost expression around `offset` that the run reached, and what it is.
@@ -433,13 +437,17 @@ impl Document {
 /// `head` and `= value` or `:: type`, laid out to `width`, its lines after the first indented
 /// under the value, at most `MAX_PREVIEW` of them.
 fn preview_text(head: &str, preview: &Preview, width: usize) -> String {
-    let (sign, term) = match preview {
-        Preview::Value(value) => ("= ", value),
-        Preview::Type(type_of) => (":: ", type_of),
+    let sign = match preview {
+        Preview::Value(_) => "= ",
+        Preview::Type(_) => ":: ",
     };
     let head = format!("{head}{sign}");
     let indent = " ".repeat(head.chars().count());
-    let lines = print_lines(term, width.saturating_sub(indent.len()).max(1));
+    let width = width.saturating_sub(indent.len()).max(1);
+    let lines = match preview {
+        Preview::Value(value) => print_lines(value, width),
+        Preview::Type(type_of) => print_type_lines(type_of, width),
+    };
     let mut text = head;
     for (n, line) in lines.lines().enumerate() {
         if n == MAX_PREVIEW {

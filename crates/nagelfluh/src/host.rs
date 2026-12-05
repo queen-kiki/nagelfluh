@@ -59,8 +59,6 @@ pub enum ModuleError {
     Supply { name: String, error: SupplyError },
     #[error("{name}: a given without a label")]
     Unlabelled { name: String, span: Span },
-    #[error("{name}: holes")]
-    Open { name: String },
     #[error("{name}: {error}")]
     Record { name: String, error: AlgebraError },
 }
@@ -121,14 +119,10 @@ pub struct Host {
     natives: BTreeMap<String, Module>,
     sources: BTreeMap<String, String>,
     directories: Vec<PathBuf>,
-    /// The open scene's file: its directory is served too, the scene itself is not a module.
+    /// The open file: its directory is served too, the file itself is not a module.
     beside: RefCell<Option<PathBuf>>,
     state: RefCell<State>,
 }
-
-/// The label under which a module may say how its types look on a canvas: a record with, per
-/// type it provides, a record of what an editor reads (`colour`, `preview`).
-pub const CANVAS_STYLE: &str = "canvas_style";
 
 /// The extension of a module's file in a directory.
 const EXTENSION: &str = "nf";
@@ -163,17 +157,17 @@ impl Host {
             .with_directory(crate::modules::DIRECTORY)
     }
 
-    /// Serves the directory of the scene at `scene` too, but not the scene itself, in place of
-    /// the directory of the scene served before.
-    pub fn serve_beside(&self, scene: &std::path::Path) {
-        *self.beside.borrow_mut() = Some(scene.to_owned());
+    /// Serves the directory of the open file at `file` too, but not the file itself, in place
+    /// of the directory of the file open before.
+    pub fn serve_beside(&self, file: &std::path::Path) {
+        *self.beside.borrow_mut() = Some(file.to_owned());
     }
 
-    /// The directories served: those constructed with, then the open scene's.
+    /// The directories served: those constructed with, then the open file's.
     fn served_directories(&self) -> Vec<PathBuf> {
         let mut directories = self.directories.clone();
         let beside = self.beside.borrow();
-        let parent = beside.as_ref().and_then(|scene| scene.parent());
+        let parent = beside.as_ref().and_then(|file| file.parent());
         if let Some(parent) = parent {
             let parent = match parent.as_os_str().is_empty() {
                 true => std::path::Path::new("."),
@@ -184,10 +178,10 @@ impl Host {
         directories
     }
 
-    /// Whether `name` is the open scene's own file.
-    fn is_scene(&self, name: &str) -> bool {
+    /// Whether `name` is the open file's own.
+    fn is_open_file(&self, name: &str) -> bool {
         let beside = self.beside.borrow();
-        let stem = beside.as_ref().and_then(|scene| scene.file_stem());
+        let stem = beside.as_ref().and_then(|file| file.file_stem());
         stem.is_some_and(|stem| stem == name)
     }
 
@@ -222,7 +216,7 @@ impl Host {
                 }
             }
         }
-        names.retain(|name| !self.is_scene(name));
+        names.retain(|name| !self.is_open_file(name));
         names.sort();
         names.dedup();
         names
@@ -285,26 +279,6 @@ impl Host {
         reached
     }
 
-    /// What the modules `used`, and those they use, say of how their types look on a canvas:
-    /// per type a module provides and names in its optional record `canvas_style`, the type
-    /// and its style.
-    pub fn canvas_styles(&self, used: &[String]) -> Vec<(Term, Term)> {
-        let mut styles = Vec::new();
-        for (_, value) in self.reached(used) {
-            let Ok(declared) = crate::kernel::get(&value, CANVAS_STYLE) else {
-                continue;
-            };
-            for label in labels(&declared) {
-                let ty = crate::kernel::get(&value, &label);
-                let style = crate::kernel::get(&declared, &label);
-                if let (Ok(ty), Ok(style)) = (ty, style) {
-                    styles.push((ty, style));
-                }
-            }
-        }
-        styles
-    }
-
     /// The labels of the module `name`'s value, in order: what `name.label` can read; for a
     /// native module with givens, what the record it gives for them offers. Loads the module.
     pub fn members(&self, name: &str) -> Result<Vec<String>, ModuleError> {
@@ -348,8 +322,8 @@ impl Host {
         found.map(|(_, term)| term)
     }
 
-    /// Whether `member` of module `name` is marked `private` or `intrinsic` (and so hidden from
-    /// editor add menus). If the file defines `member`, its qualifier decides; otherwise a native
+    /// Whether `member` of module `name` is marked `private` or `intrinsic`, and so not offered
+    /// in completions. If the file defines `member`, its qualifier decides; otherwise a native
     /// constant's `intrinsic` flag decides.
     pub fn is_hidden(&self, name: &str, member: &str) -> bool {
         if let Some(source) = self.source_of(name)
@@ -409,7 +383,7 @@ impl Host {
         if let Some(source) = self.sources.get(name) {
             return Ok(Some(Found::File(source.clone())));
         }
-        if name.chars().all(|c| c.is_alphanumeric() || c == '_') && !self.is_scene(name) {
+        if name.chars().all(|c| c.is_alphanumeric() || c == '_') && !self.is_open_file(name) {
             for directory in &self.served_directories() {
                 let path = directory.join(format!("{name}.{EXTENSION}"));
                 if !path.is_file() {
@@ -735,9 +709,6 @@ fn evaluate_file(
     host: &Host,
 ) -> Result<Term, ModuleError> {
     let parsed = parse_file(source, environment, host).map_err(|errors| syntax(name, errors))?;
-    if !parsed.holes.is_empty() {
-        return Err(ModuleError::Open { name: name.into() });
-    }
     let supply = |error| ModuleError::Supply {
         name: name.into(),
         error,
