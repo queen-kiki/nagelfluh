@@ -9,7 +9,8 @@ use nagelfluh::{
     scene::{CompileError, compile, sources_of},
 };
 
-const INPUTS: &str = "in = given (p: (Num, Num, Num), t: Num);\n";
+const INPUTS: &str =
+    "use math;\nin = given (p: (Num, Num, Num), t: Num);\nlength = math.length;\nsin = math.sin;\n";
 
 /// The notes of the check of `body`: the text each is at and the type it expects.
 fn expected(body: &str) -> Vec<(String, String)> {
@@ -62,5 +63,5 @@ fn a_builtin_on_a_hole_is_a_number() {
 
 /// No modules.
 fn host() -> Host {
-    Host::new()
+    Host::new().with_std()
 }

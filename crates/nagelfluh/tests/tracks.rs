@@ -225,7 +225,7 @@ fn two_operators_chain() {
 #[test]
 fn a_reading_runs_per_frame_and_not_per_pixel() {
     let host = Host::new().with_native(waves());
-    let compiled = compiled(&host, "provide length in.p - waves.level in.wave in.t").unwrap();
+    let compiled = compiled(&host, "provide in.p.0 - waves.level in.wave in.t").unwrap();
     let nodes = &compiled.residual.program.nodes;
     let read = nodes
         .iter()
@@ -310,7 +310,7 @@ fn a_whole_track_value_is_computed_once_per_description() {
     );
 
     let renamed = "louder_wave = waves.louder (1.0 + 1.0) in.wave;\n\
-                   provide   length in.p - waves.level louder_wave in.t";
+                   provide   in.p.0 - waves.level louder_wave in.t";
     distances_with(&compiled(&host, renamed).unwrap(), &mut memo, &[0.0], &wave);
     assert_eq!(computed.load(Ordering::Relaxed), 1, "the same description");
 
@@ -413,9 +413,8 @@ mod low_kick {
         let host = Host::new()
             .with_native(viz_data::module::module())
             .with_native(viz_audio::module::module())
-            .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes/low_kick.nf");
-        let source = std::fs::read_to_string(path).unwrap();
+            .with_std();
+        let source = include_str!("fixtures/low_kick.nf");
         let mut sources = sources_of(&scene::module());
         sources.push(Source {
             label: "sound".into(),
@@ -424,7 +423,7 @@ mod low_kick {
             stage: Stage::Track,
         });
         let compiled =
-            compile(&source, &sources, &host).unwrap_or_else(|e| panic!("{}", e.render(&source)));
+            compile(source, &sources, &host).unwrap_or_else(|e| panic!("{}", e.render(source)));
         let sound = Value::Sound(sound());
         let handle = viz_data::module::handle(Arc::new(sound.clone()), "test");
         let inputs = |name: &str| (name == "sound").then(|| handle.clone());

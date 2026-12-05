@@ -10,7 +10,7 @@ use nagelfluh::{
     wgsl::emit,
 };
 
-const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
+const INPUTS: &str = "use math;\nuse track;\nin = given (p: (Num, Num, Num), t: Num);\nfloor = math.floor;\ncount = math.count;\nlength = math.length;\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
     let source = format!("{INPUTS}{body}");
@@ -118,5 +118,5 @@ fn a_knob_as_a_filter_parameter_is_recorded_with_its_signal() {
 
 /// The modules scenes here may use: a track with `bass`.
 fn host() -> Host {
-    Host::new().with_native(track::module(&["bass"]))
+    Host::new().with_native(track::module(&["bass"])).with_std()
 }

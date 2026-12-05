@@ -68,6 +68,12 @@ impl ModuleConstant {
         pixel.map(|w| w.expression.as_str())
     }
 
+    /// The integer WGSL expression with `{0}`, `{1}`, .. for `i32` arguments, when it has one.
+    pub fn wgsl_int(&self) -> Option<&str> {
+        let pixel = self.constant.realisations.pixel_int.as_ref();
+        pixel.map(|w| w.expression.as_str())
+    }
+
     /// Its CPU realisation on values, numbers or handles: numbers.
     pub fn compute_values(&self, values: &[Value]) -> Result<Vec<f64>, PrimitiveError> {
         let realisations = &self.constant.realisations;
@@ -170,6 +176,14 @@ impl Primitive for ModuleConstant {
     fn result_type(&self) -> Option<Term> {
         self.result_type.clone()
     }
+
+    fn preserves_int(&self) -> bool {
+        self.constant.realisations.preserves_int
+    }
+
+    fn returns_int(&self) -> bool {
+        self.constant.realisations.returns_int
+    }
 }
 
 /// The atoms of a value of a declared type: its numbers, or one for a base type or a function.
@@ -197,6 +211,11 @@ fn function_of_numbers(ty: &Type) -> Option<FunctionShape> {
 /// The WGSL expression of a primitive that is a module's constant, when it has one.
 pub fn wgsl_of(primitive: &dyn Primitive) -> Option<&str> {
     module_constant(primitive)?.wgsl()
+}
+
+/// The integer WGSL expression of a primitive that is a module's constant, when it has one.
+pub fn wgsl_int_of(primitive: &dyn Primitive) -> Option<&str> {
+    module_constant(primitive)?.wgsl_int()
 }
 
 /// A constant's `filter` realisation as a kernel `Filter`.

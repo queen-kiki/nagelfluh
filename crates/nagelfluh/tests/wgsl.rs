@@ -12,7 +12,7 @@ use nagelfluh::{
 
 const TOLERANCE: f32 = 1e-5;
 
-const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
+const INPUTS: &str = "use math;\nuse track;\nin = given (p: (Num, Num, Num), t: Num);\nmin = math.min;\nmax = math.max;\nabs = math.abs;\nsin = math.sin;\ncos = math.cos;\nfloor = math.floor;\ncount = math.count;\nclamp = math.clamp;\nmix = math.mix;\nlength = math.length;\ndot = math.dot;\nnormalize = math.normalize;\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
 
 fn scene(body: &str) -> Residual {
     let src = format!("{INPUTS}{body}");
@@ -175,7 +175,7 @@ fn every_scene_validates() {
         ]))
         .with_native(viz_data::module::module())
         .with_native(viz_audio::module::module())
-        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+        .with_std();
     // `low_kick` analyses a sound, a whole-track value.
     let mut sources = sources_of(&scene::module());
     sources.push(Source {
@@ -184,13 +184,18 @@ fn every_scene_validates() {
         width: 1,
         stage: Stage::Track,
     });
-    let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
-    for entry in scenes {
+    let fixtures =
+        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures")).unwrap();
+    for entry in fixtures {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "nf") {
             continue;
         }
         let name = path.file_name().unwrap().to_str().unwrap();
+        // `readings.nf` carries deliberate type errors for the editor's findings tests.
+        if name == "readings.nf" {
+            continue;
+        }
         let source = std::fs::read_to_string(&path).unwrap();
         let compiled = compile(&source, &sources, &host)
             .unwrap_or_else(|e| panic!("{name}: {}", e.render(&source)));
@@ -202,12 +207,13 @@ fn every_scene_validates() {
 /// definition's formula carries none.
 #[test]
 fn a_uniform_is_named_by_its_definition() {
-    let source = "use track;
+    let source = "use math;
+use track;
 in = given (p: (Num, Num, Num), t: Num);
 level = track.bass in.t;
 radius = 1.0 + 0.2 * level;
 also = radius;
-provide length in.p - radius - length in.p * (2.0 + level)
+provide math.length in.p - radius - math.length in.p * (2.0 + level)
 ";
     let compiled = compile(source, &sources_of(&scene::module()), &host()).unwrap();
     let residual = &compiled.residual;
@@ -227,5 +233,25 @@ provide length in.p - radius - length in.p * (2.0 + level)
 
 /// The modules scenes here may use: a track with `bass`.
 fn host() -> Host {
-    Host::new().with_native(track::module(&["bass"]))
+    Host::new().with_native(track::module(&["bass"])).with_std()
+}
+
+#[test]
+fn int_values_lower_to_i32_and_validate() {
+    let source = "\
+use math;
+p = given (Num, Num, Num);
+t = given Num;
+n = math.count t;
+m = (n * 2 + 1) + (math.floor p.0 * 3);
+provide math.length p - m / 10";
+    let compiled = compile(
+        source,
+        &sources_of(&scene::module()),
+        &Host::new().with_std(),
+    )
+    .unwrap();
+    let shader = emit(&compiled.residual, "distance_to_scene", "Scene").unwrap();
+    assert!(shader.text.contains("i32"), "{}", shader.text);
+    validate(&shader);
 }

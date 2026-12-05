@@ -1,19 +1,17 @@
 //! nagelfluh: a small language whose terms denote sets of flat tuples of atoms.
 
-pub mod blank;
 pub mod builtin;
-pub mod canvas_style;
+pub mod compile;
 pub mod edit;
 pub mod editor;
-pub mod eval;
-mod handles;
 pub mod host;
 pub mod kernel;
+pub mod language;
 pub mod modules;
 pub mod parse;
-pub mod residual;
-mod restructure;
-pub mod scene;
-pub mod type_names;
-pub mod value;
-pub mod wgsl;
+
+pub use compile::{eval, residual, scene, value, wgsl};
+pub use edit::blank;
+pub use editor::{canvas_style, type_names};
+
+use compile::handles;

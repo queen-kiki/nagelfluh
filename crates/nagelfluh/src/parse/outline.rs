@@ -11,7 +11,7 @@ use chumsky::prelude::*;
 
 use super::{
     SyntaxError,
-    grammar::{self, Ast, Setting, Span, Statement},
+    grammar::{self, Ast, Qualifier, Setting, Span, Statement},
     input,
     lex::{self, Token},
     syntax_errors,
@@ -38,16 +38,14 @@ pub struct OutlineUse {
     pub statement_span: Span,
 }
 
-/// `name = value;`: the name, the value and the statement from the name to its semicolon. A
-/// label of `open t;` is a definition `l = t.l` whose statement is the `open`'s.
+/// `name = value;`: the name, the value and the statement from the name to its semicolon.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineDefinition {
     pub name: String,
     pub name_span: Span,
     pub statement_span: Span,
     pub value: OutlineValue,
-    /// Whether the definition is a label of an `open`.
-    pub opened: bool,
+    pub qualifier: Qualifier,
 }
 
 /// `provide value;`, the whole statement and its value.
@@ -177,7 +175,7 @@ impl Writer<'_> {
             name_span: statement.span.clone(),
             statement_span: statement.whole.clone(),
             value: self.value(&statement.value, statement.value_span.clone()),
-            opened: statement.opened,
+            qualifier: statement.qualifier,
         }
     }
 

@@ -21,7 +21,7 @@ const TOLERANCE: f32 = 1e-5;
 /// Generated scenes per property.
 const CASES: u32 = 256;
 
-const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\ntreble = track.treble;\n";
+const INPUTS: &str = "use math;\nuse track;\nin = given (p: (Num, Num, Num), t: Num);\nmin = math.min;\nmax = math.max;\nabs = math.abs;\nsign = math.sign;\nsin = math.sin;\ncos = math.cos;\ntan = math.tan;\nasin = math.asin;\nacos = math.acos;\natan = math.atan;\natan2 = math.atan2;\nsqrt = math.sqrt;\npow = math.pow;\nexp = math.exp;\nlog = math.log;\nfloor = math.floor;\nfract = math.fract;\nmod = math.mod;\ncount = math.count;\nstep = math.step;\nclamp = math.clamp;\nmix = math.mix;\nsmoothstep = math.smoothstep;\nlength = math.length;\ndot = math.dot;\nnormalize = math.normalize;\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\ntreble = track.treble;\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
     compile(
@@ -446,5 +446,7 @@ fn an_unknown_feature_is_an_unbound_name() {
 
 /// The modules scenes here may use: a track with `bass`, `treble`.
 fn host() -> Host {
-    Host::new().with_native(track::module(&["bass", "treble"]))
+    Host::new()
+        .with_native(track::module(&["bass", "treble"]))
+        .with_std()
 }

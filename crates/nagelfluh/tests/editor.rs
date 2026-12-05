@@ -15,16 +15,17 @@ use nagelfluh::{
     scene::{Source, sources_of},
 };
 
-const SOURCE: &str = "use track;
+const SOURCE: &str = "use math;
+use track;
 in = given (p: (Num, Num, Num), t: Num);
 level = track.smooth (knob 0.2) track.bass in.t;
 size = 0.3 + 0.5 * level;
-box = (q :: (Num, Num, Num)) => (d = abs q - (size, size, size); length d);
+box = (q :: (Num, Num, Num)) => (d = math.abs q - (size, size, size); math.length d);
 provide box in.p - 0.01
 ";
 
 fn host() -> Host {
-    Host::new().with_native(track::module(&["bass"]))
+    Host::new().with_native(track::module(&["bass"])).with_std()
 }
 
 /// The modules the scenes use.
@@ -39,16 +40,16 @@ fn scenes_host() -> Host {
         .with_native(viz_data::module::module())
         .with_source(viz_data::module::NAME, viz_data::module::SOURCE)
         .with_native(viz_audio::module::module())
-        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+        .with_std()
 }
 
 fn scene_source(name: &str) -> String {
-    let path = format!("{}/scenes/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(path).unwrap()
 }
 
 fn scene_names() -> Vec<String> {
-    let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).unwrap();
+    let scenes = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures")).unwrap();
     let mut names: Vec<String> = scenes
         .map(|e| e.unwrap().file_name().to_str().unwrap().to_owned())
         .filter(|name| name.ends_with(".nf"))
@@ -97,7 +98,7 @@ fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
             .any(|w| w.from == "level" && w.to == "size")
     );
     // An input is a node per label, read by the definition holding it.
-    assert_eq!(node(&graph, "given p").ty, "Num, Num, Num");
+    assert_eq!(node(&graph, "given p").ty, "Vec3");
     assert_eq!(node(&graph, "in").kind, NodeKind::Record);
     assert_eq!(node(&graph, "in").ty, "p: (Num, Num, Num), t: Num");
     assert!(
@@ -109,14 +110,11 @@ fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
     // A function definition opens, its parameter a boundary; its type is an arrow.
     let function = node(&graph, "box");
     assert_eq!(function.kind, NodeKind::Function);
-    assert_eq!(function.ty, "(Num, Num, Num) -> Num");
+    assert_eq!(function.ty, "Vec3 -> Num");
     let inner = function.inner.as_ref().unwrap();
-    assert_eq!(
-        inner.parameters,
-        [("q".to_owned(), "Num, Num, Num".to_owned())]
-    );
+    assert_eq!(inner.parameters, [("q".to_owned(), "Vec3".to_owned())]);
     let inside = &inner.nodes[0];
-    assert_eq!(inside.ty, "Num, Num, Num");
+    assert_eq!(inside.ty, "Vec3");
     assert_eq!(inside.reads_parameters, [0]);
     assert!(inside.reads.contains(&"size".to_owned()));
     assert_eq!(graph.outputs, [RESULT]);
@@ -124,11 +122,12 @@ fn definitions_and_inputs_are_nodes_with_rows_wires_and_kinds() {
 
 #[test]
 fn an_application_of_a_function_has_a_row_per_argument_from_its_domain() {
-    let source = "in = given (p: (Num, Num, Num));
-sphere = (pos :: (Num, Num, Num)) => (r :: Num) => length pos - r;
+    let source = "use math;
+in = given (p: (Num, Num, Num));
+sphere = (pos :: (Num, Num, Num)) => (r :: Num) => math.length pos - r;
 d = sphere in.p 0.5;
 provide d";
-    let graph = editor_graph(source, &Host::new()).unwrap();
+    let graph = editor_graph(source, &Host::new().with_std()).unwrap();
     let applied = node(&graph, "d");
     assert_eq!(applied.callee.as_deref(), Some("sphere"));
     let rows: Vec<(&str, &str)> = applied
@@ -139,7 +138,7 @@ provide d";
     assert_eq!(rows, [("pos", "Num, Num, Num"), ("r", "Num")]);
     assert_eq!(applied.inputs[1].feed, Feed::Literal("0.5".into()));
     assert_eq!(applied.inputs[1].argument, Some(1));
-    assert_eq!(node(&graph, "sphere").ty, "(Num, Num, Num) -> Num -> Num");
+    assert_eq!(node(&graph, "sphere").ty, "Vec3 -> Num -> Num");
 }
 
 #[test]
@@ -192,14 +191,14 @@ fn kind_from_type(ty: &str) -> NodeKind {
         "Vec2" => NodeKind::Numbers { width: 2 },
         "Vec3" => NodeKind::Numbers { width: 3 },
         "Vec4" => NodeKind::Numbers { width: 4 },
+        t if t.contains(" | ") => NodeKind::Sum {
+            alternatives: t.split(" | ").count(),
+        },
         t if t.contains("->") || t.contains("=>") => NodeKind::Function,
         t if t.split(", ").all(|p| p == "Num" || p.ends_with("@1")) => NodeKind::Numbers {
             width: t.split(", ").count(),
         },
         t if t.contains(": ") => NodeKind::Record,
-        t if t.contains(" | ") => NodeKind::Sum {
-            alternatives: t.split(" | ").count(),
-        },
         _ => NodeKind::Track,
     }
 }
@@ -338,11 +337,12 @@ fn a_program_with_holes_has_a_graph_and_a_hole_is_a_missing_row() {
 }
 
 const BROKEN: &str = "use track;
+use math;
 a = 1.0;
 b = a + 2.0;
 c = (a, b;
 d = b * 3.0;
-e = sin d;
+e = math.sin d;
 provide e";
 
 #[test]
@@ -353,9 +353,9 @@ fn the_outline_of_a_file_with_a_syntax_error_keeps_the_definitions_around_it() {
     assert_eq!(names, ["a", "b", "c", "d", "e"]);
     assert_eq!(found.uses[0].name, "track");
     let e = &found.definitions[4];
-    assert_eq!(&BROKEN[e.statement_span.clone()], "e = sin d;");
+    assert_eq!(&BROKEN[e.statement_span.clone()], "e = math.sin d;");
     let call = e.value.call.as_ref().unwrap();
-    assert_eq!(call.head, "sin");
+    assert_eq!(call.head, "math.sin");
     assert_eq!(call.arguments[0].form, ArgumentForm::Name("d".into()));
     assert!(found.provided.is_some());
     // `b` is read by `d`, and by `c`, whose value did not parse.
@@ -417,12 +417,13 @@ provide grow size - rec.size - inner size";
 /// reads; its stage from theirs.
 #[test]
 fn a_node_depends_on_the_inputs_its_value_reads() {
-    let source = "use track;
+    let source = "use math;
+use track;
 in = given (p: (Num, Num, Num), t: Num);
 two = 1.0 + 1.0;
 level = track.smooth 0.2 track.bass in.t;
 size = 0.3 + 0.5 * level;
-inside = length in.p - size;
+inside = math.length in.p - size;
 provide inside
 ";
     let graph = editor_graph(source, &host()).unwrap();
@@ -528,14 +529,14 @@ fn an_application_in_an_argument_is_a_nested_node_with_its_own_rows() {
     let band_pass = stft.inputs[2].nested.as_ref().unwrap();
     assert_eq!(band_pass.key, "low/2/2");
     assert_eq!(band_pass.inputs[2].feed, Feed::Node("given sound".into()));
-    assert_eq!(band_pass.staged, "band_pass 40.0 120.0 sound");
+    assert_eq!(band_pass.staged, "band_pass 40 120 sound");
 }
 
 #[test]
 fn a_node_carries_its_staged_form_in_terms_of_the_inputs() {
     let graph = editor_graph(&readings(), &scenes_host()).unwrap();
-    assert_eq!(node(&graph, "pulse").staged, "1.0 + 0.2 * sin (t * 2.0)");
-    assert_eq!(node(&graph, "shape").staged, "size: 0.4, speed: 2.0");
+    assert_eq!(node(&graph, "pulse").staged, "1 + 0.2 * sin (t * 2)");
+    assert_eq!(node(&graph, "shape").staged, "size: 0.4, speed: 2");
     let ball = node(&graph, "ball");
     assert!(
         ball.staged.starts_with("length (p.0, p.1, p.2)"),
@@ -551,10 +552,12 @@ fn a_node_carries_its_staged_form_in_terms_of_the_inputs() {
 
 #[test]
 fn inner_nodes_of_a_function_have_a_stage_and_a_staged_form() {
-    let source = "use track;
-open given (p: (Num, Num, Num), t: Num);
+    let source = "use math;
+use track;
+p = given (Num, Num, Num);
+t = given Num;
 level = track.smooth 0.2 track.bass t;
-shape = (q :: (Num, Num, Num)) => (d = abs q - (level, level, level); length d);
+shape = (q :: (Num, Num, Num)) => (d = math.abs q - (level, level, level); math.length d);
 provide shape p";
     let graph = editor_graph(source, &host()).unwrap();
     let inner = node(&graph, "shape").inner.as_ref().unwrap();
@@ -622,38 +625,39 @@ fn a_function_of_a_module_file_has_its_parameter_names() {
 
 #[test]
 fn a_type_a_used_module_names_is_shown_by_that_name() {
-    let host = Host::new().with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+    let host = Host::new().with_std();
     let source = "use std;
-open given (p: (Num, Num, Num), t: Num);
+p = given (Num, Num, Num);
+t = given Num;
 half = p * 0.5;
-provide length half";
+provide std.math.length half";
     let graph = editor_graph(source, &host).unwrap();
     assert_eq!(node(&graph, "half").ty, "Vec3");
     assert_eq!(node(&graph, RESULT).ty, "Num");
-    let plain = "open given (p: (Num, Num, Num), t: Num);\nhalf = p * 0.5;\nprovide length half";
+    let plain = "p = given (Num, Num, Num);
+t = given Num;\nhalf = p * 0.5;\nprovide half.0";
     let graph = editor_graph(plain, &Host::new()).unwrap();
     assert_eq!(node(&graph, "half").ty, "Num, Num, Num");
 }
 
 #[test]
 fn an_operation_inside_a_function_has_its_checked_type() {
-    let source = "open given (p: (Num, Num, Num), t: Num);
-shape = (q :: (Num, Num, Num)) => (d = length (abs q * 2.0) - sin t; d);
+    let source = "use math;
+p = given (Num, Num, Num);
+t = given Num;
+shape = (q :: (Num, Num, Num)) => (d = math.length (math.abs q * 2.0) - math.sin t; d);
 provide shape p";
-    let graph = editor_graph(source, &Host::new()).unwrap();
+    let graph = editor_graph(source, &Host::new().with_std()).unwrap();
     let inner = node(&graph, "shape").inner.as_ref().unwrap();
     let d = &inner.nodes[0];
     assert_eq!(d.ty, "Num");
-    // `d` applies `-`; its first operand is `length (..)`, whose argument is the product.
+    // `d` applies `-`; its first operand is `math.length (..)`, whose argument is the product.
     let length = d.inputs[0].nested.as_ref().unwrap();
     assert_eq!(
         (length.title.as_str(), length.ty.as_str()),
-        ("length", "Num")
+        ("math.length", "Num")
     );
     let product = length.inputs[0].nested.as_ref().unwrap();
-    assert_eq!(
-        (product.title.as_str(), product.ty.as_str()),
-        ("*", "Num, Num, Num")
-    );
+    assert_eq!((product.title.as_str(), product.ty.as_str()), ("*", "Vec3"));
     assert_eq!(product.kind, NodeKind::Numbers { width: 3 });
 }

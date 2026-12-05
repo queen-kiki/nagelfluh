@@ -13,19 +13,18 @@ use nagelfluh::{
 };
 
 const SOURCE: &str = "// a scene to edit
+use math;
 use track;
 in = given (p: (Num, Num, Num), t: Num);
 pos = in.p;
 level  =  track.smooth 0.2 track.bass in.t;   // spacing and comments stay
-gain = max 0.5 level;
-size = clamp gain 0.1 2.0;
-provide length pos - size
+gain = math.max 0.5 level;
+size = math.clamp gain 0.1 2.0;
+provide math.length pos - size
 ";
 
 fn host() -> Host {
-    Host::new()
-        .with_native(track::module(&["bass"]))
-        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+    Host::new().with_native(track::module(&["bass"])).with_std()
 }
 
 fn edited(edit: Edit) -> Result<String, EditError> {
@@ -67,7 +66,10 @@ fn a_literal_becomes_a_knob_and_back() {
         argument: 1,
     })
     .unwrap();
-    assert_eq!(changed_lines(&knob), ["size = clamp gain (knob 0.1) 2.0;"]);
+    assert_eq!(
+        changed_lines(&knob),
+        ["size = math.clamp gain (knob 0.1) 2.0;"]
+    );
     let back = apply(
         &knob,
         &Edit::FromKnob {
@@ -88,7 +90,10 @@ fn connecting_puts_the_source_in_and_disconnecting_puts_the_literal_back() {
         source: name("level"),
     })
     .unwrap();
-    assert_eq!(changed_lines(&connected), ["size = clamp gain level 2.0;"]);
+    assert_eq!(
+        changed_lines(&connected),
+        ["size = math.clamp gain level 2.0;"]
+    );
     let back = apply(
         &connected,
         &Edit::Disconnect {
@@ -129,7 +134,8 @@ fn disconnecting_without_a_previous_value_gives_the_default_as_a_knob_or_a_hole(
     assert_eq!(changed.len(), 1);
     let written = &changed[0];
     assert!(
-        written == "size = clamp gain _ 2.0;" || written.starts_with("size = clamp gain knob "),
+        written == "size = math.clamp gain _ 2.0;"
+            || written.starts_with("size = clamp gain knob "),
         "{written}"
     );
 }
@@ -137,16 +143,16 @@ fn disconnecting_without_a_previous_value_gives_the_default_as_a_knob_or_a_hole(
 #[test]
 fn a_node_is_added_with_a_fresh_name_and_deleted_again() {
     let added = edited(Edit::Add {
-        callee: name("abs"),
+        callee: name("math.abs"),
     })
     .unwrap();
     let changed = changed_lines(&added);
     assert_eq!(changed.len(), 1);
-    assert!(changed[0].starts_with("abs_1 = abs "), "{changed:?}");
+    assert!(changed[0].starts_with("abs = math.abs "), "{changed:?}");
     let back = apply(
         &added,
         &Edit::Delete {
-            definition: name("abs_1"),
+            definition: name("abs"),
         },
         &host(),
     )
@@ -162,9 +168,9 @@ fn a_modules_function_is_added_qualified_with_its_use_line() {
     .unwrap();
     assert_eq!(
         changed_lines(&added),
-        ["use sdf;", "sphere_1 = sdf.sphere _ _;"]
+        ["use sdf;", "sphere = sdf.sphere _ _;"]
     );
-    assert!(added.starts_with("// a scene to edit\nuse track;\nuse sdf;\n"));
+    assert!(added.starts_with("// a scene to edit\nuse math;\nuse track;\nuse sdf;\n"));
     // Without other `use` lines, it goes below the header comment.
     let bare = "// header\n// two lines\n\na = 1.0;\nprovide a";
     let added = apply(
@@ -190,13 +196,14 @@ fn deleting_a_node_that_is_read_leaves_holes_where_it_was_read() {
     assert_eq!(
         after,
         "// a scene to edit
+use math;
 use track;
 in = given (p: (Num, Num, Num), t: Num);
 pos = in.p;
    // spacing and comments stay
-gain = max 0.5 _;
-size = clamp gain 0.1 2.0;
-provide length pos - size
+gain = math.max 0.5 _;
+size = math.clamp gain 0.1 2.0;
+provide math.length pos - size
 "
     );
     let graph = editor_graph(&after, &host()).unwrap();
@@ -229,7 +236,7 @@ fn a_rename_reaches_every_use_and_back() {
 
 #[test]
 fn a_rename_to_a_name_in_use_is_refused() {
-    for taken in ["gain", "track", "sdf", "sin", "pos"] {
+    for taken in ["gain", "track", "sdf", "add", "pos"] {
         assert_eq!(
             edited(Edit::Rename {
                 from: name("level"),
@@ -256,7 +263,7 @@ fn an_edit_that_leaves_errors_is_made_and_the_finding_is_on_the_node() {
         source: name("in"),
     })
     .unwrap();
-    assert_eq!(changed_lines(&connected), ["gain = max in level;"]);
+    assert_eq!(changed_lines(&connected), ["gain = math.max in level;"]);
     let graph = editor_graph(&connected, &host()).unwrap();
     let gain = graph.nodes.iter().find(|n| n.key == "gain").unwrap();
     assert!(
@@ -351,7 +358,7 @@ provide grow radius - rec.size - inner radius"
 #[test]
 fn a_source_added_after_its_target_is_moved_up_on_connect() {
     let added = edited(Edit::Add {
-        callee: name("abs"),
+        callee: name("math.abs"),
     })
     .unwrap();
     let connected = apply(
@@ -359,16 +366,16 @@ fn a_source_added_after_its_target_is_moved_up_on_connect() {
         &Edit::Connect {
             definition: name("level"),
             argument: 0,
-            source: name("abs_1"),
+            source: name("abs"),
         },
         &host(),
     )
     .unwrap();
     let lines: Vec<&str> = connected.lines().collect();
-    assert!(lines[4].starts_with("abs_1 = abs "), "{connected}");
+    assert!(lines[5].starts_with("abs = math.abs "), "{connected}");
     assert_eq!(
-        lines[5],
-        "level  =  track.smooth abs_1 track.bass in.t;   // spacing and comments stay"
+        lines[6],
+        "level  =  track.smooth abs track.bass in.t;   // spacing and comments stay"
     );
     assert_eq!(lines.len(), SOURCE.lines().count() + 1);
 }
@@ -405,11 +412,14 @@ fn a_hole_as_the_whole_result_checks_and_is_open() {
 
 /// The scenes, each with its name.
 fn scenes() -> Vec<(String, String)> {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/scenes");
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
     let mut scenes: Vec<(String, String)> = std::fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "nf"))
+        .filter(|path| {
+            path.extension().is_some_and(|e| e == "nf")
+                && path.file_name().is_none_or(|n| n != "readings.nf")
+        })
         .map(|path| {
             let name = path.file_name().unwrap().to_str().unwrap().to_owned();
             (name, std::fs::read_to_string(path).unwrap())
@@ -429,7 +439,7 @@ fn scenes_host() -> Host {
         ]))
         .with_native(viz_data::module::module())
         .with_native(viz_audio::module::module())
-        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+        .with_std()
 }
 
 /// Every edit and its inverse, over the definitions of every scene: setting a number back,
@@ -539,7 +549,8 @@ fn an_edit_and_its_inverse_give_the_text_back_over_the_scenes() {
 #[test]
 fn an_edit_of_a_nested_argument_rewrites_that_argument() {
     let source = "use track;
-open given (p: (Num, Num, Num), t: Num);
+p = given (Num, Num, Num);
+t = given Num;
 size = clamp (max 0.5 (track.smooth 0.2 track.bass t)) 0.1 2.0;
 provide length p - size
 ";
@@ -563,19 +574,16 @@ provide length p - size
 
 #[test]
 fn a_definition_of_a_written_value_is_added_under_a_free_name_with_its_module_used() {
-    let host = Host::new().with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
-    let source =
-        "open given (p: (Num, Num, Num), t: Num);\nnumber_1 = 2.0;\nprovide length p - number_1";
+    let host = Host::new().with_std();
+    let source = "p = given (Num, Num, Num);
+t = given Num;\nnumber = 2.0;\nprovide length p - number";
     let number = Edit::Define {
         name: "number".into(),
         value: "0.0".into(),
         uses: None,
     };
     let after = apply(source, &number, &host).unwrap();
-    assert!(
-        after.contains("number_1 = 2.0;\nnumber_2 = 0.0;"),
-        "{after}"
-    );
+    assert!(after.contains("number = 2.0;\nnumber_1 = 0.0;"), "{after}");
     let turn = Edit::Define {
         name: "tau".into(),
         value: "std.math.tau".into(),
@@ -583,10 +591,11 @@ fn a_definition_of_a_written_value_is_added_under_a_free_name_with_its_module_us
     };
     let after = apply(source, &turn, &host).unwrap();
     assert!(after.starts_with("use std;\n"), "{after}");
-    assert!(after.contains("tau_1 = std.math.tau;"), "{after}");
+    assert!(after.contains("tau = std.math.tau;"), "{after}");
 }
 
-const INSIDE: &str = "open given (p: (Num, Num, Num), t: Num);
+const INSIDE: &str = "p = given (Num, Num, Num);
+t = given Num;
 size = 0.5;
 shape = (q :: (Num, Num, Num)) => (d = length q - clamp (sin t) 0.0 1.0; d * 2.0);
 provide shape p";
@@ -625,7 +634,8 @@ fn an_argument_of_a_definition_inside_a_function_is_set_and_connected() {
     assert!(apply(INSIDE, &missing, &host).is_err());
 }
 
-const SHAPED: &str = "open given (p: (Num, Num, Num), t: Num);
+const SHAPED: &str = "p = given (Num, Num, Num);
+t = given Num;
 size = 0.5;
 wave = clamp (sin (t * 2.0)) 0.0 1.0;
 provide length p - size * wave";
@@ -702,8 +712,8 @@ fn an_operation_inside_a_function_is_named_inside_it() {
 
 #[test]
 fn a_definition_read_twice_is_not_inlined() {
-    let source =
-        "open given (p: (Num, Num, Num), t: Num);\nsize = 0.5;\nprovide length p - size * size";
+    let source = "p = given (Num, Num, Num);
+t = given Num;\nsize = 0.5;\nprovide length p - size * size";
     let twice = Edit::Inline {
         definition: "size".into(),
     };
@@ -834,13 +844,13 @@ fn an_input_is_stated_in_a_new_open_given_and_its_module_used() {
     );
     assert_eq!(
         stated.as_deref(),
-        Ok("use sdf;\nuse std;\nopen given (camera: std.math.Vec3);\nprovide _\n")
+        Ok("use sdf;\nuse std;\ncamera = given std.math.Vec3;\nprovide _\n")
     );
 }
 
 #[test]
-fn an_input_joins_the_open_given_there_is() {
-    let source = "open given (t: Num);\nprovide t\n";
+fn a_second_input_is_its_own_given_definition() {
+    let source = "t = given Num;\nprovide t\n";
     let stated = apply(
         source,
         &Edit::Given {
@@ -851,13 +861,13 @@ fn an_input_joins_the_open_given_there_is() {
     );
     assert_eq!(
         stated.as_deref(),
-        Ok("open given (t: Num, x: Num);\nprovide t\n")
+        Ok("x = given Num;\nt = given Num;\nprovide t\n")
     );
 }
 
 #[test]
 fn an_input_already_stated_is_refused() {
-    let source = "open given (t: Num);\nprovide t\n";
+    let source = "t = given Num;\nprovide t\n";
     let stated = apply(
         source,
         &Edit::Given {
@@ -880,7 +890,7 @@ fn a_function_whose_first_parameter_has_no_type_is_added_with_a_hole_per_paramet
         },
         &host,
     );
-    assert_eq!(added.as_deref(), Ok("use m;\nf_1 = m.f _ _;\nprovide _\n"));
+    assert_eq!(added.as_deref(), Ok("use m;\nf = m.f _ _;\nprovide _\n"));
 }
 
 #[test]
@@ -896,7 +906,7 @@ fn a_parameter_that_is_a_record_is_added_as_its_labels_with_holes() {
     );
     assert_eq!(
         added.as_deref(),
-        Ok("use m;\ng_1 = m.g _ (a: _, b: _);\nprovide _\n")
+        Ok("use m;\ng = m.g _ (a: _, b: _);\nprovide _\n")
     );
 }
 
@@ -915,7 +925,7 @@ fn a_definition_added_inside_a_function_opens_a_block_before_its_result() {
     );
     assert_eq!(
         added.as_deref(),
-        Ok("use sdf;\nshape = x => (sphere_1 = sdf.sphere _ _; _);\nprovide _\n")
+        Ok("use sdf;\nshape = x => (sphere = sdf.sphere _ _; _);\nprovide _\n")
     );
 }
 
@@ -936,7 +946,7 @@ fn a_definition_added_inside_a_function_goes_after_its_last_definition() {
     );
     assert_eq!(
         added.as_deref(),
-        Ok("shape = x => (a = 1.0; number_1 = 0.0; a);\nprovide _\n")
+        Ok("shape = x => (a = 1.0; number = 0.0; a);\nprovide _\n")
     );
 }
 
@@ -1038,7 +1048,7 @@ fn a_function_added_inside_a_function_does_not_hide_its_parameter() {
     );
     assert_eq!(
         added.as_deref(),
-        Ok("shape = x => (function_1 = x_1 => _; _);\nprovide _\n")
+        Ok("shape = x => (function = x_1 => _; _);\nprovide _\n")
     );
 }
 
@@ -1061,7 +1071,7 @@ fn a_blank_says_what_an_addition_writes_and_writes_nothing() {
 
 #[test]
 fn an_expression_with_the_modules_it_needs_fills_a_hole_at_once() {
-    let source = "open given (p: (Num, Num, Num));\nprovide _\n";
+    let source = "p = given (Num, Num, Num);\nprovide _\n";
     let filled = apply(
         source,
         &Edit::Uses {
@@ -1076,7 +1086,7 @@ fn an_expression_with_the_modules_it_needs_fills_a_hole_at_once() {
     );
     assert_eq!(
         filled.as_deref(),
-        Ok("use sdf;\nopen given (p: (Num, Num, Num));\nprovide (sdf.sphere p 1.0)\n")
+        Ok("use sdf;\np = given (Num, Num, Num);\nprovide (sdf.sphere p 1.0)\n")
     );
 }
 
@@ -1129,4 +1139,57 @@ fn what_a_definition_inside_a_function_reads_is_replaced() {
         replaced.as_deref(),
         Ok("shape = x => (a = 1.0; b = 2.0; b);\nprovide _\n")
     );
+}
+
+#[test]
+fn operators_are_added_infix_and_carry_their_symbol() {
+    let blank = nagelfluh::blank::blank(
+        "provide _\n",
+        &Edit::Add {
+            callee: name("mul"),
+        },
+        &host(),
+    )
+    .unwrap();
+    assert_eq!(blank.value, "_ * _");
+    assert_eq!(blank.symbol.as_deref(), Some("*"));
+}
+
+#[test]
+fn rename_delete_and_duplicate_work_inside_functions() {
+    let source = "shape = x => (a = 1.0; b = a + x; b);\nprovide _\n";
+    let renamed = apply(
+        source,
+        &Edit::Rename {
+            from: name("shape>a"),
+            to: name("scale"),
+        },
+        &host(),
+    )
+    .unwrap();
+    assert_eq!(
+        renamed,
+        "shape = x => (scale = 1.0; b = scale + x; b);\nprovide _\n"
+    );
+    let duplicated = apply(
+        &renamed,
+        &Edit::Duplicate {
+            definition: name("shape>scale"),
+        },
+        &host(),
+    )
+    .unwrap();
+    assert_eq!(
+        duplicated,
+        "shape = x => (scale = 1.0; scale_1 = 1.0; b = scale + x; b);\nprovide _\n"
+    );
+    let deleted = apply(
+        &renamed,
+        &Edit::Delete {
+            definition: name("shape>scale"),
+        },
+        &host(),
+    )
+    .unwrap();
+    assert_eq!(deleted, "shape = x => (b = _ + x; b);\nprovide _\n");
 }

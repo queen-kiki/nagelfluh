@@ -326,14 +326,11 @@ fn lift_of_base_type_is_one_level_up() {
 #[test]
 fn printing() {
     assert_eq!(number(1.5, 0).to_string(), "1.5");
-    assert_eq!(number(1.0, 2).to_string(), "1.0@2");
+    assert_eq!(number(1.0, 2).to_string(), "1@2");
     assert_eq!(text("hi", 0).to_string(), "\"hi\"");
     assert_eq!(text_type(1).to_string(), "Text");
     assert_eq!(num_type(0).to_string(), "Num@0");
-    assert_eq!(
-        tup(&number(1.0, 1), &named("x", 0)).to_string(),
-        "1.0@1, x@0"
-    );
+    assert_eq!(tup(&number(1.0, 1), &named("x", 0)).to_string(), "1@1, x@0");
 }
 
 #[test]

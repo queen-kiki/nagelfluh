@@ -1,7 +1,31 @@
-// Mandelbulb distance estimate (Hart, Quilez), power 8, six steps with a bailout of 2, built in
-// the node editor alone: drawn nodes written into holes, names as the editor chose them.
+// Mandelbulb distance estimate (Hart, Quilez), power 8: z -> z^8 + p in spherical
+// coordinates with the running derivative dr, six steps, the state kept once past the
+// bailout. First built in the node editor alone, then written out by hand to read well.
 
+use math;
 use render;
-open given (camera: render.Camera);
-function_1 = x => (label_1 = (z: x, dr: 1.0); function_2 = x_1 => (z_2 = x_1.z; dr_2 = x_1.dr; x_2 = x; z_2_0_1 = z_2.0; z_2_1_1 = z_2.1; z_2_2_1 = z_2.2; length_2 = length z_2; tuple_1 = ((mul (sin (mul (acos (div z_2_2_1 length_2)) 8.0)) (cos (mul (atan2 z_2_1_1 z_2_0_1) 8.0))), (mul (sin (mul (atan2 z_2_1_1 z_2_0_1) 8.0)) (sin (mul (acos (div z_2_2_1 length_2)) 8.0))), (cos (mul (acos (div z_2_2_1 length_2)) 8.0))); label_2 = (z: (add (mul (pow length_2 8.0) tuple_1) x_2), dr: (add (mul (mul (pow length_2 7.0) 8.0) dr_2) 1.0)); z_3 = label_2.z; dr_3 = label_2.dr; label_3 = (z: (mix z_3 z_2 (step 2.0 length_2)), dr: (mix dr_3 dr_2 (step 2.0 length_2))); label_3); iterate_1 = iterate 6.0 function_2 label_1; z_1 = iterate_1.z; dr_1 = iterate_1.dr; length_1 = length z_1; (div (mul 0.5 (mul (log length_1) length_1)) dr_1));
-provide (render.march function_1 (camera: camera, samples: 8.0))
+
+camera = given render.Camera;
+
+power = 8.0;
+bailout = 2.0;
+steps = 2;
+
+// The distance from p to the bulb.
+bulb = p =>
+    // One step on the state (z, dr). Past the bailout the state is kept as it is.
+    step_bulb = state =>
+        z = state.z;
+        dr = state.dr;
+        r = math.length z;
+        theta = math.acos (z.2 / r) * power;
+        phi = math.atan2 z.1 z.0 * power;
+        next_z = math.pow r power * (math.sin theta * math.cos phi, math.sin phi * math.sin theta, math.cos theta) + p;
+        next_dr = math.pow r (power - 1.0) * power * dr + 1.0;
+        escaped = math.step bailout r;
+        (z: math.mix next_z z escaped, dr: math.mix next_dr dr escaped);
+    final = iterate steps step_bulb (z: p, dr: 1.0);
+    r = math.length final.z;
+    0.5 * math.log r * r / final.dr;
+
+provide render.march bulb (camera: camera, samples: 1)

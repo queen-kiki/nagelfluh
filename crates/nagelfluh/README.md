@@ -348,29 +348,26 @@ takes an environment in place of the core's.
   when the count is not whole.
 
 ```sh
-cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/sphere.nf
-cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/pulse.nf rms
-cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/kick_box.nf rms onset_strength
-cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/mandelbulb.nf mel_2
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/tests/fixtures/mandelbulb.nf mel_2
 ```
 
 `emit` serves the module `track` with the features named after the file, `data`, `audio` and
 `modules/`, and binds the input `sound` at the track stage; it computes no whole-track value, so
-`scenes/low_kick.nf` compiles without a sound.
+`tests/fixtures/low_kick.nf` compiles without a sound.
 
 ```sh
-cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/low_kick.nf
+cargo run -p nagelfluh --example emit -- crates/nagelfluh/tests/fixtures/low_kick.nf
 ```
 
 `tests/evaluate.rs` states that lowering preserves meaning: for generated arithmetic scenes the
 residual program on the CPU equals the scene run on values. `tests/wgsl.rs` validates the WGSL
 with naga; `tests/scale.rs` compiles a chain of 2000 definitions, a loop unrolled 1024 times and
-two nested unrolled loops of 100 steps; `tests/mandelbulb.rs` checks `scenes/mandelbulb.nf`
+two nested unrolled loops of 100 steps; `tests/mandelbulb.rs` checks `tests/fixtures/mandelbulb.nf`
 against the estimator written in Rust, unrolled and as a loop, and that its radius follows the
 smoothed feature. `tests/signal.rs` checks filters on tables, their findings, and staging with
 features, filters and knobs against the scene computed in Rust; `tests/knobs.rs` knobs as
 uniforms, controls, loop counts and filter parameters; `tests/holes.rs` holes; `tests/tracks.rs` whole-track values (inputs, operators,
-chains, readings, wrong types, the memo) and `scenes/low_kick.nf` against its analysis done with
+chains, readings, wrong types, the memo) and `tests/fixtures/low_kick.nf` against its analysis done with
 the audio crate's operators.
 
 ## Surface syntax

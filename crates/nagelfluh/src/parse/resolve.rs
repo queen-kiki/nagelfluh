@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     Environment, Given, SyntaxError,
-    grammar::{Ast, Setting, Span},
+    grammar::{Ast, Setting, Span, written_labels},
 };
 
 /// A name in scope.
@@ -201,7 +201,12 @@ impl<'a, 's> Resolver<'a, 's> {
                 self.at(span, ascribed)
             }
             Ast::Define(statement, body) => {
-                let value = Arc::new(self.resolve(&statement.value));
+                let value = match &statement.value {
+                    Ast::Given(type_of, span) if written_labels(type_of).is_none() => {
+                        Arc::new(self.named_given(statement.name, type_of, span))
+                    }
+                    _ => Arc::new(self.resolve(&statement.value)),
+                };
                 let binder = Binder::Definition(statement.name, &statement.value);
                 let body = Arc::new(self.under(binder, body));
                 Program::Define { value, body }
@@ -325,6 +330,31 @@ impl<'a, 's> Resolver<'a, 's> {
                 error: Box::new(error),
             }),
         }
+    }
+
+    /// A definition `name = given T;` where `T` is not a record of labelled fields written out:
+    /// one input labelled by `name`.
+    fn named_given(&mut self, name: &str, type_of: &'a Ast<'s>, span: &Span) -> Program {
+        if self.in_given_type {
+            return self.error(SyntaxError::GivenInGivenType { span: span.clone() });
+        }
+        let errors = self.errors.len();
+        let type_program = self.given_type(type_of);
+        let position = if self.errors.len() == errors
+            && let Ok(content) = evaluate(&type_program, &[])
+        {
+            self.labelled_input(name, content, span)
+        } else {
+            let position = self.givens.len();
+            self.givens.push(Given {
+                label: Some(name.to_owned()),
+                type_of: type_program,
+                span: span.clone(),
+            });
+            position
+        };
+        let input = Program::Variable(self.input_index(position));
+        self.at(span, input)
     }
 
     /// A given: of a record type, the record of the inputs of its labels; else the next input

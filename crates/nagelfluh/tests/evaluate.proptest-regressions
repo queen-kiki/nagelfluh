@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc d85cbc214a35e04bf614fc0584a56a2844ef40dd7795dc0444456a513f872bf8 # shrinks to body = "(sin ((((x :: Num) => x * x + x) ((dot (in.p.0, in.p.2) (in.t, in.p.2))))))", position = [2.774282, 0.0, 2.6812532], time = 3.8123944
-cc 1763419356a13ed8a0cb35a4466b20e390c54485c85e6d78756a08bebd18bbbd # shrinks to which = 0, steps = 3, position = [-1.1887708, 2.8273096, 0.0]

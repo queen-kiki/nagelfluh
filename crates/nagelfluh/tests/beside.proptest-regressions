@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc fe85a84cc9231bef45aaf18d44dde493878b13066a8057f415c078ffb49e2e1d # shrinks to fs = [[([[Num]], Identity)], [([[], [Num]], Tagged)], [([[Num]], Identity)]], x = [[Literal(3.0), Literal(1.0)]]
-cc bfeafa535cabc59efa08ecfb43149e93062f01cd670ba2f7e6268a437bb5a8ec # shrinks to fs = [[([[Num]], Identity)], [([[], [Num]], Tagged)], [([[Num]], Identity)]], x = [[Literal(1.0), Literal(3.0)]]

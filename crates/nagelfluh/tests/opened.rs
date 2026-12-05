@@ -108,7 +108,7 @@ fn host() -> Host {
         .with_native(track::module(&["rms", "onset_strength"]))
         .with_native(probe())
         .with_native(paint())
-        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+        .with_std()
 }
 
 fn compiled(source: &str) -> Result<Compiled, CompileError> {
@@ -122,13 +122,13 @@ fn residual(source: &str) -> nagelfluh::residual::Residual {
     }
 }
 
-const HEAD: &str = "use sdf;\nuse track;\nuse probe;\n";
+const HEAD: &str = "use math;\nuse sdf;\nuse track;\nuse probe;\n";
 const SIGNALS: &str = "
-kick = clamp (track.envelope 0.01 0.35 track.onset_strength t / 6.0) 0.0 1.0;
-level = clamp (track.smooth 0.5 track.rms t / 0.4) 0.0 1.0;
+kick = math.clamp (track.envelope 0.01 0.35 track.onset_strength t / 6.0) 0.0 1.0;
+level = math.clamp (track.smooth 0.5 track.rms t / 0.4) 0.0 1.0;
 ";
 const SHAPE: &str = "
-body = max (sdf.box p ((0.35, 0.35, 0.35) * (1.0 + 0.4 * kick)) - 0.02) (0.45 + 0.12 * level - length p);
+body = math.max (sdf.box p ((0.35, 0.35, 0.35) * (1.0 + 0.4 * kick)) - 0.02) (0.45 + 0.12 * level - math.length p);
 corner = sdf.fold_abs p - (0.6, 0.6, 0.6) * (1.0 + 0.5 * kick);
 satellites = sdf.sphere corner 0.1;
 ";
@@ -136,14 +136,15 @@ satellites = sdf.sphere corner 0.1;
 /// The scene as it is written today: `p` a given, the distance provided.
 fn given_p() -> String {
     format!(
-        "{HEAD}open given (p: (Num, Num, Num), t: Num);\n{SIGNALS}{SHAPE}provide min body satellites"
+        "{HEAD}p = given (Num, Num, Num);
+t = given Num;\n{SIGNALS}{SHAPE}provide math.min body satellites"
     )
 }
 
 /// The same shape as a function of `p`, given to `probe.at`.
 fn function_of_p() -> String {
     format!(
-        "{HEAD}open given (t: Num);\n{SIGNALS}shape = (p :: (Num, Num, Num)) => ({SHAPE}min body satellites);\nprovide probe.at shape 1.0"
+        "{HEAD}t = given Num;\n{SIGNALS}shape = (p :: (Num, Num, Num)) => ({SHAPE}math.min body satellites);\nprovide probe.at shape 1.0"
     )
 }
 
@@ -209,7 +210,7 @@ fn its_wgsl_is_the_wgsl_of_the_scene_with_a_given_position() {
 #[test]
 fn a_function_that_gives_no_number_is_an_error_where_it_is_given() {
     let source = format!(
-        "{HEAD}open given (t: Num);\nshape = (p :: (Num, Num, Num)) => \"far\";\nprovide probe.at shape 1.0"
+        "{HEAD}t = given Num;\nshape = (p :: (Num, Num, Num)) => \"far\";\nprovide probe.at shape 1.0"
     );
     let Err(error) = compiled(&source) else {
         panic!("a scene of a shape that gives no number");
@@ -224,14 +225,15 @@ fn a_function_that_gives_no_number_is_an_error_where_it_is_given() {
 #[test]
 fn a_function_of_the_wrong_width_is_an_error_where_it_is_given() {
     let source = format!(
-        "{HEAD}open given (t: Num);\nshape = (p :: (Num, Num)) => length p;\nprovide probe.at shape 1.0"
+        "{HEAD}t = given Num;\nshape = (p :: (Num, Num)) => math.length p;\nprovide probe.at shape 1.0"
     );
     assert!(compiled(&source).is_err());
 }
 
-const PAINTED: &str = "use paint;
-open given (t: Num);
-shape = (p :: (Num, Num, Num)) => length p - (1.0 + 0.2 * sin t);
+const PAINTED: &str = "use math;
+use paint;
+t = given Num;
+shape = (p :: (Num, Num, Num)) => math.length p - (1.0 + 0.2 * math.sin t);
 provide paint.draw shape (2.0 * t)";
 
 /// The picture the scene `PAINTED` provides at `time`.
@@ -299,7 +301,8 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {{
 #[test]
 fn a_per_frame_value_read_per_pixel_is_an_error() {
     let source = "use paint;
-open given (p: (Num, Num, Num), t: Num);
+p = given (Num, Num, Num);
+t = given Num;
 provide paint.draw (q => length q) p.0";
     assert!(compiled(source).is_err());
 }

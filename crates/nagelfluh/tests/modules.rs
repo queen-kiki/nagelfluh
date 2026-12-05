@@ -45,10 +45,10 @@ fn syntax_errors(host: &Host, source: &str) -> Vec<SyntaxError> {
 #[test]
 fn a_file_uses_a_file_and_reads_its_members_by_label() {
     let host = Host::new().with_source("shapes", "provide (a: 1.0, b: 2.0)");
-    assert_eq!(value(&host, "use shapes;\nprovide shapes.b"), "2.0");
+    assert_eq!(value(&host, "use shapes;\nprovide shapes.b"), "2");
     assert_eq!(
         value(&host, "use shapes;\nprovide shapes.a + shapes.b"),
-        "3.0"
+        "3"
     );
 }
 
@@ -62,7 +62,7 @@ fn a_module_lists_its_members_in_order() {
 #[test]
 fn a_private_definition_is_not_a_member() {
     let host = Host::new().with_source("m", "hidden = 3.0;\nprovide (a: hidden)");
-    assert_eq!(value(&host, "use m;\nprovide m.a"), "3.0");
+    assert_eq!(value(&host, "use m;\nprovide m.a"), "3");
     let (_, errors) = run(&host, "use m;\nprovide m.hidden").unwrap();
     assert!(
         errors
@@ -87,7 +87,7 @@ fn a_file_with_givens_is_a_function_of_the_record_of_them() {
     let bulb = "p = given (power: Num);\nq = given (size: Num);\nprovide p.power * q.size";
     let host = Host::new().with_source("bulb", bulb);
     let user = "use bulb;\nprovide bulb (power: 8.0, size: 0.5)";
-    assert_eq!(value(&host, user), "4.0");
+    assert_eq!(value(&host, user), "4");
     for wrong in [
         "use bulb;\nprovide bulb (pow: 8.0, size: 0.5)",
         "use bulb;\nprovide bulb (power: 8.0)",
@@ -149,15 +149,16 @@ fn data_and_audio_map_every_declaration() {
 fn a_native_module_with_givens_is_a_function_of_them() {
     let host = Host::new()
         .with_native(viz_data::module::module())
-        .with_native(viz_audio::module::module());
+        .with_native(viz_audio::module::module())
+        .with_std();
     let members = host.members("audio").unwrap();
     for offered in ["rms", "mel_2", "stft"] {
         assert!(members.iter().any(|m| m == offered), "{offered}");
     }
-    let source = "use audio;\nuse data;\n\
+    let source = "use math;\nuse audio;\nuse data;\n\
         in = given (p: (Num, Num, Num), t: Num, sound: data.Sound);\n\
         a = audio (audio: in.sound);\n\
-        provide length in.p - a.rms in.t - data.read (a.rms_curve 2048.0 512.0 in.sound) in.t";
+        provide math.length in.p - a.rms in.t - data.read (a.rms_curve 2048.0 512.0 in.sound) in.t";
     let parsed = parse_file(source, &core_environment(), &host).unwrap();
     let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
     let errors: Vec<_> = checked
@@ -213,7 +214,7 @@ fn a_module_used_twice_is_evaluated_once() {
         .with_source("m", "provide (x: 1.0)")
         .with_source("a", "use m;\nprovide (x: m.x)")
         .with_source("b", "use m;\nprovide (y: m.x)");
-    assert_eq!(value(&host, "use a;\nuse b;\nprovide a.x + b.y"), "2.0");
+    assert_eq!(value(&host, "use a;\nuse b;\nprovide a.x + b.y"), "2");
     assert_eq!(host.loads(), 3);
 }
 
@@ -223,12 +224,12 @@ fn an_unchanged_module_is_not_loaded_again_and_a_changed_one_is() {
         .with_source("m", "provide (x: 1.0)")
         .with_source("a", "use m;\nprovide (x: m.x)");
     let user = "use a;\nprovide a.x";
-    assert_eq!(value(&host, user), "1.0");
+    assert_eq!(value(&host, user), "1");
     let loads = host.loads();
-    assert_eq!(value(&host, user), "1.0");
+    assert_eq!(value(&host, user), "1");
     assert_eq!(host.loads(), loads);
     host.set_source("m", "provide (x: 2.0)");
-    assert_eq!(value(&host, user), "2.0");
+    assert_eq!(value(&host, user), "2");
     assert_eq!(host.loads(), loads + 2, "m and a, which uses it");
 }
 
@@ -287,8 +288,8 @@ fn dummy() -> Module {
 #[test]
 fn a_native_module_offers_types_constants_and_definitions() {
     let host = Host::new().with_native(dummy());
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3.0");
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4.0");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "Wave");
     let input = "use dummy;\nw = given (wave: dummy.Wave);\nprovide w.wave";
     let parsed = parse_file(input, &core_environment(), &host).unwrap();
@@ -301,11 +302,11 @@ fn a_native_module_offers_types_constants_and_definitions() {
 fn an_uncurried_constant_takes_the_record_of_its_parameters() {
     let host = Host::new().with_native(dummy());
     let labelled = "use dummy;\nprovide dummy.twice_of (x: 1.5)";
-    assert_eq!(value(&host, labelled), "3.0");
+    assert_eq!(value(&host, labelled), "3");
     // A record that holds the label dissolves into the argument.
     let dissolved = "use dummy;\nsettings = (inner: (x: 2.0));\n\
         provide dummy.twice_of (settings.inner)";
-    assert_eq!(value(&host, dissolved), "4.0");
+    assert_eq!(value(&host, dissolved), "4");
 }
 
 #[test]
@@ -314,12 +315,12 @@ fn a_file_over_a_native_module_is_the_module_and_reads_its_native_side() {
         canvas_style = (Wave: (colour: #green));\n\
         provide (Wave: dummy.Wave, twice: dummy.twice, six: six, canvas_style: canvas_style)";
     let host = Host::new().with_native(dummy()).with_source("dummy", file);
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.six"), "6.0");
-    assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3.0");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.six"), "6");
+    assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.Wave"), "Wave");
     // Any file reads the native side so; a name without one is an unknown module.
     let beside = "native use dummy;\nprovide dummy.twice 1.0";
-    assert_eq!(value(&host, beside), "2.0");
+    assert_eq!(value(&host, beside), "2");
     let none = parse_file("native use std;\nprovide 1.0", &core_environment(), &host);
     assert!(none.is_err());
     let styles = host.canvas_styles(&["dummy".to_owned()]);
@@ -359,7 +360,7 @@ fn an_unbound_name_a_module_provides_names_that_module() {
         panic!("{errors:?}")
     };
     assert_eq!(provided_by, &None, "a file not loaded yet is not read");
-    assert_eq!(value(&host, "use other;\nprovide other.x"), "1.0");
+    assert_eq!(value(&host, "use other;\nprovide other.x"), "1");
     let errors = syntax_errors(&host, "provide x");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
         panic!("{errors:?}")
@@ -385,8 +386,8 @@ fn expression() -> impl Strategy<Value = String> {
         prop_oneof![
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} + {b})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} * {b})")),
-            inner.clone().prop_map(|a| format!("(sin {a})")),
-            (inner.clone(), inner).prop_map(|(a, b)| format!("(max {a} {b})")),
+            inner.clone().prop_map(|a| format!("(-{a})")),
+            (inner.clone(), inner).prop_map(|(a, b)| format!("({a} - {b})")),
         ]
     })
 }
@@ -408,14 +409,15 @@ proptest! {
 
 /// The host serving the module files of the crate.
 fn files() -> Host {
-    Host::new().with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"))
+    Host::new().with_std()
 }
 
 #[test]
 fn std_names_the_types_of_math() {
     let source = "use std;
-open given (p: std.math.Vec3, t: Num);
-ball = (q :: std.math.Vec3) => (r :: Num) => length q - r;
+p = given std.math.Vec3;
+t = given Num;
+ball = (q :: std.math.Vec3) => (r :: Num) => std.math.length q - r;
 provide ball p 0.5";
     assert!(compile(source, &sources_of(&scene::module()), &files()).is_ok());
 }
@@ -423,8 +425,9 @@ provide ball p 0.5";
 #[test]
 fn a_module_inside_another_holds_types_and_numbers() {
     let source = "use std;
-open given (p: std.math.Vec3, t: Num);
-provide length p - sin (std.math.tau * t)";
+p = given std.math.Vec3;
+t = given Num;
+provide std.math.length p - std.math.sin (std.math.tau * t)";
     assert!(compile(source, &sources_of(&scene::module()), &files()).is_ok());
     let (value, errors) = run(&files(), "use std;\nprovide std.math.pi").unwrap();
     assert_eq!(value, "3.14159265358979");
@@ -434,8 +437,9 @@ provide length p - sin (std.math.tau * t)";
 #[test]
 fn a_value_that_is_no_vec2_does_not_fit_the_name() {
     let source = "use std;
-open given (p: std.math.Vec3, t: Num);
-provide length (p :: std.math.Vec2)";
+p = given std.math.Vec3;
+t = given Num;
+provide std.math.length (p :: std.math.Vec2)";
     assert!(compile(source, &sources_of(&scene::module()), &files()).is_err());
 }
 
@@ -444,11 +448,12 @@ fn a_scene_using_a_module_that_uses_another_compiles_again_with_the_same_host() 
     let host = files();
     host.serve_beside(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/scenes/kick_box.nf"
+        "/scenes/mandelbulb_drawn.nf"
     )));
     let source = "use std;
-open given (p: std.math.Vec3, t: Num);
-provide length p";
+p = given std.math.Vec3;
+t = given Num;
+provide std.math.length p";
     for round in 0..3 {
         let compiled = compile(source, &sources_of(&scene::module()), &host);
         assert!(

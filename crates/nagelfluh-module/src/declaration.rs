@@ -77,6 +77,14 @@ pub struct Realisations {
     pub frame: Option<Compute>,
     /// Per pixel, in WGSL.
     pub pixel: Option<Wgsl>,
+    /// Per pixel, in WGSL, when arguments and result are `i32`.
+    pub pixel_int: Option<Wgsl>,
+    /// Whether `Int` arguments give an `Int` result (e.g. `+`, `*`, `-`, `min`, `max`, `mod`).
+    pub preserves_int: bool,
+    /// Whether the result is always `Int` (e.g. `count`).
+    pub returns_int: bool,
+    /// Whether this constant is a native-side intrinsic hidden from editor add menus.
+    pub intrinsic: bool,
     /// Over whole-track values, once per edit.
     pub track: Option<TrackComputation>,
     /// Over a whole signal, a function of time, given as the parameter of function type; the

@@ -11,10 +11,12 @@ use nagelfluh_module::{
 };
 
 pub use super::arithmetic_table::GROUPS;
-use super::arithmetic_table::TABLE;
+use super::arithmetic_table::{MATH_INTRINSICS, OPERATORS};
 
-/// The name of this module.
+/// The name of the core operators module.
 pub const NAME: &str = "arithmetic";
+/// The name of the native math intrinsics module.
+pub const MATH_NAME: &str = "math";
 
 /// Vectors have two to four components, as in WGSL.
 pub const VECTOR_WIDTHS: std::ops::RangeInclusive<usize> = 2..=4;
@@ -44,6 +46,9 @@ pub struct Entry {
     pub name: &'static str,
     pub kind: Kind,
     pub wgsl: &'static str,
+    pub wgsl_int: Option<&'static str>,
+    pub preserves_int: bool,
+    pub returns_int: bool,
 }
 
 impl Kind {
@@ -56,16 +61,31 @@ impl Kind {
     }
 }
 
-/// The module of every entry in the table.
+/// The core operators on `Num` (`add`, `sub`, `mul`, `div`, `neg`).
 pub fn module() -> Module {
     Module {
         name: NAME.into(),
         requires: vec![],
-        declarations: TABLE.iter().map(declaration).collect(),
+        declarations: OPERATORS
+            .iter()
+            .map(|entry| declaration(entry, false))
+            .collect(),
     }
 }
 
-fn declaration(entry: &'static Entry) -> Declaration {
+/// The native math intrinsics, used by `modules/math.nf` via `native use math;`.
+pub fn math_module() -> Module {
+    Module {
+        name: MATH_NAME.into(),
+        requires: vec![],
+        declarations: MATH_INTRINSICS
+            .iter()
+            .map(|entry| declaration(entry, true))
+            .collect(),
+    }
+}
+
+fn declaration(entry: &'static Entry, intrinsic: bool) -> Declaration {
     const NAMES: [&str; 3] = ["a", "b", "c"];
     let parameters = (0..entry.kind.arity())
         .map(|i| Parameter {
@@ -87,6 +107,13 @@ fn declaration(entry: &'static Entry) -> Declaration {
                 expression: entry.wgsl.into(),
                 helper: None,
             }),
+            pixel_int: entry.wgsl_int.map(|expression| Wgsl {
+                expression: expression.into(),
+                helper: None,
+            }),
+            preserves_int: entry.preserves_int,
+            returns_int: entry.returns_int,
+            intrinsic,
             ..Realisations::default()
         },
     };

@@ -6,10 +6,6 @@ autotests = false
 autoexamples = false
 
 [[test]]
-name = "open"
-path = "tests/open.rs"
-
-[[test]]
 name = "opened"
 path = "tests/opened.rs"
 
@@ -117,6 +113,10 @@ path = "tests/single.rs"
 name = "manifest"
 path = "tests/manifest.rs"
 
+[[test]]
+name = "language_server"
+path = "tests/language_server.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"
@@ -130,6 +130,10 @@ ariadne = "0.6.0"
 blake3 = "1"
 chumsky = "0.14.2"
 logos = "0.16.1"
+lsp-server = "0.10"
+lsp-types = "0.97"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
 nagelfluh-module = { path = "../nagelfluh-module" }
 stacker = "0.1"

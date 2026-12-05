@@ -2,49 +2,22 @@
 //!
 //! A term is a symbol with children. The set of symbols is open: `Term::new` builds a term from
 //! any `Symbol`, `Term::get` asks whether a term has a given one. Evaluation is strict, by
-//! environments (`eval.rs`). Knows no parser, no module and no program built on it.
+//! environments (`machinery/eval.rs`). Knows no parser, no module and no program built on it.
 
-mod alternatives;
-mod anything;
-mod apply;
-mod boxed;
-mod builtin;
-mod check;
-mod closure;
-mod computed;
-mod elim;
-mod eval;
-mod evaluation;
-mod findings;
-mod fitting;
-mod function_type;
-mod hint;
-mod hole;
-mod intern;
-mod iterate;
-mod knob;
-mod label;
-mod level;
-mod lift;
-mod literal;
-mod looped;
-mod named;
-mod number;
-mod of_type;
-mod opaque;
-mod opened;
-mod param;
-mod print;
-mod program;
-mod project;
-mod repeated;
-mod side_by_side;
-mod sum;
-mod term;
-mod text;
-mod tuple;
-mod universe;
-mod unknown;
+mod algebra;
+mod functions;
+mod machinery;
+mod staging;
+
+use algebra::{
+    alternatives, anything, boxed, label, level, lift, literal, named, number, of_type, project,
+    repeated, sum, text, tuple, universe,
+};
+use functions::{
+    apply, check, closure, evaluation, findings, fitting, function_type, program, side_by_side,
+};
+use machinery::{elim, eval, hint, intern, param, print, term};
+use staging::{builtin, computed, hole, iterate, knob, looped, opaque, opened, unknown};
 
 pub use alternatives::{
     AlgebraError, Alternative, Former, MAX_ALTERNATIVES, alternatives, covers, same, within,
@@ -72,7 +45,7 @@ pub use lift::lift;
 pub use literal::{BaseType, Literal, LiteralKind, base_type, literal};
 pub use looped::{LoopOutput, LoopParts, numbers_of};
 pub use named::{Named, named};
-pub use number::{Number, NumberValue, num_type, number};
+pub use number::{IntType, Number, NumberValue, int_type, is_whole, num_type, number};
 pub use of_type::of_type;
 pub use opaque::{OpaqueType, opaque_type};
 pub use opened::Opened;

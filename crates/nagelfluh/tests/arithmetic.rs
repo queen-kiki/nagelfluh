@@ -5,12 +5,13 @@
 //! run, and a computed unknown made twice the same way is one atom.
 
 use nagelfluh::{
+    builtin::bridge,
     kernel::{
         Computed, FindingKind, Identities, Program, Term, alternatives, apply, check, lift,
         num_type, number, run, same, substitute, tuple, unknowns, within,
     },
     modules::arithmetic,
-    parse::{Supply, core_environment, evaluate_parsed, parse_term, print},
+    parse::{Environment, Supply, core_environment, evaluate_parsed, parse_term, print},
 };
 use nagelfluh_module::{Kind, Value};
 use proptest::prelude::*;
@@ -24,13 +25,19 @@ const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
 /// Generated programs per staging property.
 const CASES: u32 = 1024;
 
+fn full_environment() -> Environment {
+    let mut env = core_environment();
+    env.extend(bridge(&arithmetic::math_module()).members);
+    env
+}
+
 fn builtin(name: &str) -> Term {
-    core_environment()[name].clone()
+    full_environment()[name].clone()
 }
 
 /// The value of `source` with givens as unknowns, printed, and the findings' kinds.
 fn evaluated(source: &str) -> (String, Vec<FindingKind>) {
-    let parsed = parse_term(source, &core_environment()).unwrap();
+    let parsed = parse_term(source, &full_environment()).unwrap();
     let ran = evaluate_parsed(&parsed, Supply::Unknowns(&mut Identities::new())).unwrap();
     let kinds = ran.findings.iter().map(|f| f.kind.clone()).collect();
     (ran.value.map_or("stopped".into(), |v| print(&v)), kinds)
@@ -77,17 +84,17 @@ fn every_operation_on_known_values_is_its_cpu_function() {
 #[test]
 fn widths_and_repetition() {
     for (source, want) in [
-        ("(1, 2, 3) * 2", "2.0, 4.0, 6.0"),
-        ("2 * (1, 2, 3)", "2.0, 4.0, 6.0"),
-        ("(1, 2) + (10, 20)", "11.0, 22.0"),
-        ("clamp (-1, 0.5, 2) 0 1", "0.0, 0.5, 1.0"),
-        ("mix (0, 10) (10, 20) 0.5", "5.0, 15.0"),
-        ("dot (1, 2) (3, 4)", "11.0"),
-        ("length (3, 4)", "5.0"),
-        ("normalize (0, 2)", "0.0, 1.0"),
+        ("(1, 2, 3) * 2", "2, 4, 6"),
+        ("2 * (1, 2, 3)", "2, 4, 6"),
+        ("(1, 2) + (10, 20)", "11, 22"),
+        ("min (max (-1, 0.5, 2) 0) 1", "0, 0.5, 1"),
+        ("(0, 10) + ((10, 20) - (0, 10)) * 0.5", "5, 15"),
+        ("dot (1, 2) (3, 4)", "11"),
+        ("length (3, 4)", "5"),
+        ("(0, 2) / length (0, 2)", "0, 1"),
         ("() + ()", "()"),
-        ("add 1", "add 1.0"),
-        ("(1 | 2) + 10", "11.0 | 12.0"),
+        ("add 1", "add 1"),
+        ("(1 | 2) + 10", "11 | 12"),
     ] {
         assert_eq!(evaluated(source), (want.to_owned(), vec![]), "{source}");
     }
@@ -114,7 +121,7 @@ fn wrong_kinds_of_argument_do_not_fit() {
         ("add \"a\" 1", "!", FindingKind::NothingFits),
         ("sin #x", "!", FindingKind::NothingFits),
         ("sin (1, \"a\")", "!", FindingKind::NothingFits),
-        ("sin (0 | \"a\")", "0.0", FindingKind::PartDropped),
+        ("sin (0 | \"a\")", "0", FindingKind::PartDropped),
         ("add 1 (lift 1)", "!", FindingKind::MixedLevels),
     ] {
         assert_eq!(
@@ -130,8 +137,13 @@ fn on_types_a_builtin_gives_the_type() {
     for (source, want) in [
         ("add Num Num", "Num"),
         ("add Num (lift 1)", "Num"),
-        ("lift (1 + 2)", "3.0@1"),
-        ("lift 1 + lift 2", "3.0@1"),
+        ("add Int Int", "Int"),
+        ("mul Int Int", "Int"),
+        ("add Int (lift 1)", "Int"),
+        ("add Int Num", "Num"),
+        ("div Int Int", "Num"),
+        ("lift (1 + 2)", "3@1"),
+        ("lift 1 + lift 2", "3@1"),
     ] {
         assert_eq!(evaluated(source), (want.to_owned(), vec![]), "{source}");
     }

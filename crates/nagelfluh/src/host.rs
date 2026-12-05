@@ -27,8 +27,8 @@ use crate::{
         field, levels, run, tuple,
     },
     parse::{
-        Environment, Span, Supply, SupplyError, SyntaxError, core_environment, evaluate_parsed,
-        parse_file, parse_term,
+        Environment, Qualifier, Span, Supply, SupplyError, SyntaxError, core_environment,
+        evaluate_parsed, outline, parse_file, parse_term,
     },
 };
 
@@ -152,6 +152,13 @@ impl Host {
     pub fn with_directory(mut self, directory: impl Into<PathBuf>) -> Host {
         self.directories.push(directory.into());
         self
+    }
+
+    /// The host also serving the standard library (`std`, `math`, `sdf` and `math`'s native
+    /// intrinsics).
+    pub fn with_std(self) -> Host {
+        self.with_native(crate::modules::arithmetic::math_module())
+            .with_directory(crate::modules::DIRECTORY)
     }
 
     /// Serves the directory of the scene at `scene` too, but not the scene itself, in place of
@@ -339,6 +346,25 @@ impl Host {
         found.map(|(_, term)| term)
     }
 
+    /// Whether `member` of module `name` is marked `private` or `intrinsic` (and so hidden from
+    /// editor add menus). If the file defines `member`, its qualifier decides; otherwise a native
+    /// constant's `intrinsic` flag decides.
+    pub fn is_hidden(&self, name: &str, member: &str) -> bool {
+        if let Some(source) = self.source_of(name)
+            && let Some(def) = outline(&source)
+                .definitions
+                .into_iter()
+                .find(|d| d.name == member)
+        {
+            return def.qualifier != Qualifier::Public;
+        }
+        self.declaration(name, member)
+            .is_some_and(|d| match &d.kind {
+                Kind::Constant(c) | Kind::Uncurried(c) => c.realisations.intrinsic,
+                _ => false,
+            })
+    }
+
     /// The declaration `member` of the native module `name`.
     pub fn declaration(&self, name: &str, member: &str) -> Option<&Declaration> {
         let declarations = &self.natives.get(name)?.declarations;
@@ -381,25 +407,24 @@ impl Host {
         if let Some(source) = self.sources.get(name) {
             return Ok(Some(Found::File(source.clone())));
         }
+        if name.chars().all(|c| c.is_alphanumeric() || c == '_') && !self.is_scene(name) {
+            for directory in &self.served_directories() {
+                let path = directory.join(format!("{name}.{EXTENSION}"));
+                if !path.is_file() {
+                    continue;
+                }
+                return match std::fs::read_to_string(&path) {
+                    Ok(source) => Ok(Some(Found::File(source))),
+                    Err(error) => Err(ModuleError::Unreadable {
+                        name: name.to_owned(),
+                        path,
+                        message: error.to_string(),
+                    }),
+                };
+            }
+        }
         if let Some(module) = self.natives.get(name) {
             return Ok(Some(Found::Native(module)));
-        }
-        if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || self.is_scene(name) {
-            return Ok(None);
-        }
-        for directory in &self.served_directories() {
-            let path = directory.join(format!("{name}.{EXTENSION}"));
-            if !path.is_file() {
-                continue;
-            }
-            return match std::fs::read_to_string(&path) {
-                Ok(source) => Ok(Some(Found::File(source))),
-                Err(error) => Err(ModuleError::Unreadable {
-                    name: name.to_owned(),
-                    path,
-                    message: error.to_string(),
-                }),
-            };
         }
         Ok(None)
     }

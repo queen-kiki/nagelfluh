@@ -4,10 +4,12 @@
 //! unknowns, fill the values in, same as the run on values.
 
 use nagelfluh::{
+    builtin::bridge,
     kernel::{
         FindingKind, Identities, Literal, MAX_UNROLL, Number, Term, Unknown, alternatives, number,
         same, substitute, tuple,
     },
+    modules::arithmetic,
     parse::{Parsed, Supply, core_environment, evaluate_parsed, parse_term, print},
 };
 use proptest::prelude::*;
@@ -18,7 +20,9 @@ const CASES: u32 = 256;
 const MOST_STEPS: usize = 20;
 
 fn parsed(source: &str) -> Parsed {
-    parse_term(source, &core_environment()).unwrap()
+    let mut env = core_environment();
+    env.extend(bridge(&arithmetic::math_module()).members);
+    parse_term(source, &env).unwrap()
 }
 
 /// The value printed and the findings' kinds of `source` run with `supply`.
@@ -73,7 +77,7 @@ proptest! {
 fn zero_steps_is_the_state_of_any_shape() {
     let (got, findings) = value("iterate 0.0 ((x :: Num) => x) (a: 1.0, b: \"text\")");
     assert!(findings.is_empty(), "{findings:?}");
-    assert_eq!(got, "a: 1.0, b: \"text\"");
+    assert_eq!(got, "a: 1, b: \"text\"");
 }
 
 #[test]
@@ -86,7 +90,7 @@ fn a_known_count_over_unknowns_unrolls_to_computed_values() {
 
 #[test]
 fn a_count_that_is_a_type_gives_the_type_of_the_state() {
-    let source = "in = given (n: Num, z: Num); iterate in.n ((x :: Num) => x * 2.0) in.z";
+    let source = "in = given (n: Int, z: Num); iterate in.n ((x :: Num) => x * 2.0) in.z";
     let (got, findings) = checked(source);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(got, "Num");
@@ -107,18 +111,19 @@ fn counts_above_the_bound_are_a_finding() {
     assert_eq!(got, "!");
     assert_eq!(findings, [FindingKind::TooManySteps { limit: MAX_UNROLL }]);
     let (got, findings) = value(&format!("iterate {MAX_UNROLL}.0 ((x :: Num) => x) 0.0"));
-    assert_eq!((got.as_str(), findings), ("0.0", vec![]));
+    assert_eq!((got.as_str(), findings), ("0", vec![]));
 }
 
 #[test]
 fn a_count_not_whole_or_negative_is_a_finding() {
-    for count in ["2.5", "(-1.0)"] {
-        let (got, findings) = value(&format!("iterate {count} ((x :: Num) => x) 0.0"));
-        assert_eq!(got, "!");
-        assert_eq!(findings, [FindingKind::CountNotWhole], "{count}");
-    }
+    let (got, findings) = value("iterate 2.5 ((x :: Num) => x) 0.0");
+    assert_eq!(got, "!");
+    assert_eq!(findings, [FindingKind::NothingFits]);
+    let (got, findings) = value("iterate (-1) ((x :: Num) => x) 0.0");
+    assert_eq!(got, "!");
+    assert_eq!(findings, [FindingKind::CountNotWhole]);
     let (_, findings) = value("iterate \"three\" ((x :: Num) => x) 0.0");
-    assert_eq!(findings, [FindingKind::CountNotANumber]);
+    assert_eq!(findings, [FindingKind::NothingFits]);
 }
 
 #[test]
@@ -141,15 +146,15 @@ fn a_loop_state_of_other_than_numbers_is_a_finding() {
 
 #[test]
 fn a_step_that_widens_once_and_is_then_stable_checks() {
-    let source = "in = given (n: Num); iterate in.n ((x :: Num) => x * 0.0) 1.0";
+    let source = "in = given (n: Int); iterate in.n ((x :: Num) => x * 0.0) 1.0";
     let (got, findings) = checked(source);
     assert!(findings.is_empty(), "{findings:?}");
-    assert_eq!(got, "1.0@1 | 0.0@1");
+    assert_eq!(got, "1@1 | 0@1");
 }
 
 #[test]
 fn a_counter_from_a_literal_checks_as_num() {
-    let source = "in = given (n: Num); iterate in.n ((x :: Num) => x + 1.0) 0.0";
+    let source = "in = given (n: Int); iterate in.n ((x :: Num) => x + 1.0) 0.0";
     let (got, findings) = checked(source);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(got, "Num");

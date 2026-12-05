@@ -152,7 +152,7 @@ fn eight_unrolled_steps_agree_and_validate() {
 #[test]
 fn eight_steps_as_a_loop_agree_and_validate() {
     // `0.0 * in.t` is not folded, so the count is a frame-stage value and the iterate a loop.
-    let residual = with_count("floor (8.0 + 0.0 * in.t)");
+    let residual = with_count("math.floor (8.0 + 0.0 * in.t)");
     assert!(
         residual
             .program
@@ -181,5 +181,5 @@ fn radius_follows_the_smoothed_feature() {
 fn host() -> Host {
     Host::new()
         .with_native(track::module(&["mel_2"]))
-        .with_directory(nagelfluh::modules::DIRECTORY)
+        .with_std()
 }

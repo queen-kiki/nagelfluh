@@ -4,7 +4,7 @@
 //! ```text
 //! file      := use* statement* "provide" term ";"?
 //! use       := "native"? "use" name ";"
-//! statement := name "=" term ";" | "open" term ";"
+//! statement := name "=" term ";"
 //! term      := statement* ascribed
 //! ascribed  := sum ("::" sum)?
 //! sum       := tuple ("|" tuple)*
@@ -25,8 +25,7 @@
 //! body      := statement* sum
 //! ```
 //!
-//! `open t;` is a statement per label of `t`, `l = t.l;`, when `t` is a record written out or a
-//! `given` of one; otherwise an error at `t`. After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
+//! After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
 //! lines: one grammar and the syntax tree it builds.
 
 use std::ops::Range;
@@ -50,6 +49,17 @@ pub const UNARY_BINDING: u8 = 3;
 
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
+/// Visibility / role qualifier on a definition. Closed set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Qualifier {
+    #[default]
+    Public,
+    /// Usable in its file, not offered to users of the module.
+    Private,
+    /// Native-side primitive with CPU and WGSL realisations; hidden from editor add menus.
+    Intrinsic,
+}
+
 /// `name = value;`: the span of the name, of the value, and of the whole statement to its
 /// semicolon. A `use name;` is a statement whose value is `Ast::Use`, `native use name;` too.
 #[derive(Debug, Clone)]
@@ -59,8 +69,7 @@ pub struct Statement<'s> {
     pub value: Ast<'s>,
     pub value_span: Span,
     pub whole: Span,
-    /// Whether the statement is one label of an `open`; `whole` is then the `open`'s.
-    pub opened: bool,
+    pub qualifier: Qualifier,
 }
 
 /// A file: its top-level statements, its `use` lines first, and what it provides, with the
@@ -148,11 +157,10 @@ enum Step<'s> {
     Label(&'s str, Option<u32>),
 }
 
-/// The term, statement and `open` parsers, sharing their recursion.
+/// The term and statement parsers, sharing their recursion.
 pub type Parsers<'t, 's, I> = (
     Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
     Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
-    Boxed<'t, 't, I, Vec<Statement<'s>>, Extra<'t, 's>>,
 );
 
 /// A whole term, to the end of the input.
@@ -160,7 +168,7 @@ pub fn term_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, Extra<'t, 's
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, _, _) = parsers();
+    let (term, _) = parsers();
     term.then_ignore(end())
 }
 
@@ -176,7 +184,7 @@ pub fn line_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Line<'s>, Extra<'t, '
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, statement, _) = parsers();
+    let (term, statement) = parsers();
     choice((
         statement.then_ignore(end()).map(Line::Definition),
         term.then_ignore(end()).map(Line::Term),
@@ -191,7 +199,7 @@ pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, '
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, _, opened) = parsers();
+    let (term, _) = parsers();
     let name = select! { Token::Name(n) => n }.labelled("module name");
     let used = just(Token::Native)
         .or_not()
@@ -204,7 +212,7 @@ where
             value: Ast::Use(name, span.clone(), native.is_some()),
             value_span: span,
             whole: self::span(e),
-            opened: false,
+            qualifier: Qualifier::Public,
         });
     let skipped = any()
         .and_is(just(Token::Provide).not())
@@ -218,19 +226,25 @@ where
             just(Token::Semicolon).rewind().ignored(),
             || (Ast::Nothing, 0..0),
         ));
-    let statement = name
-        .map_with(|n, e| (n, span(e)))
+    let qualifier = choice((
+        just(Token::Private).to(Qualifier::Private),
+        just(Token::Intrinsic).to(Qualifier::Intrinsic),
+    ))
+    .or_not()
+    .map(Option::unwrap_or_default);
+    let statement = qualifier
+        .then(name.map_with(|n, e| (n, span(e))))
         .then_ignore(just(Token::Assign))
         .then(recovered_value)
         .then_ignore(just(Token::Semicolon))
-        .map_with(|((name, span), (value, value_span)), e| {
+        .map_with(|((qualifier, (name, span)), (value, value_span)), e| {
             vec![Statement {
                 name,
                 span,
                 value,
                 value_span,
                 whole: self::span(e),
-                opened: false,
+                qualifier,
             }]
         });
     let junk = skipped
@@ -251,11 +265,7 @@ where
         });
     used.repeated()
         .collect::<Vec<_>>()
-        .then(
-            choice((opened, statement, junk))
-                .repeated()
-                .collect::<Vec<_>>(),
-        )
+        .then(choice((statement, junk)).repeated().collect::<Vec<_>>())
         .then(provided.or_not())
         .then_ignore(end())
         .map(|((mut statements, defined), provided)| {
@@ -277,6 +287,7 @@ where
     let mut sum = Recursive::declare();
     let mut arrow = Recursive::declare();
     let mut primary = Recursive::declare();
+    let mut proj = Recursive::declare();
 
     let name = select! { Token::Name(n) => n }.labelled("name");
     let natural = select! { Token::Number(n) => n }
@@ -293,26 +304,11 @@ where
             value,
             value_span,
             whole: self::span(e),
-            opened: false,
+            qualifier: Qualifier::Public,
         })
         .labelled("definition")
         .boxed();
-    let opened = just(Token::OpenLabels)
-        .ignore_then(term.clone().map_with(|t, e| (t, span(e))))
-        .then_ignore(just(Token::Semicolon))
-        .validate(|(opened, at), e, emitter| {
-            let statements = opened_statements(opened, &at, &self::span(e));
-            if statements.is_none() {
-                emitter.emit(Rich::custom(at.into(), OPEN_LABELS_UNKNOWN));
-            }
-            statements.unwrap_or_default()
-        })
-        .labelled("open")
-        .boxed();
-    let statements = choice((opened.clone(), statement.clone().map(|s| vec![s])))
-        .repeated()
-        .collect::<Vec<Vec<_>>>()
-        .map(|all| all.into_iter().flatten().collect::<Vec<_>>());
+    let statements = statement.clone().repeated().collect::<Vec<_>>();
     let body = statements
         .clone()
         .then(sum.clone())
@@ -331,7 +327,7 @@ where
         .labelled("number");
     let text = select! { Token::Text(t) => Ast::Text(t) }.labelled("text");
     let given = just(Token::Given)
-        .ignore_then(primary.clone())
+        .ignore_then(proj.clone())
         .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
     let signed = just(Token::Minus)
         .or_not()
@@ -427,17 +423,19 @@ where
         name.then(just(Token::At).ignore_then(natural).or_not())
             .map(|(label, level)| Step::Label(label, level)),
     ));
-    let proj = primary
-        .foldl_with(
-            just(Token::Dot).ignore_then(index).repeated(),
-            |t, step, e| match step {
-                Step::Positions(all) => all
-                    .into_iter()
-                    .fold(t, |t, i| Ast::Project(Box::new(t), i, span(e))),
-                Step::Label(label, level) => Ast::Get(Box::new(t), label, level, span(e)),
-            },
-        )
-        .boxed();
+    proj.define(
+        primary
+            .foldl_with(
+                just(Token::Dot).ignore_then(index).repeated(),
+                |t, step, e| match step {
+                    Step::Positions(all) => all
+                        .into_iter()
+                        .fold(t, |t, i| Ast::Project(Box::new(t), i, span(e))),
+                    Step::Label(label, level) => Ast::Get(Box::new(t), label, level, span(e)),
+                },
+            )
+            .boxed(),
+    );
     let app = proj
         .clone()
         .foldl_with(proj.repeated(), |f, a, e| {
@@ -526,28 +524,7 @@ where
             .map(|(s, b)| definitions(s, b))
             .boxed(),
     );
-    (term.boxed(), statement, opened)
-}
-
-/// The error of an `open` whose term's labels are not written out.
-pub const OPEN_LABELS_UNKNOWN: &str = "labels of the opened term unknown";
-
-/// `l = t.l;` for each label of `t`, at `at`, in the `open` statement `whole`; none when `t`'s
-/// labels are not written in it.
-fn opened_statements<'s>(term: Ast<'s>, at: &Span, whole: &Span) -> Option<Vec<Statement<'s>>> {
-    let labels = written_labels(&term)?;
-    let statements = labels
-        .into_iter()
-        .map(|(label, span)| Statement {
-            name: label,
-            span,
-            value: Ast::Get(Box::new(term.clone()), label, None, at.clone()),
-            value_span: at.clone(),
-            whole: whole.clone(),
-            opened: true,
-        })
-        .collect();
-    Some(statements)
+    (term.boxed(), statement)
 }
 
 /// The labels of a record written out, `(a: x, b: y)`, or of a `given` of one, each with the

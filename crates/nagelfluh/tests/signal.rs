@@ -23,7 +23,7 @@ const STEP_TIME: f32 = 0.5;
 const DURATION: f32 = 3.0;
 const CASES: u32 = 64;
 
-const INPUTS: &str = "use track;\nin = given (p: (Num, Num, Num), t: Num);\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
+const INPUTS: &str = "use math;\nuse track;\nin = given (p: (Num, Num, Num), t: Num);\nsin = math.sin;\ncos = math.cos;\nmin = math.min;\nmax = math.max;\nclamp = math.clamp;\nlength = math.length;\nsmooth = track.smooth;\nenvelope = track.envelope;\nbass = track.bass;\n";
 
 fn try_scene(body: &str) -> Result<Residual, CompileError> {
     let source = format!("{INPUTS}{body}");
@@ -221,5 +221,5 @@ proptest! {
 
 /// The modules scenes here may use: a track with `bass`.
 fn host() -> Host {
-    Host::new().with_native(track::module(&["bass"]))
+    Host::new().with_native(track::module(&["bass"])).with_std()
 }

@@ -6,7 +6,7 @@
 //! `audio`, and the files in `modules/`. An input `sound` is a whole-track value bound at the
 //! track stage; emitting computes no whole-track value, so no sound is read.
 //!
-//! cargo run -p nagelfluh --example emit -- crates/nagelfluh/scenes/pulse.nf rms
+//! cargo run -p nagelfluh --example emit -- crates/nagelfluh/tests/fixtures/mandelbulb.nf mel_2
 
 use std::{error::Error, time::Instant};
 
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_native(track::module(&features))
         .with_native(viz_data::module::module())
         .with_native(viz_audio::module::module())
-        .with_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/modules"));
+        .with_std();
 
     let start = Instant::now();
     let mut sources = sources_of(&scene::module());
