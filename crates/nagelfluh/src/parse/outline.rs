@@ -311,7 +311,13 @@ impl Writer<'_> {
             result_start = statement.whole.end;
             body = rest;
         }
-        let result_span = self.trimmed(result_start..lambda_span.end);
+        // Definitions before the result are a block in brackets: the result ends inside them.
+        let body_span = self.after_fat_arrow(&lambda_span)..lambda_span.end;
+        let result_end = match definitions.is_empty() {
+            true => lambda_span.end,
+            false => self.unbracketed(body_span).end,
+        };
+        let result_span = self.trimmed(result_start..result_end);
         Some(OutlineFunction {
             parameters,
             definitions,

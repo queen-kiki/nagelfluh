@@ -19,18 +19,21 @@ use crate::{
         Builtin, Closure, Identities, Term, alternatives, apply as applied, dom, get, unknowns,
     },
     parse::{
-        ArgumentForm, Call, Outline, OutlineDefinition, SyntaxError, core_environment, names_in,
-        outline, parse_file_recovering, print, uses_of,
+        ArgumentForm, Call, Outline, OutlineDefinition, OutlineValue, SyntaxError,
+        core_environment, names_in, outline, parse_file_recovering, print, uses_of,
     },
 };
 
 /// A hole, as written.
 pub const HOLE: &str = "_";
+/// In a key, separates the functions a definition is inside from its name, outermost first:
+/// `shape>body` is `body` inside the function `shape`.
+pub const WITHIN: char = '>';
 /// The most parameters `Add` writes for a function that is no builtin.
 const MOST_PARAMETERS: usize = 16;
 
-/// One edit, naming top-level definitions by name (`RESULT` for the result) and arguments by
-/// position.
+/// One edit, naming definitions by name (`RESULT` for the result), those inside functions
+/// with the functions' names before (`WITHIN`), and arguments by position.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Sets a literal or a knob's literal to `value`.
@@ -183,16 +186,37 @@ fn definition_of<'o>(outline: &'o Outline, name: &str) -> Result<&'o OutlineDefi
         .ok_or_else(|| EditError::NoDefinition(name.into()))
 }
 
+/// The value the key `written` names: a definition's, or the result's for `RESULT`; with the
+/// names of functions before it (`shape>body`, see `WITHIN`), that definition or result inside
+/// the last of them.
+fn value_of<'o>(outline: &'o Outline, written: &str) -> Result<&'o OutlineValue, EditError> {
+    let missing = || EditError::NoDefinition(written.into());
+    let mut names: Vec<&str> = written.split(WITHIN).collect();
+    let name = names.pop().ok_or_else(missing)?;
+    let mut definitions = &outline.definitions;
+    let mut result = outline.provided.as_ref().map(|p| &p.value);
+    for function in names {
+        let found = definitions.iter().find(|d| d.name == function);
+        let inside = found.and_then(|d| d.value.function.as_ref());
+        let inside = inside.ok_or_else(missing)?;
+        definitions = &inside.definitions;
+        result = Some(&*inside.result);
+    }
+    match name == RESULT {
+        true => result.ok_or_else(missing),
+        false => {
+            let found = definitions.iter().find(|d| d.name == name);
+            found.map(|d| &d.value).ok_or_else(missing)
+        }
+    }
+}
+
 /// The application a definition's value (or the result) is; for a key `name/2/0` (see
 /// `editor::NESTED`), the application nested in argument 2 of it, and in argument 0 of that.
 fn call_of<'o>(outline: &'o Outline, definition: &str) -> Result<&'o Call, EditError> {
     let mut path = definition.split(NESTED);
     let name = path.next().unwrap_or(definition);
-    let value = match name == RESULT {
-        true => outline.provided.as_ref().map(|p| &p.value),
-        false => Some(&definition_of(outline, name)?.value),
-    };
-    let value = value.ok_or_else(|| EditError::NoDefinition(definition.into()))?;
+    let value = value_of(outline, name)?;
     let not_a_call = || EditError::NotACall(definition.into());
     let mut call = value.call.as_ref().ok_or_else(not_a_call)?;
     for position in path {
@@ -314,7 +338,11 @@ fn from_knob(
 fn defined_before(source: &str, from: &str, target: &str) -> Result<String, EditError> {
     let outline = outline(source);
     let position = |name: &str| outline.definitions.iter().position(|d| d.name == name);
-    let from_at = position(from).ok_or_else(|| EditError::NoDefinition(from.into()))?;
+    // What is no definition of the file (an input, a parameter, a definition inside a
+    // function) is where it is.
+    let Some(from_at) = position(from) else {
+        return Ok(source.to_owned());
+    };
     let to_at = match position(target) {
         Some(to_at) if target != RESULT && from_at >= to_at => to_at,
         _ => return Ok(source.to_owned()),
@@ -348,7 +376,10 @@ fn connect(
     argument: usize,
     from: &str,
 ) -> Result<String, EditError> {
-    let written = definition.split(NESTED).next().unwrap_or(definition);
+    let written = definition
+        .split([NESTED, WITHIN])
+        .next()
+        .unwrap_or(definition);
     let source = defined_before(source, from, written)?;
     let outline = outline(&source);
     let span = argument_of(&outline, definition, argument)?.span.clone();

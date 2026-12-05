@@ -585,3 +585,42 @@ fn a_definition_of_a_written_value_is_added_under_a_free_name_with_its_module_us
     assert!(after.starts_with("use std;\n"), "{after}");
     assert!(after.contains("tau_1 = std.math.tau;"), "{after}");
 }
+
+const INSIDE: &str = "open given (p: (Num, Num, Num), t: Num);
+size = 0.5;
+shape = (q :: (Num, Num, Num)) => (d = length q - clamp (sin t) 0.0 1.0; d * 2.0);
+provide shape p";
+
+#[test]
+fn an_argument_of_a_definition_inside_a_function_is_set_and_connected() {
+    let host = Host::new();
+    // `shape>d/1` is the application of `clamp`, the second operand of `-` in `d`.
+    let set = Edit::SetValue {
+        definition: "shape>d/1".into(),
+        argument: 2,
+        value: 0.75,
+    };
+    let after = apply(INSIDE, &set, &host).unwrap();
+    assert!(after.contains("clamp (sin t) 0.0 0.75; d * 2.0"), "{after}");
+    let connect = Edit::Connect {
+        definition: "shape>d/1".into(),
+        argument: 1,
+        source: "size".into(),
+    };
+    let after = apply(INSIDE, &connect, &host).unwrap();
+    assert!(after.contains("clamp (sin t) size 1.0"), "{after}");
+    // The function's own result is named like the file's, inside the function.
+    let result = Edit::SetValue {
+        definition: format!("shape>{}", nagelfluh::editor::RESULT),
+        argument: 1,
+        value: 3.0,
+    };
+    let after = apply(INSIDE, &result, &host).unwrap();
+    assert!(after.contains("d * 3.0);"), "{after}");
+    let missing = Edit::SetValue {
+        definition: "shape>nope".into(),
+        argument: 0,
+        value: 1.0,
+    };
+    assert!(apply(INSIDE, &missing, &host).is_err());
+}
