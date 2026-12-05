@@ -32,9 +32,9 @@ const BLANKS: &[&str] = &[
 /// own: a read of something bound elsewhere, a type, an application, a definition.
 fn name_of(term: &Ast) -> Option<&'static str> {
     match term {
-        Ast::Number(_) => Some("Number"),
-        Ast::Text(_) => Some("Text"),
-        Ast::Bare(_) => Some("Name"),
+        Ast::Number(..) => Some("Number"),
+        Ast::Text(..) => Some("Text"),
+        Ast::Bare(..) => Some("Name"),
         Ast::Tuple(parts) if parts.is_empty() => Some("Unit"),
         Ast::Tuple(_) => Some("Tuple"),
         Ast::Field(..) => Some("Label"),
@@ -47,8 +47,8 @@ fn name_of(term: &Ast) -> Option<&'static str> {
             Some("Function")
         }
         Ast::Lambda { .. } => None,
-        Ast::Name(..) | Ast::Use(..) | Ast::Given(..) => None,
-        Ast::Universe(_) | Ast::Lift(_) => None,
+        Ast::Name(..) | Ast::Levelled(..) | Ast::Use(..) | Ast::Given(..) => None,
+        Ast::Lift(_) => None,
         Ast::Apply(..) | Ast::Operator(..) | Ast::Project(..) | Ast::Get(..) => None,
         Ast::Define(..) => None,
     }

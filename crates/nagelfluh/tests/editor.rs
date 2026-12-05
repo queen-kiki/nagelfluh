@@ -196,7 +196,7 @@ fn kind_from_type(ty: &str) -> NodeKind {
             alternatives: t.split(" | ").count(),
         },
         t if t.contains("->") || t.contains("=>") => NodeKind::Function,
-        t if t.starts_with("Univ ") => NodeKind::Other,
+        t if t.starts_with("Atom@") => NodeKind::Other,
         t if t.split(", ").all(|p| {
             p == "Num"
                 || p == "Int"

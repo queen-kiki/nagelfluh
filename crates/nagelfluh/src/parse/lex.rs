@@ -31,8 +31,6 @@ pub enum Token<'s> {
     Private,
     #[token("intrinsic")]
     Intrinsic,
-    #[token("Univ")]
-    Univ,
     #[token("#")]
     Hash,
     #[token("!")]
@@ -113,7 +111,6 @@ impl Display for Token<'_> {
             Token::Native => "native",
             Token::Private => "private",
             Token::Intrinsic => "intrinsic",
-            Token::Univ => "Univ",
             Token::Hash => "#",
             Token::Bang => "!",
             Token::At => "@",

@@ -11,7 +11,7 @@ use algebra::{
 };
 use functions::{
     apply, builtin, check, closure, evaluation, findings, fitting, fold, function_type, program,
-    side_by_side,
+    side_by_side, within,
 };
 use machinery::{eval, print, term};
 
@@ -40,9 +40,10 @@ pub use of_type::of_type;
 pub use print::MAX_PRINTED;
 pub use program::{Place, Program};
 pub use project::project;
-pub use repeated::{Repeated, anything, repeated, univ};
+pub use repeated::{Many, Repeated, anything, many_fn, repeated, univ};
 pub use side_by_side::MAX_SIDE_BY_SIDE;
 pub use sum::{Sum, nothing, sum};
 pub use term::{Children, Node, Symbol, Term};
 pub use text::{Text, TextValue, text, text_type};
 pub use tuple::{Tuple, tuple, unit};
+pub use within::{Within, within_fn};

@@ -28,7 +28,8 @@ use crate::{
     builtin::bridge,
     host::{Host, ModuleError},
     kernel::{
-        Place, Program, Term, anything, fold_fn, int_type, nat_fn, num_type, text_type, unbox_fn,
+        Place, Program, Term, anything, atom_any, atom_at, fold_fn, int_type, many_fn, nat_fn,
+        nat_tree, num_type, text_type, unbox_fn, within_fn,
     },
     modules::arithmetic,
 };
@@ -48,8 +49,9 @@ pub use supply::{Supply, SupplyError, evaluate_parsed};
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Term>;
 
-/// The environment of the core: the base types `Num` and `Text` on level 1, the builtins of the
-/// arithmetic module and `iterate`. Built once per process, so every program's `add` is one
+/// The environment of the core: the base types `Num`, `Int` and `Text` on level 1, `Any`,
+/// `Atom` and `NatTree`, `unbox`, `fold`, `nat`, `many`, `within` and the builtins of the
+/// arithmetic module. Built once per process, so every program's `add` is one
 /// instance and their computed unknowns meet (`kernel::Primitive`).
 pub fn core_environment() -> Environment {
     CORE.clone()
@@ -66,9 +68,30 @@ fn core() -> Environment {
         ("unbox".to_owned(), unbox_fn()),
         ("fold".to_owned(), fold_fn()),
         ("nat".to_owned(), nat_fn()),
+        ("Atom".to_owned(), atom_any()),
+        ("NatTree".to_owned(), nat_tree(1)),
+        (REPETITION.to_owned(), many_fn()),
+        ("within".to_owned(), within_fn()),
     ]);
     environment.extend(bridge(&arithmetic::module()).members);
     environment
+}
+
+/// The name of the function `T*` applies.
+pub const REPETITION: &str = "many";
+
+/// The core's `name` written on `level`, as `name@level`: the families of atoms that have one
+/// on each level. `None` for any other name, and for a base type on level 0, which holds nothing.
+pub fn levelled(name: &str, level: u32) -> Option<Term> {
+    let base_type = |make: fn(u32) -> Term| (level > 0).then(|| make(level));
+    match name {
+        "Num" => base_type(num_type),
+        "Int" => base_type(int_type),
+        "Text" => base_type(text_type),
+        "Atom" => Some(atom_at(level)),
+        "NatTree" => Some(nat_tree(level)),
+        _ => None,
+    }
 }
 
 /// An input of a program: its label, the program computing its type, closed, and where it is
@@ -150,6 +173,12 @@ pub enum SyntaxError {
         span: Span,
         first: Span,
     },
+    #[error("{name} has no level {level}; Num, Int and Text from 1, Atom and NatTree do")]
+    NoLevels {
+        name: String,
+        level: u32,
+        span: Span,
+    },
     #[error("no provide")]
     NoProvide { span: Span },
     #[error("given in the type of a given")]
@@ -168,6 +197,7 @@ impl SyntaxError {
             | SyntaxError::Module { span, .. }
             | SyntaxError::GivenConflict { span, .. }
             | SyntaxError::DefinedTwice { span, .. }
+            | SyntaxError::NoLevels { span, .. }
             | SyntaxError::NoProvide { span }
             | SyntaxError::GivenInGivenType { span }
             | SyntaxError::GivenTypeUsesParameter { span, .. } => span.clone(),

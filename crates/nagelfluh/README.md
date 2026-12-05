@@ -19,10 +19,11 @@ term is a sum of alternatives, each a flat tuple of atoms.
 | `e :: T` | `of_type.rs` | `of_type(e, t)`: `lift e` within `t` |
 | `{a}` | `boxed.rs` | `boxed(term)`: one box per alternative; `{!}` is `!`, `{}` the empty box |
 | `l: e`, `t.l` | `label.rs` | `field(name, level, e)` is `{name@level, e}`; `get(term, name)`: the rest of every box starting with `name` on any level, summed |
-| `Univ n` | `universe.rs` | `univ(n)`: every tuple whose atoms are all on level n + 1; itself on level n + 1, so `e :: Univ n` when every atom of `e` is on level n |
+| `Atom`, `Atom@n` | `atom.rs` | `atom_any()`, `atom_at(n)`: any one atom, on any level or on level n |
+| `T*` | `repeated.rs` | `repeated(t)`: every run of atoms each within `t`; `univ(n)` is `Atom@(n+1)*`, every tuple whose atoms are all on level n + 1, so `e :: Atom@(n+1)*` when every atom of `e` is on level n |
 | `t.i` | `project.rs` | `project(term, i)`: the atom at position `i` of each alternative, summed |
 | `t.l@n` | `label.rs` | `get_at(term, name, n)`: as `get`, for labels on level n only |
-| anything | `anything.rs` | `anything()`: covers every run of atoms on any level; lifts to itself, on no level; the domain of `x => e` |
+| `Any` | `repeated.rs` | `anything()`, `Atom*`: covers every run of atoms on any level; lifts to itself, on no level; the domain of `x => e` |
 
 `levels(term)` (`level.rs`) gives the levels of the names in a term at any depth, each atom
 stating its own through the hook `Symbol::levels`; a label `l: e` takes its level from it.

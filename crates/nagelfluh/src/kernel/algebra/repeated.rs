@@ -1,7 +1,7 @@
 //! The run type `T*`: as a type, every run of zero or more atoms, each within `T`. It covers a
 //! run as a universe does, but by content, not by level; the domain of an argument that is "any
-//! number of numbers" is `Num*`. It has no surface spelling. Knows the alternatives view and
-//! `within`; no kind of atom.
+//! number of numbers" is `Num*`. Written `T*`, which applies the function `many`. Knows the
+//! alternatives view and `within`; no kind of atom.
 
 use std::{
     collections::BTreeSet,
@@ -22,14 +22,13 @@ pub struct Repeated;
 impl Symbol for Repeated {
     type Children = Term;
 
-    /// `T*`, with `Atom*` printed as `Any` and `(Atom@(n+1))*` as `Univ n`.
+    /// `T*`, with `Atom*` printed as `Any`.
     fn display(&self, content: &Term, f: &mut Formatter<'_>) -> fmt::Result {
-        if let Some((atom, ())) = content.get::<Atom>() {
-            return match atom.level {
-                None => f.write_str("Any"),
-                Some(0) => f.write_str("Atom@0*"),
-                Some(level) => write!(f, "Univ {}", level - 1),
-            };
+        if content
+            .get::<Atom>()
+            .is_some_and(|(atom, ())| atom.level.is_none())
+        {
+            return f.write_str("Any");
         }
         match alternatives(content).as_slice() {
             [word] if word.len() == 1 => write!(f, "{content}*"),
@@ -76,7 +75,25 @@ pub fn anything() -> Term {
     repeated(&atom_any())
 }
 
-/// `Univ index`: `(Atom@(index + 1))*`, every run of atoms on level `index + 1`.
+/// `Atom@(index + 1)*`, every run of atoms on level `index + 1`: the universe of the values on
+/// level `index`.
 pub fn univ(index: u32) -> Term {
     repeated(&atom_at(index + 1))
+}
+
+/// The `many` function atom: `many T` is `T*`.
+#[derive(PartialEq, Clone, Debug)]
+pub struct Many;
+
+impl Symbol for Many {
+    type Children = ();
+
+    fn display(&self, _: &(), f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("many")
+    }
+}
+
+/// `many`, as a function atom.
+pub fn many_fn() -> Term {
+    Term::new(Many, ())
 }

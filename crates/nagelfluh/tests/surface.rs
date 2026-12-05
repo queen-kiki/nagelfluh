@@ -117,9 +117,14 @@ fn every_construct() {
             ("()", "()"),
             ("{}", "{}"),
             ("{1, 2}", "{1, 2}"),
-            ("Univ 0", "Univ 0"),
-            ("lift #true", "true@1"),
+            ("Atom@1*", "Atom@1*"),
+            ("lift #true", "#true@1"),
             ("lift 1", "1@1"),
+            ("1@1", "1@1"),
+            ("1.5@2", "1.5@2"),
+            ("\"a\"@1", "\"a\"@1"),
+            ("#x@1", "#x@1"),
+            ("#x@0", "#x"),
             ("1 | 2", "1 | 2"),
             ("1, 2", "1, 2"),
             ("l: 1", "l: 1"),
@@ -245,7 +250,7 @@ fn syntax_errors_have_spans() {
         ("\"abc", 0..4),
         ("x |-> x", 3..5),
         ("t.1e5", 2..5),
-        ("Univ 1.5", 5..8),
+        ("Atom@1.5", 5..8),
     ] {
         let errors = parse_term(source, &environment).unwrap_err();
         assert_eq!(errors[0].span(), span, "{source}: {errors:?}");

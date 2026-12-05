@@ -109,7 +109,6 @@ const KEYWORDS: &[&str] = &[
     "lift",
     "private",
     "intrinsic",
-    "Univ",
 ];
 
 const BASE_TYPES: &[&str] = &["Num", "Int", "Text"];
@@ -344,8 +343,7 @@ impl Document {
                 | Token::Use
                 | Token::Native
                 | Token::Private
-                | Token::Intrinsic
-                | Token::Univ => TokenKind::Keyword,
+                | Token::Intrinsic => TokenKind::Keyword,
                 Token::Number(_) => TokenKind::Number,
                 Token::Text(_) => TokenKind::Text,
                 Token::Plus

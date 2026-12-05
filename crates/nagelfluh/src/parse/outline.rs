@@ -409,7 +409,7 @@ impl Writer<'_> {
 fn argument_form(argument: &Ast) -> ArgumentForm {
     match argument {
         Ast::Name(name, _) => ArgumentForm::Name((*name).to_owned()),
-        Ast::Number(x) => ArgumentForm::Number(*x),
+        Ast::Number(x, 0) => ArgumentForm::Number(*x),
         _ => ArgumentForm::Expression,
     }
 }
@@ -417,11 +417,11 @@ fn argument_form(argument: &Ast) -> ArgumentForm {
 /// The parts of `ast`, each once.
 fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
     match ast {
-        Ast::Number(_)
-        | Ast::Text(_)
+        Ast::Number(..)
+        | Ast::Text(..)
         | Ast::Name(..)
-        | Ast::Bare(_)
-        | Ast::Universe(_)
+        | Ast::Levelled(..)
+        | Ast::Bare(..)
         | Ast::Use(..) => Vec::new(),
         Ast::Boxed(a)
         | Ast::Lift(a)

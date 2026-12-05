@@ -3,8 +3,9 @@
 //! takes the part of `X` that fits its domain (`fitting.rs`), as one whole value; `!` fitting
 //! gives `!`.
 //! `()` applied to an argument holding `()` is `()` [9.13]; any other single atom gives `!`.
-//! A builtin takes its next argument (`builtin.rs`), `iterate` too (`iterate.rs`). A tuple of two or more atoms is applied side
-//! by side (`side_by_side.rs`). Knows closures, builtins and the alternatives view; no other kind
+//! A builtin takes its next argument (`builtin.rs`), `within` too (`within.rs`). A tuple of two
+//! or more atoms is applied side by side (`side_by_side.rs`). Knows the function atoms (closures,
+//! builtins, `fold`, `nat`, `unbox`, `many`, `within`) and the alternatives view; no other kind
 //! of atom.
 
 use crate::kernel::{
@@ -16,10 +17,12 @@ use crate::kernel::{
     findings::{Applied, in_body},
     fitting::part,
     fold::{Fold, Nat, apply_fold, apply_nat},
+    repeated::{Many, repeated},
     side_by_side::apply_side_by_side,
     sum::nothing,
     term::Term,
     tuple::unit,
+    within::{Within, apply_within},
 };
 
 /// How much of an argument fits a domain: what a checker turns into fine, error or warning.
@@ -47,6 +50,10 @@ pub(in crate::kernel) enum Shape<'a> {
     Nat,
     /// `unbox`.
     Unbox,
+    /// `many`.
+    Many,
+    /// `within` and the arguments it holds.
+    Within(&'a [Term]),
     /// A single atom that is not a function.
     Other,
     /// Two or more atoms.
@@ -68,6 +75,12 @@ pub(in crate::kernel) fn shape(alternative: &[Term]) -> Shape<'_> {
             }
             if atom.get::<Unbox>().is_some() {
                 return Shape::Unbox;
+            }
+            if atom.get::<Many>().is_some() {
+                return Shape::Many;
+            }
+            if let Some((Within, held)) = atom.get::<Within>() {
+                return Shape::Within(held);
             }
             match atom.get::<Builtin>() {
                 Some((builtin, held)) => Shape::Builtin(builtin, held),
@@ -106,6 +119,8 @@ pub(in crate::kernel) fn apply_detailed(
             Shape::Fold(held) => apply_fold(held, argument)?,
             Shape::Nat => apply_nat(argument)?,
             Shape::Unbox => apply_unbox(argument)?,
+            Shape::Many => apply_many(argument)?,
+            Shape::Within(held) => apply_within(held, argument)?,
             Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument, at_least)?,
         };
         merged = merged.merge(one)?;
@@ -127,6 +142,12 @@ fn apply_unit(argument: &Term) -> Applied {
 fn apply_unbox(argument: &Term) -> Result<Applied, EvalError> {
     spend_application()?;
     Ok(Applied::taking(unbox(argument)?, argument.clone(), true))
+}
+
+/// `many T`: `T*`.
+fn apply_many(argument: &Term) -> Result<Applied, EvalError> {
+    spend_application()?;
+    Ok(Applied::taking(repeated(argument), argument.clone(), true))
 }
 
 /// The body on the fitting part of `argument`, as one whole value [13.3]. What the body finds

@@ -11,3 +11,4 @@ pub(in crate::kernel) mod fold;
 pub(in crate::kernel) mod function_type;
 pub(in crate::kernel) mod program;
 pub(in crate::kernel) mod side_by_side;
+pub(in crate::kernel) mod within;

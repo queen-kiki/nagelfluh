@@ -1,7 +1,7 @@
 // A small 1D kinematics & tagged-command benchmark outside viz/speerblick.
 // Exercises: modules, givens, records, label lookup, projection, named tags,
 // sums of functions (domain dispatch), higher-order arrow types, ascription,
-// lift, Univ 0, side-by-side tuple application, local definitions, and iterate.
+// lift, Atom@1*, side-by-side tuple application, local definitions, and iterate.
 
 use math;
 
@@ -25,8 +25,8 @@ apply_twice = (f :: Num -> Num) => (x :: Num) => f (f x);
 bump = (x :: Num) => x + 0.5;
 offset = (apply_twice bump 1.0) :: Num;
 
-// Level-polymorphic identity via Univ 0, lift, and unbox.
-id0 = (x :: Univ 0) => x;
+// Level-polymorphic identity via Atom@1*, lift, and unbox.
+id0 = (x :: Atom@1*) => x;
 checked_tag = unbox {id0 #ok};
 lifted_ok = lift checked_tag;
 

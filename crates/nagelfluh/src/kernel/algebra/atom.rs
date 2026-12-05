@@ -1,6 +1,6 @@
 //! Single-atom top types: `Atom` (any single atom on any level) and `Atom@n` (any single atom on
-//! level `n`). Combined with `Repeated` (`T*`), these unify `Any` (`Atom*`) and `Univ n`
-//! (`(Atom@(n+1))*`), matching `ReducedCore.lean`.
+//! level `n`). With `Repeated` (`T*`) they make `Any` (`Atom*`) and the universes `Atom@(n+1)*`,
+//! matching `ReducedCore.lean`.
 
 use std::{
     collections::BTreeSet,

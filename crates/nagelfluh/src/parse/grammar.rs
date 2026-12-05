@@ -12,13 +12,14 @@
 //! element   := name ":" arrow | arrow
 //! arrow     := add ("->" arrow)?
 //! add       := mul (("+" | "-") mul)*
-//! mul       := unary (("*" | "/") unary)*
+//! mul       := unary (("*" | "/") unary | "*")*
 //! unary     := "-" unary | "lift" unary | app
 //! app       := proj proj*
 //! proj      := primary ("." index)*
 //! index     := nat | name ("@" nat)?
-//! primary   := number | text | name | "#" name | "!" | "(" ")" | "(" term ")" | "{" term? "}"
-//!            | "Univ" nat | "given" primary | knob | "_"
+//! primary   := atom ("@" nat)? | name ("@" nat)? | "!" | "(" ")" | "(" term ")" | "{" term? "}"
+//!            | "given" primary | knob | "_"
+//! atom      := number | text | "#" name
 //! knob      := "knob" "-"? number ("(" setting ("," setting)* ")")?
 //! setting   := name ":" ("-"? number | text)
 //!            | name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
@@ -32,7 +33,7 @@ use std::ops::Range;
 
 use chumsky::{input::ValueInput, prelude::*, recovery::skip_until};
 
-use super::lex::Token;
+use super::{REPETITION, lex::Token};
 
 pub type Span = Range<usize>;
 
@@ -90,13 +91,15 @@ pub struct Provided<'s> {
 /// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
 #[derive(Debug, Clone)]
 pub enum Ast<'s> {
-    Number(f64),
-    Text(String),
+    /// A literal and its level, written `@n` after it when not 0.
+    Number(f64, u32),
+    Text(String, u32),
     Name(&'s str, Span),
-    /// `#name`.
-    Bare(&'s str),
+    /// `name@n`: one of the core's families of atoms on level n.
+    Levelled(&'s str, u32, Span),
+    /// `#name`, or `#name@n` with a level.
+    Bare(&'s str, u32),
     Boxed(Box<Ast<'s>>),
-    Universe(u32),
     Lift(Box<Ast<'s>>),
     Given(Box<Ast<'s>>, Span),
     /// The value of the module named so, from `use name;`; the span is the name's. Of
@@ -291,19 +294,30 @@ where
         .then(sum.clone())
         .delimited_by(just(Token::Open), just(Token::Close));
 
+    // Every atom written out may be followed by `@n`, its level.
+    let level = just(Token::At)
+        .ignore_then(natural)
+        .or_not()
+        .map(Option::unwrap_or_default);
     let number = select! { Token::Number(n) => n }
         .try_map(|n: &str, span| {
-            n.parse()
-                .map(Ast::Number)
+            n.parse::<f64>()
                 .map_err(|_| Rich::custom(span, "not a number"))
         })
-        .labelled("number");
-    let text = select! { Token::Text(t) => Ast::Text(t) }.labelled("text");
+        .labelled("number")
+        .then(level.clone())
+        .map(|(x, level)| Ast::Number(x, level));
+    let text = select! { Token::Text(t) => t }
+        .labelled("text")
+        .then(level.clone())
+        .map(|(t, level)| Ast::Text(t, level));
     let given = just(Token::Given)
         .ignore_then(proj.clone())
         .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
-    let universe = just(Token::Univ).ignore_then(natural).map(Ast::Universe);
-    let bare = just(Token::Hash).ignore_then(name).map(Ast::Bare);
+    let bare = just(Token::Hash)
+        .ignore_then(name)
+        .then(level)
+        .map(|(name, level)| Ast::Bare(name, level));
     let typed_lambda = binder
         .clone()
         .then_ignore(just(Token::FatArrow))
@@ -332,7 +346,12 @@ where
                 body: Box::new(body),
                 span: span(e),
             });
-    let named = name.map_with(|n, e| Ast::Name(n, span(e)));
+    let named = name
+        .then(just(Token::At).ignore_then(natural).or_not())
+        .map_with(|(n, level), e| match level {
+            None => Ast::Name(n, span(e)),
+            Some(level) => Ast::Levelled(n, level, span(e)),
+        });
     let unit = just(Token::Open)
         .then(just(Token::Close))
         .map(|_| Ast::Tuple(Vec::new()));
@@ -349,7 +368,6 @@ where
             number,
             text,
             given,
-            universe,
             bare,
             just(Token::Bang).map(|_| Ast::Sum(Vec::new())),
             typed_lambda,
@@ -404,6 +422,7 @@ where
     })
     .boxed();
     let binary = |name: (&'static str, Span), a, b| Ast::Operator(name.0, name.1, vec![a, b]);
+    // `a * b` multiplies; a `*` nothing can follow as an operand is `T*`.
     let mul = unary
         .clone()
         .foldl(
@@ -411,9 +430,13 @@ where
                 operator(Token::Star, BINARY[2].0),
                 operator(Token::Slash, BINARY[3].0),
             ))
-            .then(unary)
+            .then(unary.map(Some))
+            .or(operator(Token::Star, REPETITION).map(|op| (op, None)))
             .repeated(),
-            move |a, (op, b)| binary(op, a, b),
+            move |a, (op, b)| match b {
+                Some(b) => binary(op, a, b),
+                None => Ast::Operator(op.0, op.1, vec![a]),
+            },
         )
         .boxed();
     let add = mul

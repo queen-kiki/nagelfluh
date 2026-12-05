@@ -166,7 +166,7 @@ fn universe_level(atom: &Term) -> Option<u32> {
     Some(*level)
 }
 
-/// An argument alternative, not covered, against a domain that is one universe `Univ n`. A
+/// An argument alternative, not covered, against a domain that is one universe `Atom@(n+1)*`. A
 /// level-pure atom off level n + 1 has no value on it: nothing fits. A universe of the argument
 /// off the level can only stand for its empty run: when every other atom is level-pure and on
 /// the level, the part is the word without those universes. Else unknown (`None`).

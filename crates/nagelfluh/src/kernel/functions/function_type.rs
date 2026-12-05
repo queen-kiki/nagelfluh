@@ -55,7 +55,7 @@ fn each_alternative(
             Shape::Other => Ok(nothing()),
             Shape::Function(closure) => of_closure(closure),
             Shape::Builtin(_, held) => Ok(of_builtin(held)),
-            Shape::Fold(_) | Shape::Unbox => Ok(anything()),
+            Shape::Fold(_) | Shape::Unbox | Shape::Many | Shape::Within(_) => Ok(anything()),
             Shape::Nat => Ok(int_type(1)),
             Shape::SideBySide(atoms) => {
                 let parts = atoms

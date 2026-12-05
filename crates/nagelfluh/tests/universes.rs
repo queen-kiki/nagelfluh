@@ -359,9 +359,9 @@ fn two_universes_within_one() {
 #[test]
 fn value_beside_universe_is_absorbed() {
     assert!(same(&or(&named("x", 1), &univ(0)), &univ(0)));
-    assert_eq!(or(&named("x", 1), &univ(0)).to_string(), "Univ 0");
-    assert_eq!(or(&univ(0), &named("x", 1)).to_string(), "Univ 0");
-    assert_eq!(up_term(&univ(0)).to_string(), "Univ 1");
+    assert_eq!(or(&named("x", 1), &univ(0)).to_string(), "Atom@1*");
+    assert_eq!(or(&univ(0), &named("x", 1)).to_string(), "Atom@1*");
+    assert_eq!(up_term(&univ(0)).to_string(), "Atom@2*");
 }
 
 #[test]

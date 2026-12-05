@@ -14,13 +14,14 @@ use crate::{
     host::{Host, ModuleError},
     kernel::{
         Boxed, Named, Place, Program, Term, alternatives, anything, evaluate, named, nothing,
-        number, same, text, tuple, univ,
+        number, same, text, tuple,
     },
 };
 
 use super::{
     Environment, Given, SyntaxError,
     grammar::{Ast, Span, written_labels},
+    levelled,
 };
 
 /// A name in scope.
@@ -120,12 +121,19 @@ impl<'a, 's> Resolver<'a, 's> {
     fn resolve(&mut self, ast: &'a Ast<'s>) -> Program {
         let constant = Program::Constant;
         match ast {
-            Ast::Number(x) => constant(number(*x, 0)),
-            Ast::Text(t) => constant(text(t, 0)),
+            Ast::Number(x, level) => constant(number(*x, *level)),
+            Ast::Text(t, level) => constant(text(t, *level)),
             Ast::Name(name, span) => self.name(name, span),
-            Ast::Bare(name) => constant(named(name, 0)),
+            Ast::Levelled(name, level, span) => match levelled(name, *level) {
+                Some(value) => constant(value),
+                None => self.error(SyntaxError::NoLevels {
+                    name: (*name).into(),
+                    level: *level,
+                    span: span.clone(),
+                }),
+            },
+            Ast::Bare(name, level) => constant(named(name, *level)),
             Ast::Boxed(inside) => Program::Boxed(self.arc(inside)),
-            Ast::Universe(index) => constant(univ(*index)),
             Ast::Lift(inside) => Program::Lift(self.arc(inside)),
             Ast::Given(type_of, span) => self.given(type_of, span),
             Ast::Use(name, span, native) => self.used(name, span, *native),
@@ -430,11 +438,11 @@ impl<'a, 's> Resolver<'a, 's> {
 fn count_givens(ast: &Ast) -> usize {
     let count = |parts: &[&Ast]| parts.iter().map(|a| count_givens(a)).sum::<usize>();
     match ast {
-        Ast::Number(_)
-        | Ast::Text(_)
+        Ast::Number(..)
+        | Ast::Text(..)
         | Ast::Name(..)
-        | Ast::Bare(_)
-        | Ast::Universe(_)
+        | Ast::Levelled(..)
+        | Ast::Bare(..)
         | Ast::Use(..) => 0,
         Ast::Given(..) => 1,
         Ast::Boxed(a)

@@ -1,7 +1,7 @@
 //! Printing a kernel value back as surface syntax.
 
 use crate::kernel::{
-    BaseType, Boxed, Builtin, Closure, IntType, Literal, Named, Number, Repeated, Term, Text,
+    Atom, BaseType, Boxed, Builtin, Closure, IntType, Literal, Named, Number, Repeated, Term, Text,
     alternatives, anything,
 };
 
@@ -89,7 +89,15 @@ fn print_atom(atom: &Term, position: Position) -> String {
     if let Some((named, ())) = atom.get::<Named>() {
         return match named.level {
             0 => format!("#{}", named.name),
-            level => format!("{}@{level}", named.name),
+            level => format!("#{}@{level}", named.name),
+        };
+    }
+    if let Some((Repeated, content)) = atom.get::<Repeated>()
+        && content.get::<Atom>().is_none()
+    {
+        return match alternatives(content).as_slice() {
+            [word] if word.len() == 1 => format!("{}*", print(content)),
+            _ => format!("({})*", print(content)),
         };
     }
     if atom.get::<Literal<Number>>().is_some()
