@@ -38,7 +38,7 @@ pub use named::{Named, named};
 pub use number::{IntType, Number, NumberValue, int_type, is_whole, num_type, number};
 pub use of_type::of_type;
 pub use print::MAX_PRINTED;
-pub use program::{Place, Program, Scope, Written};
+pub use program::{Names, Place, Program, Scope, Written};
 pub use project::project;
 pub use repeated::{Many, Repeated, anything, many_fn, repeated, univ};
 pub use side_by_side::MAX_SIDE_BY_SIDE;

@@ -56,6 +56,12 @@ application spends one of `MAX_APPLICATIONS` (10 000), shared with the evaluatio
 makes, and running out is `EvalError::DidNotFinish`. `Program::up` lifts every constant and every
 lambda domain.
 
+A lambda's value holds no environment: `Program::closed` fills each variable its body reads from
+outside in as `Program::Captured`, so the body reads only its parameter wherever the function
+goes, and functions written alike that read equal values are equal. A captured value prints as the
+name it was read by when that name is an input or a definition outside every function (one value
+in a run, `Names::fixed`), else as the value: `make #a` prints `(y :: #c@1) => (#a, y)`.
+
 ## Checking
 
 `Program::at(place, program)` marks a program with a `Place`, an identifier its builder chooses.
@@ -81,7 +87,7 @@ the fixed levels of `Field` and `GetAt` by one.
 
 | former | file | builds |
 |---|---|---|
-| `(x :: D) => e` | `closure.rs` | a `Closure` atom: domain, body, environment; lifts to domain and environment lifted, body `up` |
+| `(x :: D) => e` | `closure.rs` | a `Closure` atom: domain and closed body; lifts to domain lifted, body `up` |
 | `F X` | `apply.rs` | `apply(f, x)`: each alternative of `f` on its own, summed; a closure on the alternatives of `x` that fit, as one value; `()` on an argument holding `()` is `()`; another atom gives `!`; a tuple of functions side by side (`side_by_side.rs`): each cut of the argument into what the first takes and what the rest take |
 | fit | `apply.rs` | `fits(closure, x)`: `Fit::All`, `Nothing`, `Part` or `Unknown` |
 | `A -> B`, `dom`, `cod` | `function_type.rs` | `arrow(a, b)` is the closure of `(_ :: lift A) => B`; `dom` the written domain, `cod` the lifted body on the domain |

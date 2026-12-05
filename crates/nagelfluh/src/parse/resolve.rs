@@ -13,8 +13,8 @@ use std::sync::Arc;
 use crate::{
     host::{Host, ModuleError},
     kernel::{
-        Boxed, Named, Place, Program, Scope, Term, Written, alternatives, anything, evaluate,
-        named, nothing, number, same, text, tuple,
+        Boxed, Named, Names, Place, Program, Scope, Term, Written, alternatives, anything,
+        evaluate, named, nothing, number, same, text, tuple,
     },
 };
 
@@ -397,6 +397,7 @@ impl<'a, 's> Resolver<'a, 's> {
 
     /// The names a body sees here with `parameter` bound around it, innermost last: the inputs,
     /// first outermost, an unlabelled one or one not met yet as `given`, then the names bound.
+    /// Fixed are the inputs and the definitions outside every function.
     fn scope_with(&self, parameter: &str) -> Scope {
         let inputs = (0..self.all_givens).map(|position| {
             let label = self.givens.get(position).and_then(|g| g.label.as_deref());
@@ -406,8 +407,17 @@ impl<'a, 's> Resolver<'a, 's> {
             Binder::Parameter(name) | Binder::Definition(name, _) => Some(Arc::from(*name)),
             Binder::Hidden(_) | Binder::Broken(_) => None,
         });
+        let outside_functions = self
+            .scope
+            .iter()
+            .take_while(|binder| !matches!(binder, Binder::Parameter(_)))
+            .filter(|binder| matches!(binder, Binder::Definition(..)))
+            .count();
         let names: Vec<Arc<str>> = inputs.chain(bound).chain([Arc::from(parameter)]).collect();
-        Written(names.into())
+        Written(Names {
+            names: names.into(),
+            fixed: self.all_givens + outside_functions,
+        })
     }
 
     /// The de Bruijn index of input `position` here: inputs are outside every binder, the

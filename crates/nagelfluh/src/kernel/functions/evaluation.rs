@@ -1,11 +1,12 @@
 //! Evaluation of programs to normal forms (SPEC section 13, `Term.eval`): the parts first, then
-//! the normalising former; a lambda becomes a closure, an application goes to `apply.rs`. Under
+//! the normalising former; a lambda becomes a closure, its body closed over what it reads of
+//! the environment (`Program::closed`), an application goes to `apply.rs`. Under
 //! `findings::recording` it reports misfits at the program's places (`findings.rs`). Every
 //! application spends one step of a budget shared by everything evaluated while it runs,
 //! including the evaluations `within` makes on functions. Knows programs and the formers; no
 //! kind of atom.
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 use crate::kernel::{
     alternatives::AlgebraError,
@@ -148,7 +149,7 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
             .and_then(|at| environment.get(at))
             .cloned()
             .ok_or(EvalError::Unbound { index: *index }),
-        Program::Constant(term) => Ok(term.clone()),
+        Program::Constant(term) | Program::Captured { value: term, .. } => Ok(term.clone()),
         Program::Tuple(parts) => Ok(tuple(&all(parts)?)?),
         Program::Sum(parts) => Ok(sum(&all(parts)?)?),
         Program::Boxed(inside) => Ok(boxed(&one(inside)?)?),
@@ -193,17 +194,14 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
                 _ => None,
             };
             let domain = one(domain)?;
-            let environment = environment.to_vec();
             if let Some(parameter) = body_wanted(body) {
-                see_body(body, parameter, &domain, &environment);
+                see_body(body, parameter, &domain, environment);
             }
-            Ok(closure(
-                domain,
-                body.clone(),
-                environment,
-                scope.clone(),
-                written_at,
-            ))
+            let closed = match body.closed(environment, &scope.0) {
+                Some(closed) => Arc::new(closed),
+                None => body.clone(),
+            };
+            Ok(closure(domain, closed, scope.clone(), written_at))
         }
     })
 }

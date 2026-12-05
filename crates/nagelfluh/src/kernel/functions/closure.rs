@@ -1,7 +1,8 @@
 //! The function atom (SPEC section 9): a closure, the value of `(x :: D) => e`. It holds the
-//! domain's normal form, the body and the environment, and stands for `graph D body` of the
-//! Lean model, the set of the function's steps; the kernel never lists the steps. Knows
-//! programs, their evaluation and `within`; no other kind of atom.
+//! domain's normal form and the body, closed over what it reads from outside
+//! (`Program::closed`), and stands for `graph D body` of the Lean model, the set of the
+//! function's steps; the kernel never lists the steps. Knows programs, their evaluation and
+//! `within`; no other kind of atom.
 
 use std::{
     fmt::{self, Formatter},
@@ -19,31 +20,31 @@ use crate::kernel::{
     term::{Symbol, Term},
 };
 
-/// The symbol of a closure. Two closures are the same atom when all four parts are equal.
+/// The symbol of a closure. Two closures are the same atom when domain, body and arguments are
+/// equal: functions written alike that read equal values are one.
 #[derive(PartialEq, Clone, Debug)]
 pub struct Closure {
     /// What the arguments are lifted into: one level above them.
     pub domain: Term,
-    /// A program whose `Variable(0)` is the parameter, the rest the environment.
+    /// A program whose one free variable is the parameter, `Variable(0)`; what it reads from
+    /// outside is in it (`Program::Captured`).
     pub body: Arc<Program>,
-    /// The values of the body's other free variables, innermost last.
-    pub environment: Vec<Term>,
     /// When this closure is the lift of another: that one's domain, which is the whole of what
     /// this closure takes as argument (its arguments `u` have `lift u` in `domain`, and `domain`
     /// is the lift of this). Unknown for a closure made from a lambda.
     pub arguments: Option<Term>,
-    /// The names the body sees, for printing it; the environment's, then the parameter.
+    /// The names the body was written with, for printing it: those around it, then the
+    /// parameter.
     pub scope: Scope,
     /// Where the domain is written, for saying what did not fit it in the program's words.
     pub domain_written_at: Written<Option<Place>>,
 }
 
-/// The closure of `(x :: domain) => body` in `environment`, its body seeing the names `scope`,
-/// its domain written at `domain_written_at`.
+/// The closure of `(x :: domain) => body`, `body` closed, written with the names `scope`, its
+/// domain written at `domain_written_at`.
 pub fn closure(
     domain: Term,
     body: Arc<Program>,
-    environment: Vec<Term>,
     scope: Scope,
     domain_written_at: Option<Place>,
 ) -> Term {
@@ -51,7 +52,6 @@ pub fn closure(
         Closure {
             domain,
             body,
-            environment,
             arguments: None,
             scope,
             domain_written_at: Written(domain_written_at),
@@ -63,17 +63,15 @@ pub fn closure(
 impl Closure {
     /// The body's value with the parameter standing for `argument` as one whole value.
     pub fn result_on(&self, argument: &Term) -> Result<Term, EvalError> {
-        let mut environment = self.environment.clone();
-        environment.push(argument.clone());
-        evaluate(&self.body, &environment)
+        evaluate(&self.body, std::slice::from_ref(argument))
     }
 
-    /// This closure one level up (SPEC section 13): domain and environment lifted, body `up`.
+    /// This closure one level up (SPEC section 13): domain lifted, body `up`, which lifts what
+    /// it captured.
     pub fn lifted(&self) -> Closure {
         Closure {
             domain: lift_normal_form(&self.domain),
             body: Arc::new(self.body.up()),
-            environment: self.environment.iter().map(lift_normal_form).collect(),
             arguments: Some(self.domain.clone()),
             scope: self.scope.clone(),
             domain_written_at: self.domain_written_at.clone(),
@@ -109,22 +107,7 @@ impl Symbol for Closure {
     type Children = ();
 
     fn display(&self, _: &(), f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "(:: {}) => {}", self.domain, self.body)?;
-        if !self.environment.is_empty() {
-            if self.environment.len() > 4 {
-                write!(f, " in [{} bindings]", self.environment.len())?;
-            } else {
-                f.write_str(" in [")?;
-                for (position, value) in self.environment.iter().enumerate() {
-                    if position > 0 {
-                        f.write_str("; ")?;
-                    }
-                    write!(f, "{value}")?;
-                }
-                f.write_str("]")?;
-            }
-        }
-        Ok(())
+        write!(f, "(:: {}) => {}", self.domain, self.body)
     }
 
     fn lift(&self, _: &()) -> Option<Term> {

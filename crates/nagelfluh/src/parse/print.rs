@@ -1,7 +1,8 @@
 //! Printing a kernel value back as surface syntax: the value as a syntax tree, which the
 //! formatter writes (`format.rs`). A function prints with its body, the program written back
-//! with the names it kept (`Scope`, the names of definitions); the builtins of the operators
-//! print as operators. Where a name was not kept, or an atom has no syntax, `..` stands in, and
+//! with the names it kept (`Scope`, the names of definitions); what it captured prints as the
+//! name it was read by when that name stands for one value in the run, else as the value. The
+//! builtins of the operators print as operators. Where a name was not kept, or an atom has no syntax, `..` stands in, and
 //! the text no longer reads back.
 
 use std::borrow::Cow;
@@ -154,7 +155,7 @@ fn applied<'t>(name: &'t str, held: &'t [Term]) -> Ast<'t> {
 }
 
 fn closure_syntax(closure: &Closure) -> Ast<'_> {
-    let names: Vec<&str> = closure.scope.0.iter().map(|name| &**name).collect();
+    let names: Vec<&str> = closure.scope.0.names.iter().map(|name| &**name).collect();
     let parameter = names.last().copied();
     let domain = (closure.domain != anything())
         .then(|| Box::new(parenthesized(term_syntax(&closure.domain))));
@@ -183,6 +184,10 @@ fn program_syntax<'t>(program: &'t Program, names: &[&'t str]) -> Ast<'t> {
             Ast::Name(name.unwrap_or(ELIDED), 0..0)
         }
         Program::Constant(term) => term_syntax(term),
+        Program::Captured { value, name } => match &name.0 {
+            Some(name) => Ast::Name(name, 0..0),
+            None => term_syntax(value),
+        },
         Program::Tuple(parts) => Ast::Tuple(parts_syntax(parts, names), true),
         Program::Sum(parts) => Ast::Sum(parts_syntax(parts, names)),
         Program::Boxed(inside) => Ast::Boxed(syntax(inside)),
@@ -213,9 +218,9 @@ fn program_syntax<'t>(program: &'t Program, names: &[&'t str]) -> Ast<'t> {
                 Program::Constant(term) if *term == anything() => None,
                 domain => Some(syntax(domain)),
             };
-            let inner: Vec<&str> = match scope.0.is_empty() {
+            let inner: Vec<&str> = match scope.0.names.is_empty() {
                 true => names.iter().copied().chain(["_"]).collect(),
-                false => scope.0.iter().map(|name| &**name).collect(),
+                false => scope.0.names.iter().map(|name| &**name).collect(),
             };
             let parameter = inner.last().copied().unwrap_or("_");
             Ast::Lambda {

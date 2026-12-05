@@ -30,6 +30,10 @@ name = "functions"
 path = "tests/functions.rs"
 
 [[test]]
+name = "closed"
+path = "tests/closed.rs"
+
+[[test]]
 name = "fitting"
 path = "tests/fitting.rs"
 

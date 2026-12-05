@@ -1,9 +1,10 @@
 //! Programs (SPEC section 13): terms still to be computed. A program is a variable, a constant
 //! normal form, or a former applied to programs. The formers are the closed list of the
 //! specification's `Term`, so a program is an enum and not a `Symbol`; the normal-form symbols
-//! never hold a program, except the body of a closure. Also `up`, a program one level up, and
-//! places, where findings are reported. Knows normal forms only as constants; evaluating a
-//! program is `evaluation.rs`.
+//! never hold a program, except the body of a closure. Also `up`, a program one level up,
+//! `closed`, the body of a function with what it reads from outside filled in, and places,
+//! where findings are reported. Knows normal forms only as constants; evaluating a program is
+//! `evaluation.rs`.
 
 use std::{
     collections::BTreeSet,
@@ -30,8 +31,25 @@ impl<T> PartialEq for Written<T> {
 }
 
 /// The names of the variables a body sees, innermost last: the inputs, the names bound around
-/// it, then its parameter.
-pub type Scope = Written<Arc<[Arc<str>]>>;
+/// it, then its parameter. The first `fixed` are bound outside every function, so each stands
+/// for one value in a whole run.
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    pub names: Arc<[Arc<str>]>,
+    pub fixed: usize,
+}
+
+impl Names {
+    /// The name of the variable `outside` around the lambda these are the names of, counted
+    /// from the innermost, when it is bound outside every function.
+    fn fixed_name(&self, outside: usize) -> Option<Arc<str>> {
+        let at = self.names.len().checked_sub(2 + outside)?;
+        (at < self.fixed).then(|| self.names[at].clone())
+    }
+}
+
+/// The names a body sees, kept for printing it.
+pub type Scope = Written<Names>;
 
 /// A program. Variables are de Bruijn indices: `Variable(0)` is the parameter of the nearest
 /// enclosing lambda, or the innermost value of the environment outside every lambda.
@@ -40,6 +58,13 @@ pub enum Program {
     Variable(usize),
     /// A normal form.
     Constant(Term),
+    /// The value of a variable from outside a function, filled in when the function was made
+    /// (`closed`). `name` is the variable's when it stands for one value in a whole run, so
+    /// that the function prints with the name, not the value.
+    Captured {
+        value: Term,
+        name: Written<Option<Arc<str>>>,
+    },
     Tuple(Vec<Program>),
     Sum(Vec<Program>),
     Boxed(Arc<Program>),
@@ -77,7 +102,7 @@ pub enum Program {
 impl Program {
     /// `(x :: domain) => body`, its names not known.
     pub fn lambda(domain: Program, body: Program) -> Program {
-        Program::lambda_in(Written(Arc::from([])), domain, body)
+        Program::lambda_in(Written(Names::default()), domain, body)
     }
 
     /// `(x :: domain) => body`, its body seeing the names `scope`.
@@ -108,14 +133,18 @@ impl Program {
         Program::Apply(Arc::new(function), Arc::new(argument))
     }
 
-    /// `up program` (SPEC section 13, `Term.up`): every constant lifted, every lambda domain
-    /// lifted by lifting the program that computes it, the fixed levels of a label and of a
-    /// lookup by level one up, nothing else changed.
+    /// `up program` (SPEC section 13, `Term.up`): every constant lifted, captured values too,
+    /// every lambda domain lifted by lifting the program that computes it, the fixed levels of a
+    /// label and of a lookup by level one up, nothing else changed.
     pub fn up(&self) -> Program {
         let up = |p: &Arc<Program>| Arc::new(p.up());
         match self {
             Program::Variable(index) => Program::Variable(*index),
             Program::Constant(term) => Program::Constant(lift_normal_form(term)),
+            Program::Captured { value, name } => Program::Captured {
+                value: lift_normal_form(value),
+                name: name.clone(),
+            },
             Program::Tuple(parts) => Program::Tuple(parts.iter().map(Program::up).collect()),
             Program::Sum(parts) => Program::Sum(parts.iter().map(Program::up).collect()),
             Program::Boxed(inside) => Program::Boxed(up(inside)),
@@ -163,8 +192,7 @@ impl Program {
         let taken = |p: &Arc<Program>| Arc::new(p.without_places());
         match self {
             Program::At(_, inside) => inside.without_places(),
-            Program::Variable(index) => Program::Variable(*index),
-            Program::Constant(term) => Program::Constant(term.clone()),
+            Program::Variable(_) | Program::Constant(_) | Program::Captured { .. } => self.clone(),
             Program::Tuple(parts) => {
                 Program::Tuple(parts.iter().map(Program::without_places).collect())
             }
@@ -235,7 +263,7 @@ impl Program {
                 true => BTreeSet::from([*index]),
                 false => BTreeSet::new(),
             },
-            Program::Constant(_) => BTreeSet::new(),
+            Program::Constant(_) | Program::Captured { .. } => BTreeSet::new(),
             Program::Tuple(parts) | Program::Sum(parts) => {
                 all(&mut parts.iter().map(|p| p.mentioned(known, places)))
             }
@@ -284,7 +312,7 @@ impl Program {
     pub fn mentions(&self, index: usize) -> bool {
         match self {
             Program::Variable(k) => *k == index,
-            Program::Constant(_) => false,
+            Program::Constant(_) | Program::Captured { .. } => false,
             Program::Tuple(parts) | Program::Sum(parts) => parts.iter().any(|p| p.mentions(index)),
             Program::Boxed(inside)
             | Program::Lift(inside)
@@ -305,6 +333,122 @@ impl Program {
                 domain.mentions(index) || body.mentions(index + 1)
             }
         }
+    }
+
+    /// This program, the body of a function made with `environment` around it, with each
+    /// variable of the environment it reads filled in (`Captured`), named after `scope`, the
+    /// lambda's names. It then reads only its parameter and what it binds itself, wherever the
+    /// function goes: two functions written alike that read equal values are equal, whatever
+    /// else was around them. `None` when it reads nothing of the environment.
+    pub fn closed(&self, environment: &[Term], scope: &Names) -> Option<Program> {
+        Closing { environment, scope }.program(self, 0)
+    }
+}
+
+/// What `Program::closed` fills in: the environment around a lambda and the lambda's names.
+struct Closing<'a> {
+    environment: &'a [Term],
+    scope: &'a Names,
+}
+
+impl Closing<'_> {
+    /// `program`, under `depth` binders inside the body, closed; `None` when it is unchanged.
+    fn program(&self, program: &Program, depth: usize) -> Option<Program> {
+        crate::kernel::eval::deep(|| match program {
+            Program::Variable(index) if *index > depth => {
+                let outside = index - depth - 1;
+                let at = self.environment.len().checked_sub(1 + outside)?;
+                Some(Program::Captured {
+                    value: self.environment[at].clone(),
+                    name: Written(self.scope.fixed_name(outside)),
+                })
+            }
+            Program::Variable(_) | Program::Constant(_) | Program::Captured { .. } => None,
+            Program::Tuple(parts) => self.parts(parts, depth).map(Program::Tuple),
+            Program::Sum(parts) => self.parts(parts, depth).map(Program::Sum),
+            Program::Boxed(inside) => Some(Program::Boxed(self.part(inside, depth)?)),
+            Program::Lift(inside) => Some(Program::Lift(self.part(inside, depth)?)),
+            Program::Project(inside, position) => {
+                Some(Program::Project(self.part(inside, depth)?, *position))
+            }
+            Program::Get(inside, name) => {
+                Some(Program::Get(self.part(inside, depth)?, name.clone()))
+            }
+            Program::GetAt(inside, name, level) => Some(Program::GetAt(
+                self.part(inside, depth)?,
+                name.clone(),
+                *level,
+            )),
+            Program::Field {
+                name,
+                content,
+                unlevelled,
+            } => Some(Program::Field {
+                name: name.clone(),
+                content: self.part(content, depth)?,
+                unlevelled: *unlevelled,
+            }),
+            Program::Apply(function, argument) => {
+                let (function, argument) = self.both((function, depth), (argument, depth))?;
+                Some(Program::Apply(function, argument))
+            }
+            Program::Define { value, body, name } => {
+                let (value, body) = self.both((value, depth), (body, depth + 1))?;
+                Some(Program::Define {
+                    value,
+                    body,
+                    name: name.clone(),
+                })
+            }
+            Program::Lambda {
+                domain,
+                body,
+                scope,
+            } => {
+                let (domain, body) = self.both((domain, depth), (body, depth + 1))?;
+                Some(Program::Lambda {
+                    domain,
+                    body,
+                    scope: scope.clone(),
+                })
+            }
+            Program::At(place, inside) => Some(Program::At(*place, self.part(inside, depth)?)),
+        })
+    }
+
+    fn part(&self, part: &Arc<Program>, depth: usize) -> Option<Arc<Program>> {
+        self.program(part, depth).map(Arc::new)
+    }
+
+    /// Both parts, the one unchanged shared; `None` when neither changes.
+    fn both(
+        &self,
+        (first, first_depth): (&Arc<Program>, usize),
+        (second, second_depth): (&Arc<Program>, usize),
+    ) -> Option<(Arc<Program>, Arc<Program>)> {
+        match (
+            self.part(first, first_depth),
+            self.part(second, second_depth),
+        ) {
+            (None, None) => None,
+            (one, two) => Some((
+                one.unwrap_or_else(|| first.clone()),
+                two.unwrap_or_else(|| second.clone()),
+            )),
+        }
+    }
+
+    /// The parts, each closed or as it was; `None` when none changes.
+    fn parts(&self, parts: &[Program], depth: usize) -> Option<Vec<Program>> {
+        let closed: Vec<Option<Program>> = parts.iter().map(|p| self.program(p, depth)).collect();
+        if closed.iter().all(Option::is_none) {
+            return None;
+        }
+        let kept = parts.iter().zip(closed);
+        Some(
+            kept.map(|(part, closed)| closed.unwrap_or_else(|| part.clone()))
+                .collect(),
+        )
     }
 }
 
@@ -333,7 +477,7 @@ impl Program {
             }
         };
         match self {
-            Program::Variable(_) | Program::Constant(_) => {}
+            Program::Variable(_) | Program::Constant(_) | Program::Captured { .. } => {}
             Program::Tuple(parts) | Program::Sum(parts) => into.append(parts),
             Program::Boxed(inside)
             | Program::Lift(inside)
@@ -376,7 +520,7 @@ impl Display for Program {
         };
         match self {
             Program::Variable(index) => write!(f, "#{index}"),
-            Program::Constant(term) => write!(f, "{term}"),
+            Program::Constant(term) | Program::Captured { value: term, .. } => write!(f, "{term}"),
             Program::Tuple(parts) if parts.is_empty() => f.write_str("()"),
             Program::Tuple(parts) => list(parts, ", ", f),
             Program::Sum(parts) if parts.is_empty() => f.write_str("!"),
