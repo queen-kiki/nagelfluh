@@ -28,12 +28,10 @@ use crate::kernel::{
     alternatives::{
         AlgebraError, Alternative, Former, alternatives, covers, from_alternatives, push_new,
     },
+    atom::Atom,
     boxed::Boxed,
-    hole::Hole,
-    lift::lower_normal_form,
     repeated::Repeated,
     term::Term,
-    universe::Universe,
 };
 
 /// The part of one argument atom within one domain atom.
@@ -70,16 +68,6 @@ pub fn part(argument: &Term, domain: &Term) -> Result<Part, AlgebraError> {
     let mut exact = true;
     for (position, word) in alternatives(argument).into_iter().enumerate() {
         let at = || Former::Fit { part: position };
-        if let [atom] = word.as_slice()
-            && let Some((hole, ())) = atom.get::<Hole>()
-        {
-            let whole = from_alternatives(domain.clone());
-            hole.expects(&whole);
-            for filled in hole_filled(hole, word.clone(), &whole) {
-                push_new(&mut words, filled, at())?;
-            }
-            continue;
-        }
         for piece in &domain {
             match word_part(&word, piece) {
                 WordPart::Words(found) => {
@@ -106,22 +94,22 @@ pub(in crate::kernel) fn word_part(word: &[Term], piece: &[Term]) -> WordPart {
     if covers(piece, &lifted) {
         return WordPart::Words(vec![word.to_vec()]);
     }
-    if covers(&lifted, piece) && word.iter().all(lift_is_own) {
+    if covers(&lifted, piece) {
         return match piece.iter().map(Term::lower_atom).collect() {
             Some(lowered) => WordPart::Words(vec![lowered]),
             None => WordPart::Unknown,
         };
-    }
-    if let [run_type] = piece
-        && let Some((Repeated, content)) = run_type.get::<Repeated>()
-    {
-        return each_atom_within(word, content);
     }
     if let [universe] = piece
         && covers_runs(universe)
         && let Some(found) = against_universe(word, &lifted, universe)
     {
         return found;
+    }
+    if let [run_type] = piece
+        && let Some((Repeated, content)) = run_type.get::<Repeated>()
+    {
+        return each_atom_within(word, content);
     }
     if let Some(found) = universes_as_empty_runs(word, &lifted, piece) {
         return found;
@@ -156,20 +144,6 @@ fn each_atom_within(word: &[Term], content: &Term) -> WordPart {
     WordPart::Words(words)
 }
 
-/// An atom that covers the run of length 0 covers runs of other lengths too (a universe), so
-/// the positions of a word holding it are not fixed.
-/// What a hole is as an argument of `domain`: when checking, the values of the domain, one level
-/// down, so the check goes on with the type expected there; a domain of runs, or in a run on
-/// values, the hole itself.
-fn hole_filled(hole: &Hole, word: Alternative, domain: &Term) -> Vec<Alternative> {
-    let lowered = (hole.up > 0)
-        .then(|| lower_normal_form(domain))
-        .flatten()
-        .map(|lowered| alternatives(&lowered))
-        .filter(|words| !words.is_empty() && !words.iter().flatten().any(covers_runs));
-    lowered.unwrap_or_else(|| vec![word])
-}
-
 fn covers_runs(atom: &Term) -> bool {
     atom.covers_run(&[])
 }
@@ -184,13 +158,20 @@ fn level_pure(atom: &Term) -> bool {
     }
 }
 
+fn universe_level(atom: &Term) -> Option<u32> {
+    let (Repeated, content) = atom.get::<Repeated>()?;
+    let (Atom { level: Some(level) }, ()) = content.get::<Atom>()? else {
+        return None;
+    };
+    Some(*level)
+}
+
 /// An argument alternative, not covered, against a domain that is one universe `Univ n`. A
 /// level-pure atom off level n + 1 has no value on it: nothing fits. A universe of the argument
 /// off the level can only stand for its empty run: when every other atom is level-pure and on
 /// the level, the part is the word without those universes. Else unknown (`None`).
 fn against_universe(word: &[Term], lifted: &[Term], universe: &Term) -> Option<WordPart> {
-    let (Universe { index }, ()) = universe.get::<Universe>()?;
-    let level = index + 1;
+    let level = universe_level(universe)?;
     if lifted
         .iter()
         .any(|atom| level_pure(atom) && !atom.on_level(level))
@@ -218,8 +199,7 @@ fn universes_as_empty_runs(word: &[Term], lifted: &[Term], piece: &[Term]) -> Op
         return None;
     }
     let empty_only = |atom: &Term| {
-        atom.get::<Universe>()
-            .is_some_and(|(u, ())| !piece.iter().any(|p| p.on_level(u.index + 1)))
+        universe_level(atom).is_some_and(|level| !piece.iter().any(|p| p.on_level(level)))
     };
     if !lifted.iter().any(empty_only) {
         return None;
@@ -231,16 +211,6 @@ fn universes_as_empty_runs(word: &[Term], lifted: &[Term], piece: &[Term]) -> Op
         .map(|(atom, _)| atom.clone())
         .collect();
     Some(word_part(&rest, piece))
-}
-
-/// Whether `atom` is the one value below its lift, so that a piece of its lift lowered is a
-/// part of it. Not so for an unknown, whose lift is its whole type: whether its one value is in
-/// a narrower domain is not known yet. An atom whose lift has no `lower` counts as its own: rule
-/// 2 then gives unknown as it is.
-fn lift_is_own(atom: &Term) -> bool {
-    atom.lift_atom()
-        .lower_atom()
-        .is_none_or(|lowered| lowered == *atom)
 }
 
 /// Rule 3: every choice of one part atom per position.
@@ -270,7 +240,7 @@ fn atom_part(atom: &Term, domain_atom: &Term) -> AtomPart {
     if lifted == *domain_atom || domain_atom.holds(&lifted) {
         return AtomPart::Parts(vec![atom.clone()]);
     }
-    if lifted.holds(domain_atom) && lift_is_own(atom) {
+    if lifted.holds(domain_atom) {
         return match domain_atom.lower_atom() {
             Some(lowered) => AtomPart::Parts(vec![lowered]),
             None => AtomPart::Unknown,

@@ -7,10 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::kernel::{
-    term::{Symbol, Term},
-    unknown::AsInput,
-};
+use crate::kernel::term::{Symbol, Term};
 
 /// The symbol of `x@n`. Two are equal when name and level are.
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -41,11 +38,6 @@ impl Symbol for Named {
 
     fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
         into.insert(self.level);
-    }
-
-    /// A name one level up has one value, the name below it.
-    fn as_input(&self, _: &()) -> AsInput {
-        AsInput::OneValue
     }
 }
 

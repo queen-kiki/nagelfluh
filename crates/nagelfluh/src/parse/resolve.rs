@@ -13,14 +13,14 @@ use std::sync::Arc;
 use crate::{
     host::{Host, ModuleError},
     kernel::{
-        Boxed, Named, Place, Program, Term, alternatives, anything, boxed, evaluate, field, hole,
-        knob, named, nothing, number, same, text, tuple, unit, univ,
+        Boxed, Named, Place, Program, Term, alternatives, anything, evaluate, named, nothing,
+        number, same, text, tuple, univ,
     },
 };
 
 use super::{
     Environment, Given, SyntaxError,
-    grammar::{Ast, Setting, Span, written_labels},
+    grammar::{Ast, Span, written_labels},
 };
 
 /// A name in scope.
@@ -124,25 +124,11 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Text(t) => constant(text(t, 0)),
             Ast::Name(name, span) => self.name(name, span),
             Ast::Bare(name) => constant(named(name, 0)),
-            Ast::Nothing => constant(nothing()),
-            Ast::Unit => constant(unit()),
-            Ast::Boxed(None) => constant(boxed(&unit()).expect("the empty box is one alternative")),
-            Ast::Boxed(Some(inside)) => Program::Boxed(self.arc(inside)),
+            Ast::Boxed(inside) => Program::Boxed(self.arc(inside)),
             Ast::Universe(index) => constant(univ(*index)),
             Ast::Lift(inside) => Program::Lift(self.arc(inside)),
             Ast::Given(type_of, span) => self.given(type_of, span),
             Ast::Use(name, span, native) => self.used(name, span, *native),
-            Ast::Hole(span) => {
-                let place =
-                    Place(u32::try_from(self.places.len()).expect("fewer places than characters"));
-                self.holes.push(place);
-                self.at(span, Program::Constant(hole(place)))
-            }
-            Ast::Knob {
-                value,
-                span,
-                settings,
-            } => self.knob(*value, span, settings),
             Ast::Lambda {
                 parameter,
                 domain,
@@ -155,16 +141,6 @@ impl<'a, 's> Resolver<'a, 's> {
                 };
                 let body = self.under(Binder::Parameter(parameter), body);
                 self.at(span, Program::lambda(domain, body))
-            }
-            Ast::Arrow {
-                parameter,
-                domain,
-                codomain,
-                span,
-            } => {
-                let domain = Program::Lift(self.arc(domain));
-                let codomain = self.under(Binder::Parameter(parameter.unwrap_or("")), codomain);
-                self.at(span, Program::lambda(domain, codomain))
             }
             Ast::Apply(function, argument, span) => {
                 let applied = Program::apply(self.resolve(function), self.resolve(argument));
@@ -193,13 +169,6 @@ impl<'a, 's> Resolver<'a, 's> {
             }
             Ast::Tuple(parts) => Program::Tuple(parts.iter().map(|p| self.resolve(p)).collect()),
             Ast::Sum(parts) => Program::Sum(parts.iter().map(|p| self.resolve(p)).collect()),
-            Ast::Ascribe(term, type_of, span) => {
-                let ascribed = Program::Ascribe {
-                    term: self.arc(term),
-                    type_of: self.arc(type_of),
-                };
-                self.at(span, ascribed)
-            }
             Ast::Define(statement, body) => {
                 let value = match &statement.value {
                     Ast::Given(type_of, span) if written_labels(type_of).is_none() => {
@@ -280,27 +249,6 @@ impl<'a, 's> Resolver<'a, 's> {
             .iter()
             .fold(function, |f, o| Program::apply(f, self.resolve(o)));
         self.at(span, applied)
-    }
-
-    /// A knob: an atom of its own, its settings a record of literals.
-    fn knob(&mut self, value: f64, span: &Span, settings: &[(&str, Setting)]) -> Program {
-        let fields: Result<Vec<Term>, _> = settings
-            .iter()
-            .map(|(name, setting)| {
-                let literal = match setting {
-                    Setting::Number(x) => number(*x, 0),
-                    Setting::Text(t) => text(t, 0),
-                };
-                field(name, 0, &literal)
-            })
-            .collect();
-        match fields.and_then(|fields| tuple(&fields)) {
-            Ok(record) => Program::Constant(knob(span.clone(), value, record)),
-            Err(error) => self.error(SyntaxError::Invalid {
-                span: span.clone(),
-                message: error.to_string(),
-            }),
-        }
     }
 
     /// The value of the module `name` from the host, or of its native side.
@@ -486,15 +434,10 @@ fn count_givens(ast: &Ast) -> usize {
         | Ast::Text(_)
         | Ast::Name(..)
         | Ast::Bare(_)
-        | Ast::Nothing
-        | Ast::Unit
-        | Ast::Boxed(None)
         | Ast::Universe(_)
-        | Ast::Knob { .. }
-        | Ast::Use(..)
-        | Ast::Hole(_) => 0,
+        | Ast::Use(..) => 0,
         Ast::Given(..) => 1,
-        Ast::Boxed(Some(a))
+        Ast::Boxed(a)
         | Ast::Lift(a)
         | Ast::Project(a, _, _)
         | Ast::Get(a, _, _, _)
@@ -502,10 +445,7 @@ fn count_givens(ast: &Ast) -> usize {
         Ast::Lambda { domain, body, .. } => {
             domain.as_deref().map_or(0, count_givens) + count_givens(body)
         }
-        Ast::Arrow {
-            domain, codomain, ..
-        } => count(&[domain, codomain]),
-        Ast::Apply(a, b, _) | Ast::Ascribe(a, b, _) => count(&[a, b]),
+        Ast::Apply(a, b, _) => count(&[a, b]),
         Ast::Operator(_, _, parts) | Ast::Tuple(parts) | Ast::Sum(parts) => {
             parts.iter().map(count_givens).sum()
         }

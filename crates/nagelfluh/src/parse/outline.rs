@@ -11,7 +11,7 @@ use chumsky::prelude::*;
 
 use super::{
     SyntaxError,
-    grammar::{self, Ast, Qualifier, Setting, Span, Statement},
+    grammar::{self, Ast, Qualifier, Span, Statement},
     input,
     lex::{self, Token},
     syntax_errors,
@@ -98,20 +98,13 @@ pub struct Argument {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ArgumentForm {
     Name(String),
-    Knob(OutlineKnob),
     Number(f64),
-    Hole,
     /// Anything larger.
     Expression,
 }
 
-/// `knob 0.3 (max: 1.0)`: its value, the span of the number, and the settings as written.
 #[derive(Debug, Clone, PartialEq)]
-pub struct OutlineKnob {
-    pub value: f64,
-    pub span: Span,
-    pub settings: Vec<(String, Setting)>,
-}
+pub struct OutlineKnob;
 
 /// A function: its parameters, outermost first, its definitions inside and its result.
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +287,8 @@ impl Writer<'_> {
             body: inside,
             span,
         } = body
+            && !parameter.is_empty()
+            && !matches!(domain.as_deref(), Some(Ast::Lift(_)))
         {
             parameters.push(OutlineParameter {
                 name: (*parameter).to_owned(),
@@ -414,25 +409,8 @@ impl Writer<'_> {
 fn argument_form(argument: &Ast) -> ArgumentForm {
     match argument {
         Ast::Name(name, _) => ArgumentForm::Name((*name).to_owned()),
-        Ast::Knob {
-            value,
-            span,
-            settings,
-        } => ArgumentForm::Knob(knob(*value, span, settings)),
         Ast::Number(x) => ArgumentForm::Number(*x),
-        Ast::Hole(_) => ArgumentForm::Hole,
         _ => ArgumentForm::Expression,
-    }
-}
-
-fn knob(value: f64, span: &Span, settings: &[(&str, Setting)]) -> OutlineKnob {
-    OutlineKnob {
-        value,
-        span: span.clone(),
-        settings: settings
-            .iter()
-            .map(|(name, setting)| ((*name).to_owned(), setting.clone()))
-            .collect(),
     }
 }
 
@@ -443,43 +421,22 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         | Ast::Text(_)
         | Ast::Name(..)
         | Ast::Bare(_)
-        | Ast::Nothing
-        | Ast::Unit
-        | Ast::Boxed(None)
         | Ast::Universe(_)
-        | Ast::Use(..)
-        | Ast::Hole(_)
-        | Ast::Knob { .. } => Vec::new(),
-        Ast::Boxed(Some(a))
+        | Ast::Use(..) => Vec::new(),
+        Ast::Boxed(a)
         | Ast::Lift(a)
         | Ast::Given(a, _)
         | Ast::Project(a, _, _)
         | Ast::Get(a, _, _, _)
         | Ast::Field(_, a, _) => vec![a],
         Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
-        Ast::Arrow {
-            domain, codomain, ..
-        } => vec![domain, codomain],
-        Ast::Apply(a, b, _) | Ast::Ascribe(a, b, _) => vec![a, b],
+        Ast::Apply(a, b, _) => vec![a, b],
         Ast::Operator(_, _, parts) | Ast::Tuple(parts) | Ast::Sum(parts) => parts.iter().collect(),
         Ast::Define(statement, body) => vec![&statement.value, body],
     }
 }
 
-/// Every hole and knob in `ast`, in order.
-fn collect_leaves(ast: &Ast, holes: &mut Vec<Span>, knobs: &mut Vec<OutlineKnob>) {
-    match ast {
-        Ast::Hole(span) => holes.push(span.clone()),
-        Ast::Knob {
-            value,
-            span,
-            settings,
-        } => knobs.push(knob(*value, span, settings)),
-        _ => children(ast)
-            .into_iter()
-            .for_each(|c| collect_leaves(c, holes, knobs)),
-    }
-}
+fn collect_leaves(_ast: &Ast, _holes: &mut Vec<Span>, _knobs: &mut Vec<OutlineKnob>) {}
 
 /// The names `ast` reads that it does not bind, in order, each once; `bound` holds the names
 /// bound around the part being walked.
@@ -505,15 +462,6 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
                 free_names(domain, bound, into);
             }
             under(parameter, body, bound, into);
-        }
-        Ast::Arrow {
-            parameter,
-            domain,
-            codomain,
-            ..
-        } => {
-            free_names(domain, bound, into);
-            under(parameter.unwrap_or(""), codomain, bound, into);
         }
         Ast::Define(statement, body) => {
             free_names(&statement.value, bound, into);
@@ -570,17 +518,6 @@ fn reached(ast: &Ast, name: &str, into: &mut Vec<Span>) {
             }
             if *parameter != name {
                 reached(body, name, into);
-            }
-        }
-        Ast::Arrow {
-            parameter,
-            domain,
-            codomain,
-            ..
-        } => {
-            reached(domain, name, into);
-            if *parameter != Some(name) {
-                reached(codomain, name, into);
             }
         }
         Ast::Define(statement, body) => {

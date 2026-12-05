@@ -21,10 +21,6 @@ pub enum Token<'s> {
     Lift,
     #[token("given")]
     Given,
-    #[token("knob")]
-    Knob,
-    #[token("_", priority = 3)]
-    Hole,
     #[token("provide")]
     Provide,
     #[token("use")]
@@ -112,8 +108,6 @@ impl Display for Token<'_> {
             Token::Text(t) => return write!(f, "{t:?}"),
             Token::Lift => "lift",
             Token::Given => "given",
-            Token::Knob => "knob",
-            Token::Hole => "_",
             Token::Provide => "provide",
             Token::Use => "use",
             Token::Native => "native",

@@ -14,8 +14,7 @@ use crate::kernel::{
     builtin::PrimitiveError,
     closure::closure,
     eval::deep,
-    findings::{Looked, active, at_place, report_application, report_ascription, report_lookup},
-    fitting::part,
+    findings::{Looked, active, at_place, report_application, report_lookup},
     label::{field, get_reported},
     level::levels,
     lift::lift,
@@ -169,7 +168,6 @@ fn value(program: &Program, environment: &[Term]) -> Result<Term, EvalError> {
             unlevelled,
         } => labelled(name, &one(content)?, *unlevelled),
         Program::Apply(function, argument) => application(&one(function)?, &one(argument)?),
-        Program::Ascribe { term, type_of } => ascription(&one(term)?, &one(type_of)?),
         Program::Define { value: bound, body } => {
             let mut inner = environment.to_vec();
             inner.push(one(bound)?);
@@ -197,13 +195,6 @@ fn labelled(name: &str, content: &Term, unlevelled: u32) -> Result<Term, EvalErr
     let found = levels(content);
     let level = found.first().copied().unwrap_or(unlevelled);
     Ok(field(name, level, content)?)
-}
-
-/// The part of `term` that fits `type_of`, reported when recording.
-fn ascription(term: &Term, type_of: &Term) -> Result<Term, EvalError> {
-    let fitting = part(term, type_of)?;
-    report_ascription(term, &fitting);
-    Ok(fitting.term)
 }
 
 fn reported_lookup(looked: Looked, label: bool) -> Term {

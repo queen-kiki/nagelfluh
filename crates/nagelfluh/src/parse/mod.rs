@@ -27,12 +27,14 @@ use chumsky::{
 use crate::{
     builtin::bridge,
     host::{Host, ModuleError},
-    kernel::{Place, Program, Term, int_type, iterate, num_type, text_type},
+    kernel::{
+        Place, Program, Term, anything, fold_fn, int_type, nat_fn, num_type, text_type, unbox_fn,
+    },
     modules::arithmetic,
 };
 
 pub use formers::{Former, formers};
-pub use grammar::{BINARY, NEGATION, Qualifier, Setting, Span};
+pub use grammar::{BINARY, NEGATION, Qualifier, Span};
 pub(crate) use lex::Token;
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob,
@@ -41,7 +43,7 @@ pub use outline::{
 };
 pub use print::print;
 pub use render::{message, render_errors, render_findings};
-pub use supply::{Supply, SupplyError, evaluate_parsed, unknowns_of_givens};
+pub use supply::{Supply, SupplyError, evaluate_parsed};
 
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Term>;
@@ -60,9 +62,12 @@ fn core() -> Environment {
         ("Num".to_owned(), num_type(1)),
         ("Int".to_owned(), int_type(1)),
         ("Text".to_owned(), text_type(1)),
+        ("Any".to_owned(), anything()),
+        ("unbox".to_owned(), unbox_fn()),
+        ("fold".to_owned(), fold_fn()),
+        ("nat".to_owned(), nat_fn()),
     ]);
     environment.extend(bridge(&arithmetic::module()).members);
-    environment.insert("iterate".to_owned(), iterate());
     environment
 }
 
@@ -227,7 +232,7 @@ pub fn parse_file_recovering(
             errors.push(SyntaxError::NoProvide {
                 span: source.len()..source.len(),
             });
-            grammar::Ast::Nothing
+            grammar::Ast::Sum(Vec::new())
         }
     };
     let ast = grammar::definitions(file.statements, provided);

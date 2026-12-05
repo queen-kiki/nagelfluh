@@ -8,10 +8,7 @@ use std::{
     fmt::{self, Debug, Display, Formatter},
 };
 
-use crate::kernel::{
-    term::{Symbol, Term},
-    unknown::AsInput,
-};
+use crate::kernel::term::{Symbol, Term};
 
 /// The level a base type is written without `@n` at: the type of literals on level 0.
 const BASE_TYPE_PLAIN_LEVEL: u32 = 1;
@@ -85,11 +82,6 @@ impl<K: LiteralKind> Symbol for Literal<K> {
     fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
         into.insert(self.level);
     }
-
-    /// A literal one level up has one value, the literal below it.
-    fn as_input(&self, _: &()) -> AsInput {
-        AsInput::OneValue
-    }
 }
 
 impl<K: LiteralKind> Symbol for BaseType<K> {
@@ -119,11 +111,6 @@ impl<K: LiteralKind> Symbol for BaseType<K> {
 
     fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
         into.insert(self.level);
-    }
-
-    /// One of its literals, not known yet.
-    fn as_input(&self, _: &()) -> AsInput {
-        AsInput::Base
     }
 
     fn holds(&self, _: &(), other: &Term) -> bool {

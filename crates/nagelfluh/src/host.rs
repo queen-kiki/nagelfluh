@@ -23,7 +23,7 @@ use nagelfluh_module::{Declaration, Kind, Module};
 use crate::{
     builtin::{Unmapped, member},
     kernel::{
-        AlgebraError, Boxed, Finding, Named, OpaqueType, Program, Severity, Term, alternatives,
+        AlgebraError, Boxed, Finding, Named, Program, Severity, Term, alternatives,
         field, levels, run, tuple,
     },
     parse::{
@@ -536,10 +536,7 @@ impl Host {
                 }
                 Kind::Definition { source } => definition(source, &environment),
                 _ => {
-                    let types = |name: &str| {
-                        let found = environment.get(name);
-                        found.filter(|t| t.get::<OpaqueType>().is_some()).cloned()
-                    };
+                    let types = |_name: &str| None;
                     let bridged = member(&module.name, declaration, &types);
                     match &declaration.kind {
                         Kind::Uncurried(constant) => {

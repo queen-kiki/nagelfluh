@@ -17,7 +17,6 @@ pub struct Former {
 /// One blank per former, each read by the grammar to find which former it is.
 const BLANKS: &[&str] = &[
     "0.0",
-    "knob 0.5",
     "\"\"",
     "#name",
     "(_, _)",
@@ -34,18 +33,22 @@ const BLANKS: &[&str] = &[
 fn name_of(term: &Ast) -> Option<&'static str> {
     match term {
         Ast::Number(_) => Some("Number"),
-        Ast::Knob { .. } => Some("Knob"),
         Ast::Text(_) => Some("Text"),
         Ast::Bare(_) => Some("Name"),
+        Ast::Tuple(parts) if parts.is_empty() => Some("Unit"),
         Ast::Tuple(_) => Some("Tuple"),
         Ast::Field(..) => Some("Label"),
         Ast::Boxed(_) => Some("Box"),
+        Ast::Sum(parts) if parts.is_empty() => Some("Nothing"),
         Ast::Sum(_) => Some("Sum"),
-        Ast::Lambda { .. } => Some("Function"),
-        Ast::Unit => Some("Unit"),
-        Ast::Nothing => Some("Nothing"),
-        Ast::Name(..) | Ast::Use(..) | Ast::Given(..) | Ast::Hole(_) => None,
-        Ast::Universe(_) | Ast::Lift(_) | Ast::Arrow { .. } | Ast::Ascribe(..) => None,
+        Ast::Lambda {
+            parameter, domain, ..
+        } if !parameter.is_empty() && !matches!(domain.as_deref(), Some(Ast::Lift(_))) => {
+            Some("Function")
+        }
+        Ast::Lambda { .. } => None,
+        Ast::Name(..) | Ast::Use(..) | Ast::Given(..) => None,
+        Ast::Universe(_) | Ast::Lift(_) => None,
         Ast::Apply(..) | Ast::Operator(..) | Ast::Project(..) | Ast::Get(..) => None,
         Ast::Define(..) => None,
     }

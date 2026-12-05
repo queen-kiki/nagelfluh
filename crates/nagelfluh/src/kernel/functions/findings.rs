@@ -8,11 +8,9 @@
 use std::cell::RefCell;
 
 use crate::kernel::{
-    alternatives::{AlgebraError, alternatives, within},
+    alternatives::{AlgebraError, within},
     apply::Fit,
     evaluation::EvalError,
-    fitting::Part,
-    hole::Hole,
     program::Place,
     sum::{nothing, sum},
     term::Term,
@@ -55,18 +53,8 @@ pub enum FindingKind {
     CountNotWhole,
     /// A known count of `iterate` above the steps the kernel unrolls.
     TooManySteps { limit: usize },
-    /// The type of the state of `iterate` is not stable after widening it once.
+    /// The type of the state of `fold` is not stable after widening it once.
     StepWidens,
-    /// The state of a loop holds something other than numbers, boxes and labels.
-    LoopStateNotNumbers,
-    /// A step of a loop changes the shape of its state.
-    LoopShapeChanges,
-    /// A filter's parameter that depends on an input: it must be known before the program runs.
-    ParameterNotKnown,
-    /// A filter's parameter, its time or its signal's value is not one number.
-    NotOneNumber,
-    /// A hole, and the domain it met: what is expected of it.
-    HoleExpects { expected: Term },
     /// A limit of the kernel, not a fault of the program; evaluation went on with a larger
     /// result.
     CannotCheck,
@@ -88,17 +76,11 @@ impl FindingKind {
             | FindingKind::CountNotWhole
             | FindingKind::TooManySteps { .. }
             | FindingKind::StepWidens
-            | FindingKind::LoopStateNotNumbers
-            | FindingKind::LoopShapeChanges
-            | FindingKind::ParameterNotKnown
-            | FindingKind::NotOneNumber
             | FindingKind::Stopped(_) => Severity::Error,
             FindingKind::PartDropped
             | FindingKind::LabelMissingInSome
             | FindingKind::PastTheEndOfSome => Severity::Warning,
-            FindingKind::CannotTell
-            | FindingKind::CannotCheck
-            | FindingKind::HoleExpects { .. } => Severity::Note,
+            FindingKind::CannotTell | FindingKind::CannotCheck => Severity::Note,
         }
     }
 }
@@ -167,11 +149,9 @@ impl Applied {
         })
     }
 
-    /// How much of `argument` was taken; a hole fits whatever it was taken as.
+    /// How much of `argument` was taken.
     pub fn fit(&self, argument: &Term) -> Fit {
-        if is_hole(argument) {
-            Fit::All
-        } else if !self.exact {
+        if !self.exact {
             Fit::Unknown
         } else if self.taken == nothing() && *argument != nothing() {
             Fit::Nothing
@@ -180,13 +160,6 @@ impl Applied {
         } else {
             Fit::Part
         }
-    }
-}
-
-fn is_hole(term: &Term) -> bool {
-    match alternatives(term).as_slice() {
-        [word] => matches!(word.as_slice(), [atom] if atom.get::<Hole>().is_some()),
-        _ => false,
     }
 }
 
@@ -246,15 +219,6 @@ pub(in crate::kernel) fn record(kind: FindingKind) {
         if let Some(r) = r.as_mut().filter(|r| r.quiet == 0) {
             let place = r.place;
             add(r, place, kind);
-        }
-    });
-}
-
-/// Records `kind` at `place`, wherever evaluation is.
-pub(in crate::kernel) fn record_at(place: Place, kind: FindingKind) {
-    RECORDER.with_borrow_mut(|r| {
-        if let Some(r) = r.as_mut().filter(|r| r.quiet == 0) {
-            add(r, Some(place), kind);
         }
     });
 }
@@ -335,19 +299,6 @@ pub(in crate::kernel) fn report_application(function: &Term, argument: &Term, ap
         Fit::Nothing => record(FindingKind::NothingFits),
         Fit::Part => record(FindingKind::PartDropped),
         Fit::Unknown => record(FindingKind::CannotTell),
-    }
-}
-
-/// Reports an ascription of `term` whose fitting part is `fitting` at the current place: nothing
-/// fitting is an error, a part dropped is what an ascription is for; nothing when `term` is `!`.
-pub(in crate::kernel) fn report_ascription(term: &Term, fitting: &Part) {
-    if *term == nothing() {
-        return;
-    }
-    if !fitting.exact {
-        record(FindingKind::CannotTell);
-    } else if fitting.term == nothing() {
-        record(FindingKind::NothingFits);
     }
 }
 

@@ -9,7 +9,6 @@ use std::{
 use crate::kernel::{
     literal::{Literal, LiteralKind, base_type, literal},
     term::{Symbol, Term},
-    unknown::AsInput,
 };
 
 /// The level `Int` is written without `@n` at: the type of whole literals on level 0.
@@ -90,10 +89,6 @@ impl Symbol for IntType {
 
     fn levels(&self, _: &(), into: &mut BTreeSet<u32>) {
         into.insert(self.level);
-    }
-
-    fn as_input(&self, _: &()) -> AsInput {
-        AsInput::Base
     }
 
     fn holds(&self, _: &(), other: &Term) -> bool {

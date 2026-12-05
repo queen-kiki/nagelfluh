@@ -1,5 +1,4 @@
-//! Errors and findings as text for a terminal, rendered with ariadne at their spans. The one
-//! place that turns them into text; nothing else here prints.
+//! Errors and findings as text for a terminal, rendered with ariadne at their spans.
 
 use ariadne::{Label, Report, ReportKind, Source};
 
@@ -25,11 +24,6 @@ pub fn message(kind: &FindingKind) -> String {
         FindingKind::CountNotWhole => "count not a whole number of at least 0",
         FindingKind::TooManySteps { limit } => return format!("count above {limit}"),
         FindingKind::StepWidens => "state type not stable",
-        FindingKind::LoopStateNotNumbers => "loop state not made of numbers",
-        FindingKind::LoopShapeChanges => "step changes the shape of the state",
-        FindingKind::ParameterNotKnown => "parameter depends on an input",
-        FindingKind::NotOneNumber => "not one number",
-        FindingKind::HoleExpects { expected } => return format!("expects {expected}"),
         FindingKind::WrongWidths { name, widths } => {
             let widths: Vec<String> = widths.iter().map(usize::to_string).collect();
             return format!("{name} takes no numbers of widths {}", widths.join(", "));
@@ -47,8 +41,7 @@ pub fn render_errors(source: &str, errors: &[SyntaxError]) -> String {
     render(source, reports)
 }
 
-/// Findings of a run of `parsed`, parsed from `source`. A finding without a place is at the
-/// whole source.
+/// Findings of a run of `parsed`, parsed from `source`.
 pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding]) -> String {
     let reports = findings.iter().map(|finding| {
         let kind = match finding.severity() {
@@ -71,7 +64,6 @@ fn render<'k>(
 ) -> String {
     let mut out = Vec::new();
     for (kind, span, text) in reports {
-        // Writing into a Vec cannot fail.
         let _ = Report::build(kind, span.clone())
             .with_message(&text)
             .with_label(Label::new(span).with_message(&text))

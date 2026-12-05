@@ -187,6 +187,7 @@ fn every_scene_has_a_graph_and_every_node_a_type() {
 fn kind_from_type(ty: &str) -> NodeKind {
     match ty {
         "!" => NodeKind::Nothing,
+        "Any" | "()" => NodeKind::Other,
         // The names `std.math` gives to tuples of numbers.
         "Vec2" => NodeKind::Numbers { width: 2 },
         "Vec3" => NodeKind::Numbers { width: 3 },
@@ -195,10 +196,20 @@ fn kind_from_type(ty: &str) -> NodeKind {
             alternatives: t.split(" | ").count(),
         },
         t if t.contains("->") || t.contains("=>") => NodeKind::Function,
-        t if t.split(", ").all(|p| p == "Num" || p.ends_with("@1")) => NodeKind::Numbers {
-            width: t.split(", ").count(),
-        },
+        t if t.starts_with("Univ ") => NodeKind::Other,
+        t if t.split(", ").all(|p| {
+            p == "Num"
+                || p == "Int"
+                || p.strip_suffix("@1")
+                    .is_some_and(|n| n.parse::<f64>().is_ok())
+        }) =>
+        {
+            NodeKind::Numbers {
+                width: t.split(", ").count(),
+            }
+        }
         t if t.contains(": ") => NodeKind::Record,
+        t if t.contains('@') => NodeKind::Other,
         _ => NodeKind::Track,
     }
 }

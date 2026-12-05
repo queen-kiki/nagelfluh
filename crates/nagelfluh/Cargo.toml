@@ -117,6 +117,10 @@ path = "tests/manifest.rs"
 name = "language_server"
 path = "tests/language_server.rs"
 
+[[test]]
+name = "benchmark"
+path = "tests/benchmark.rs"
+
 [[example]]
 name = "repl"
 path = "examples/repl.rs"
@@ -136,11 +140,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 nagelfluh-module = { path = "../nagelfluh-module" }
+rustyline = "19.0.0"
 stacker = "0.1"
 
 [dev-dependencies]
 proptest = "1"
-rustyline = "19.0.0"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 viz-data = { path = "../data" }
 viz-audio = { path = "../audio" }

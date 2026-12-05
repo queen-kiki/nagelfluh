@@ -1,10 +1,10 @@
 //! nagelfluh at a prompt: each line is a term, printed with its findings; `:t term` prints its
-//! checked type; `name = term;` defines a name for later lines. Givens are unknowns.
+//! checked type; `name = term;` defines a name for later lines.
 
 use std::error::Error;
 
 use nagelfluh::{
-    kernel::{Identities, Term},
+    kernel::Term,
     parse::{
         Environment, Line, Parsed, Supply, core_environment, evaluate_parsed, parse_line,
         parse_term, print, render_errors, render_findings,
@@ -19,12 +19,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut editor = DefaultEditor::new()?;
     let _ = editor.load_history(HISTORY_FILE);
     let mut environment = core_environment();
-    let mut identities = Identities::new();
     loop {
         match editor.readline("> ") {
             Ok(line) => {
                 editor.add_history_entry(line.as_str())?;
-                answer(&line, &mut environment, &mut identities);
+                answer(&line, &mut environment);
             }
             Err(ReadlineError::Interrupted) => continue,
             Err(ReadlineError::Eof) => break,
@@ -35,7 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn answer(line: &str, environment: &mut Environment, identities: &mut Identities) {
+fn answer(line: &str, environment: &mut Environment) {
     if line.trim().is_empty() {
         return;
     }
@@ -50,10 +49,10 @@ fn answer(line: &str, environment: &mut Environment, identities: &mut Identities
     }
     match parse_line(line, environment) {
         Ok(Line::Term(parsed)) => {
-            show(line, &parsed, Supply::Unknowns(identities));
+            show(line, &parsed, Supply::Values(&[]));
         }
         Ok(Line::Definition { name, value }) => {
-            if let Some(value) = show(line, &value, Supply::Unknowns(identities)) {
+            if let Some(value) = show(line, &value, Supply::Values(&[])) {
                 environment.insert(name, value);
             }
         }

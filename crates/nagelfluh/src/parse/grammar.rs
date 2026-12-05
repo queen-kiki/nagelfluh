@@ -45,7 +45,6 @@ pub const BINARY: [(&str, &str, u8); 4] = [
     ("div", "/", 2),
 ];
 pub const NEGATION: &str = "neg";
-pub const UNARY_BINDING: u8 = 3;
 
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
@@ -96,36 +95,18 @@ pub enum Ast<'s> {
     Name(&'s str, Span),
     /// `#name`.
     Bare(&'s str),
-    Nothing,
-    Unit,
-    Boxed(Option<Box<Ast<'s>>>),
+    Boxed(Box<Ast<'s>>),
     Universe(u32),
     Lift(Box<Ast<'s>>),
     Given(Box<Ast<'s>>, Span),
     /// The value of the module named so, from `use name;`; the span is the name's. Of
     /// `native use name;` the module's native side, whatever file is served under the name.
     Use(&'s str, Span, bool),
-    /// `_`, an input not connected yet.
-    Hole(Span),
-    /// `knob 0.3 (max: 1.0)`: its value, the span of the value, and the settings of its
-    /// control.
-    Knob {
-        value: f64,
-        span: Span,
-        settings: Vec<(&'s str, Setting)>,
-    },
-    /// `x => body` without a domain, `(x :: D) => body` with one.
+    /// `x => body`, `(x :: D) => body`, or desugared `A -> B` / `(x :: A) -> B`.
     Lambda {
         parameter: &'s str,
         domain: Option<Box<Ast<'s>>>,
         body: Box<Ast<'s>>,
-        span: Span,
-    },
-    /// `(x :: A) -> B`; `A -> B` has no parameter.
-    Arrow {
-        parameter: Option<&'s str>,
-        domain: Box<Ast<'s>>,
-        codomain: Box<Ast<'s>>,
         span: Span,
     },
     Apply(Box<Ast<'s>>, Box<Ast<'s>>, Span),
@@ -139,15 +120,7 @@ pub enum Ast<'s> {
     Field(&'s str, Box<Ast<'s>>, Span),
     Tuple(Vec<Ast<'s>>),
     Sum(Vec<Ast<'s>>),
-    Ascribe(Box<Ast<'s>>, Box<Ast<'s>>, Span),
     Define(Box<Statement<'s>>, Box<Ast<'s>>),
-}
-
-/// A setting of a knob's control as written.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Setting {
-    Number(f64),
-    Text(String),
 }
 
 /// What follows a dot.
@@ -224,7 +197,7 @@ where
         .recover_with(skip_until(
             skipped.clone(),
             just(Token::Semicolon).rewind().ignored(),
-            || (Ast::Nothing, 0..0),
+            || (Ast::Sum(Vec::new()), 0..0),
         ));
     let qualifier = choice((
         just(Token::Private).to(Qualifier::Private),
@@ -329,31 +302,6 @@ where
     let given = just(Token::Given)
         .ignore_then(proj.clone())
         .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
-    let signed = just(Token::Minus)
-        .or_not()
-        .then(number)
-        .map(|(minus, number)| match (minus, number) {
-            (Some(_), Ast::Number(x)) => -x,
-            (_, Ast::Number(x)) => x,
-            _ => 0.0,
-        });
-    let setting = name.then_ignore(just(Token::Colon)).then(choice((
-        signed.clone().map(Setting::Number),
-        select! { Token::Text(t) => Setting::Text(t) },
-    )));
-    let settings = setting
-        .separated_by(just(Token::Comma))
-        .at_least(1)
-        .collect::<Vec<_>>()
-        .delimited_by(just(Token::Open), just(Token::Close));
-    let knob = just(Token::Knob)
-        .ignore_then(signed.map_with(|x, e| (x, span(e))))
-        .then(settings.or_not())
-        .map(|((value, span), settings)| Ast::Knob {
-            value,
-            span,
-            settings: settings.unwrap_or_default(),
-        });
     let universe = just(Token::Univ).ignore_then(natural).map(Ast::Universe);
     let bare = just(Token::Hash).ignore_then(name).map(Ast::Bare);
     let typed_lambda = binder
@@ -369,10 +317,10 @@ where
     let dependent_arrow = binder
         .then_ignore(just(Token::Arrow))
         .then(arrow.clone())
-        .map_with(|((parameter, domain), codomain), e| Ast::Arrow {
-            parameter: Some(parameter),
-            domain: Box::new(domain),
-            codomain: Box::new(codomain),
+        .map_with(|((parameter, domain), body), e| Ast::Lambda {
+            parameter,
+            domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
+            body: Box::new(body),
             span: span(e),
         });
     let lambda =
@@ -385,7 +333,9 @@ where
                 span: span(e),
             });
     let named = name.map_with(|n, e| Ast::Name(n, span(e)));
-    let unit = just(Token::Open).then(just(Token::Close)).to(Ast::Unit);
+    let unit = just(Token::Open)
+        .then(just(Token::Close))
+        .map(|_| Ast::Tuple(Vec::new()));
     let paren = term
         .clone()
         .delimited_by(just(Token::Open), just(Token::Close));
@@ -393,17 +343,15 @@ where
         .clone()
         .or_not()
         .delimited_by(just(Token::OpenBrace), just(Token::CloseBrace))
-        .map(|t| Ast::Boxed(t.map(Box::new)));
+        .map(|t| Ast::Boxed(Box::new(t.unwrap_or_else(|| Ast::Tuple(Vec::new())))));
     primary.define(
         choice((
             number,
             text,
             given,
-            knob,
-            just(Token::Hole).map_with(|_, e| Ast::Hole(span(e))),
             universe,
             bare,
-            just(Token::Bang).to(Ast::Nothing),
+            just(Token::Bang).map(|_| Ast::Sum(Vec::new())),
             typed_lambda,
             dependent_arrow,
             lambda,
@@ -482,12 +430,12 @@ where
         .boxed();
     arrow.define(
         add.then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
-            .map_with(|(domain, codomain), e| match codomain {
+            .map_with(|(domain, body), e| match body {
                 None => domain,
-                Some(codomain) => Ast::Arrow {
-                    parameter: None,
-                    domain: Box::new(domain),
-                    codomain: Box::new(codomain),
+                Some(body) => Ast::Lambda {
+                    parameter: "",
+                    domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
+                    body: Box::new(body),
                     span: span(e),
                 },
             })
@@ -516,7 +464,16 @@ where
         .then(just(Token::DoubleColon).ignore_then(sum.clone()).or_not())
         .map_with(|(t, type_of), e| match type_of {
             None => t,
-            Some(type_of) => Ast::Ascribe(Box::new(t), Box::new(type_of), span(e)),
+            Some(type_of) => {
+                let s = span(e);
+                let id = Ast::Lambda {
+                    parameter: "__ascribe",
+                    domain: Some(Box::new(type_of)),
+                    body: Box::new(Ast::Name("__ascribe", s.clone())),
+                    span: s.clone(),
+                };
+                Ast::Apply(Box::new(id), Box::new(t), s)
+            }
         });
     term.define(
         statements

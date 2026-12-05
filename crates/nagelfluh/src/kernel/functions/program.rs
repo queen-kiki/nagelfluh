@@ -40,12 +40,6 @@ pub enum Program {
         unlevelled: u32,
     },
     Apply(Arc<Program>, Arc<Program>),
-    /// `term :: type_of`: the part of `term` that fits `type_of`, the identity on `type_of`
-    /// applied, except that dropping a part is what it is for and reports nothing.
-    Ascribe {
-        term: Arc<Program>,
-        type_of: Arc<Program>,
-    },
     /// `x = value; body`: `body` with `Variable(0)` bound to the value directly, not a function
     /// applied, so a value `!` does not make the body `!`.
     Define {
@@ -108,10 +102,6 @@ impl Program {
                 unlevelled: unlevelled + 1,
             },
             Program::Apply(function, argument) => Program::Apply(up(function), up(argument)),
-            Program::Ascribe { term, type_of } => Program::Ascribe {
-                term: up(term),
-                type_of: up(type_of),
-            },
             Program::Define { value, body } => Program::Define {
                 value: up(value),
                 body: up(body),
@@ -159,10 +149,6 @@ impl Program {
                 unlevelled: *unlevelled,
             },
             Program::Apply(function, argument) => Program::Apply(taken(function), taken(argument)),
-            Program::Ascribe { term, type_of } => Program::Ascribe {
-                term: taken(term),
-                type_of: taken(type_of),
-            },
             Program::Define { value, body } => Program::Define {
                 value: taken(value),
                 body: taken(body),
@@ -189,11 +175,9 @@ impl Program {
                 content: inside, ..
             }
             | Program::At(_, inside) => inside.mentions(index),
-            Program::Apply(function, argument)
-            | Program::Ascribe {
-                term: function,
-                type_of: argument,
-            } => function.mentions(index) || argument.mentions(index),
+            Program::Apply(function, argument) => {
+                function.mentions(index) || argument.mentions(index)
+            }
             Program::Define { value, body } => value.mentions(index) || body.mentions(index + 1),
             Program::Lambda { domain, body } => domain.mentions(index) || body.mentions(index + 1),
         }
@@ -237,10 +221,6 @@ impl Program {
             }
             | Program::At(_, inside) => take(inside),
             Program::Apply(first, second)
-            | Program::Ascribe {
-                term: first,
-                type_of: second,
-            }
             | Program::Define {
                 value: first,
                 body: second,
@@ -282,7 +262,6 @@ impl Display for Program {
             Program::GetAt(inside, name, level) => write!(f, "({inside}).{name}@{level}"),
             Program::Field { name, content, .. } => write!(f, "{name}: ({content})"),
             Program::Apply(function, argument) => write!(f, "({function}) ({argument})"),
-            Program::Ascribe { term, type_of } => write!(f, "({term}) :: ({type_of})"),
             Program::Define { value, body } => write!(f, "_ = {value}; {body}"),
             Program::Lambda { domain, body } => write!(f, "(:: {domain}) => {body}"),
             Program::At(place, inside) => write!(f, "@{}({inside})", place.0),

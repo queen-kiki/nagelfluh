@@ -1,10 +1,6 @@
-//! Running a parsed program with its givens supplied: as values (`run`), as types (`check`,
-//! each given's type program evaluated first), or as unknowns of those types (`unknowns`, then
-//! `run`). Knows the kernel's entry points; no syntax.
+//! Running a parsed program with its givens supplied as values (`run`) or as types (`check`).
 
-use crate::kernel::{
-    EvalError, Identities, Ran, Term, UnknownError, check, evaluate, run, unknowns,
-};
+use crate::kernel::{EvalError, Ran, Term, check, evaluate, run};
 
 use super::{Parsed, Span};
 
@@ -14,8 +10,6 @@ pub enum Supply<'a> {
     Values(&'a [Term]),
     /// The types of the givens: the run is a check, its value a type of the program's.
     Types,
-    /// A fresh unknown of each given's type.
-    Unknowns(&'a mut Identities),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -24,8 +18,6 @@ pub enum SupplyError {
     Count { expected: usize, supplied: usize },
     #[error("type of the given: {error}")]
     Type { span: Span, error: EvalError },
-    #[error("given: {error}")]
-    Unknown { span: Span, error: UnknownError },
 }
 
 /// `parsed` run with its givens supplied by `supply`. For `Types` the value is the checked type.
@@ -43,27 +35,7 @@ pub fn evaluate_parsed(parsed: &Parsed, supply: Supply) -> Result<Ran, SupplyErr
                 findings: checked.findings,
             })
         }
-        Supply::Unknowns(identities) => Ok(run(
-            &parsed.program,
-            &unknowns_of_givens(parsed, identities)?,
-        )),
     }
-}
-
-/// A fresh unknown of each given's type, in order: what `Supply::Unknowns` runs the program on.
-pub fn unknowns_of_givens(
-    parsed: &Parsed,
-    identities: &mut Identities,
-) -> Result<Vec<Term>, SupplyError> {
-    let mut values = Vec::new();
-    for (given, type_of) in parsed.givens.iter().zip(types(parsed)?) {
-        let value = unknowns(&type_of, identities).map_err(|error| SupplyError::Unknown {
-            span: given.span.clone(),
-            error,
-        })?;
-        values.push(value);
-    }
-    Ok(values)
 }
 
 fn types(parsed: &Parsed) -> Result<Vec<Term>, SupplyError> {

@@ -10,6 +10,7 @@ use std::{
 
 use crate::kernel::{
     alternatives::{alternatives, within},
+    atom::{Atom, atom_any, atom_at},
     lift::{lift_normal_form, lower_normal_form},
     term::{Symbol, Term},
 };
@@ -21,8 +22,15 @@ pub struct Repeated;
 impl Symbol for Repeated {
     type Children = Term;
 
-    /// `T*`, with parentheses around a `T` that is not one atom.
+    /// `T*`, with `Atom*` printed as `Any` and `(Atom@(n+1))*` as `Univ n`.
     fn display(&self, content: &Term, f: &mut Formatter<'_>) -> fmt::Result {
+        if let Some((atom, ())) = content.get::<Atom>() {
+            return match atom.level {
+                None => f.write_str("Any"),
+                Some(0) => f.write_str("Atom@0*"),
+                Some(level) => write!(f, "Univ {}", level - 1),
+            };
+        }
         match alternatives(content).as_slice() {
             [word] if word.len() == 1 => write!(f, "{content}*"),
             _ => write!(f, "({content})*"),
@@ -61,4 +69,14 @@ impl Symbol for Repeated {
 /// `content*`.
 pub fn repeated(content: &Term) -> Term {
     Term::new(Repeated, content.clone())
+}
+
+/// `Any`: `Atom*`, every run of atoms on any level.
+pub fn anything() -> Term {
+    repeated(&atom_any())
+}
+
+/// `Univ index`: `(Atom@(index + 1))*`, every run of atoms on level `index + 1`.
+pub fn univ(index: u32) -> Term {
+    repeated(&atom_at(index + 1))
 }

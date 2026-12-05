@@ -9,12 +9,13 @@
 
 use crate::kernel::{
     alternatives::{AlgebraError, alternatives, within},
+    boxed::{Unbox, unbox},
     builtin::{Builtin, apply_builtin},
     closure::Closure,
     evaluation::{EvalError, spend_application, with_budget},
     findings::{Applied, in_body},
     fitting::part,
-    iterate::{Iterate, apply_iterate},
+    fold::{Fold, Nat, apply_fold, apply_nat},
     side_by_side::apply_side_by_side,
     sum::nothing,
     term::Term,
@@ -40,8 +41,12 @@ pub(in crate::kernel) enum Shape<'a> {
     Function(&'a Closure),
     /// A builtin and the arguments it holds.
     Builtin(&'a Builtin, &'a [Term]),
-    /// `iterate` and the arguments it holds.
-    Iterate(&'a [Term]),
+    /// `fold` and the arguments it holds.
+    Fold(&'a [Term]),
+    /// `nat`.
+    Nat,
+    /// `unbox`.
+    Unbox,
     /// A single atom that is not a function.
     Other,
     /// Two or more atoms.
@@ -55,8 +60,14 @@ pub(in crate::kernel) fn shape(alternative: &[Term]) -> Shape<'_> {
             if let Some((function, ())) = atom.get::<Closure>() {
                 return Shape::Function(function);
             }
-            if let Some((Iterate, held)) = atom.get::<Iterate>() {
-                return Shape::Iterate(held);
+            if let Some((Fold, held)) = atom.get::<Fold>() {
+                return Shape::Fold(held);
+            }
+            if atom.get::<Nat>().is_some() {
+                return Shape::Nat;
+            }
+            if atom.get::<Unbox>().is_some() {
+                return Shape::Unbox;
             }
             match atom.get::<Builtin>() {
                 Some((builtin, held)) => Shape::Builtin(builtin, held),
@@ -92,7 +103,9 @@ pub(in crate::kernel) fn apply_detailed(
             Shape::Other => Applied::not_a_function(),
             Shape::Function(closure) => apply_closure(closure, argument)?,
             Shape::Builtin(builtin, held) => apply_builtin(builtin, held, argument)?,
-            Shape::Iterate(held) => apply_iterate(held, argument)?,
+            Shape::Fold(held) => apply_fold(held, argument)?,
+            Shape::Nat => apply_nat(argument)?,
+            Shape::Unbox => apply_unbox(argument)?,
             Shape::SideBySide(atoms) => apply_side_by_side(atoms, argument, at_least)?,
         };
         merged = merged.merge(one)?;
@@ -108,6 +121,12 @@ fn apply_unit(argument: &Term) -> Applied {
         nothing()
     };
     Applied::taking(taken.clone(), taken, true)
+}
+
+/// `unbox X`: opens one layer of `{·}`.
+fn apply_unbox(argument: &Term) -> Result<Applied, EvalError> {
+    spend_application()?;
+    Ok(Applied::taking(unbox(argument)?, argument.clone(), true))
 }
 
 /// The body on the fitting part of `argument`, as one whole value [13.3]. What the body finds

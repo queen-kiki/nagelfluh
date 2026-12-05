@@ -106,7 +106,6 @@ const KEYWORDS: &[&str] = &[
     "native",
     "given",
     "provide",
-    "knob",
     "lift",
     "private",
     "intrinsic",
@@ -341,7 +340,6 @@ impl Document {
             let kind = match tok {
                 Token::Lift
                 | Token::Given
-                | Token::Knob
                 | Token::Provide
                 | Token::Use
                 | Token::Native
