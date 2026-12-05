@@ -31,6 +31,8 @@ use logos::Logos;
 #[logos(skip r"\s+")]
 #[logos(skip(r"//[^\n]*", allow_greedy = true))]
 enum Tok<'s> {
+    // #[regex(r"def")]
+    // Def(&'s str),
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Name(&'s str),
     /// One that does not fit an `i64` is a lexer error.
@@ -42,6 +44,8 @@ enum Tok<'s> {
     #[token("=>")]
     #[token("↦")]
     Arrow,
+    // #[token("=")]
+    // Assign,
     #[token("(")]
     Open,
     #[token(")")]
@@ -107,7 +111,14 @@ fn grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, extra::Err<Rich<'t, T
 where
     I: ValueInput<'t, Token = Tok<'s>, Span = SimpleSpan>,
 {
+
+
+    
+    
     recursive(|term| {
+
+       //let def = select! {Tok::Def}
+
         let ident = select! { Tok::Name(n) => n }.labelled("name");
 
         let name = ident.map_with(|n, e| Ast::name(n, e.span()));
