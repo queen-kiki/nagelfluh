@@ -7,6 +7,7 @@
 //! `outline.rs` gives the spans an editor rewrites, from the syntax tree alone.
 //! Knows the kernel; the kernel knows nothing of it.
 
+mod formers;
 mod grammar;
 mod lex;
 mod outline;
@@ -30,6 +31,7 @@ use crate::{
     modules::arithmetic,
 };
 
+pub use formers::{Former, formers};
 pub use grammar::{Setting, Span};
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineKnob,
