@@ -1,0 +1,409 @@
+/-!
+# The evaluator
+
+How a term is run. `Terminates.lean` has an earlier evaluator, in which all data fits every data
+type; this one is to replace it.
+
+## Data
+
+Data is a set of tuples in the other files. The evaluator only needs what it does with data,
+so it takes any `D` with an order `le` (within), a least element `bot` (`!`), `inf` (`&`),
+`sup` (`|`) and a way to move levels, `sh` (`Data`). Operations on data are any that grow with
+their arguments (`Op`): `,` and `&` and `|` are such operations, and so are boxing and opening.
+
+## Values
+
+A value is
+
+- `data d k`: data. `k` says whether the value is known exactly. A run only ever makes known
+  data. A check runs the same program with some inputs replaced by their types; such an input
+  is `data T false`: some value within `T`, not known further.
+- `pair`, `box`: a record that holds a function. A record of plain data is data.
+- `alt a b`: `a | b` when a side is not data, such as two functions.
+- `maybe a`: `a`, or nothing. Only a check makes it, when a function is given an argument that
+  may be nothing.
+- `clo`: the value of a lambda; `cast g t`: the function `g` restricted to the type `t`;
+  `arrow a b`: the type `A -> B`.
+
+Every value can be used as a type, as in `Terminates.lean`.
+
+## Fitting
+
+`fit t v` is the part of `v` that fits the type `t`:
+
+- data meets the data in `t` (`inf`); the result is known when both are;
+- a pair meets a pair type side by side, a box a box type;
+- a function `g` meets a function type `t` as `cast g t`;
+- alternatives and `maybe` are fitted part by part;
+- anything else gives nothing.
+
+`Lost t v` says fitting loses something of `v`: a part of `v` is not taken by `t`, or `t` is not
+known exactly and `v` is something. A fit against a type that is only bounded proves nothing.
+
+## The rules
+
+`Eval e ρ r`: the term `e` in the environment `ρ` has the result `r`. `Apply f a r`: `f a = r`.
+`Run f p r`: the function `f` on a parameter `p` already fitted to its domain.
+
+A function given nothing gives nothing. Given a parameter that may be nothing, its result may be
+nothing (`opt`). A pair of functions is not a function.
+-/
+
+namespace Nagelfluh.Evaluator
+
+/-! ## Data -/
+
+/-- What the evaluator needs of data. -/
+class Data (D : Type) where
+  /-- within -/
+  le : D → D → Prop
+  /-- `!` -/
+  bot : D
+  /-- `&` -/
+  inf : D → D → D
+  /-- `|` -/
+  sup : D → D → D
+  /-- moved `k` levels -/
+  sh : Int → D → D
+  le_refl : ∀ a, le a a
+  le_trans : ∀ {a b c}, le a b → le b c → le a c
+  le_antisymm : ∀ {a b}, le a b → le b a → a = b
+  bot_le : ∀ a, le bot a
+  inf_le_left : ∀ a b, le (inf a b) a
+  inf_le_right : ∀ a b, le (inf a b) b
+  le_inf : ∀ {a b c}, le c a → le c b → le c (inf a b)
+  le_sup_left : ∀ a b, le a (sup a b)
+  le_sup_right : ∀ a b, le b (sup a b)
+  sup_le : ∀ {a b c}, le a c → le b c → le (sup a b) c
+  sh_zero : ∀ d, sh 0 d = d
+  sh_add : ∀ j k d, sh k (sh j d) = sh (j + k) d
+  sh_mono : ∀ k {a b}, le a b → le (sh k a) (sh k b)
+
+open Data
+
+/-- An operation on data: bigger arguments, bigger result. -/
+structure Op (D : Type) [Data D] where
+  run : D → D → D
+  mono : ∀ {a a' b b' : D}, le a a' → le b b' → le (run a b) (run a' b')
+
+/-! ## Terms and values -/
+
+/-- A term. Variables are counted from the nearest binder. -/
+inductive Term (D : Type) [Data D] where
+  | var (i : Nat)
+  /-- A constant: a name, a number, a type of data. -/
+  | const (d : D)
+  | pair (a b : Term D)
+  | fst (e : Term D)
+  | snd (e : Term D)
+  | box (e : Term D)
+  | unbox (e : Term D)
+  /-- An operation on data, such as `,` or `&`. -/
+  | prim (o : Op D) (a b : Term D)
+  /-- `a | b` -/
+  | sum (a b : Term D)
+  /-- `e :: T`, with `T` on the level of `e` -/
+  | ascribe (e T : Term D)
+  /-- `x = v; e` -/
+  | define (v e : Term D)
+  /-- `(x :: T) => e`, with `T` on the level of `x` -/
+  | lam (T e : Term D)
+  /-- `A -> B` -/
+  | arrow (a b : Term D)
+  | app (f a : Term D)
+  /-- `e` moved `k` levels: `lift e` is `moved 1 e`. -/
+  | moved (k : Int) (e : Term D)
+
+/-- A value. An environment is a value too: pairs nested to the right. -/
+inductive Val (D : Type) [Data D] where
+  /-- Data; `known` says it is exactly `d`, otherwise it is some value within `d`. -/
+  | data (d : D) (known : Bool)
+  | pair (a b : Val D)
+  | box (a : Val D)
+  /-- `a | b` -/
+  | alt (a b : Val D)
+  /-- `a`, or nothing. -/
+  | maybe (a : Val D)
+  /-- The value of a lambda: its domain, its body, the environment it was made in. -/
+  | clo (dom : Val D) (body : Term D) (env : Val D)
+  /-- The function `f` restricted to the type `t`. -/
+  | cast (f t : Val D)
+  /-- The type `A -> B`. -/
+  | arrow (a b : Val D)
+
+variable {D : Type} [Data D]
+
+/-- Nothing, known. -/
+def Val.nothing : Val D := .data bot true
+
+/-- The value is a function. -/
+def Val.isFun : Val D → Bool
+  | .clo _ _ _ => true
+  | .cast _ _ => true
+  | .arrow _ _ => true
+  | _ => false
+
+def Val.isArrow : Val D → Bool
+  | .arrow _ _ => true
+  | _ => false
+
+/-- Every part of the value is known exactly. -/
+def Val.known : Val D → Bool
+  | .data _ k => k
+  | .pair a b => a.known && b.known
+  | .box a => a.known
+  | .alt a b => a.known && b.known
+  | .maybe _ => false
+  | .clo d _ ρ => d.known && ρ.known
+  | .cast g t => g.known && t.known
+  | .arrow a b => a.known && b.known
+
+/-- The value is nothing. -/
+def Val.absent : Val D → Prop
+  | .data d _ => d = bot
+  | .alt a b => a.absent ∧ b.absent
+  | .maybe a => a.absent
+  | _ => False
+
+/-- The value is certainly something. -/
+def Val.present : Val D → Prop
+  | .data d k => k = true ∧ d ≠ bot
+  | .alt a b => a.present ∨ b.present
+  | .maybe _ => False
+  | _ => True
+
+/-- The data in a value: all its alternatives that are data. -/
+def Val.dpart : Val D → D
+  | .data d _ => d
+  | .alt a b => sup a.dpart b.dpart
+  | .maybe a => a.dpart
+  | _ => bot
+
+/-- The data in a value is known exactly. -/
+def Val.dknown : Val D → Bool
+  | .data _ k => k
+  | .alt a b => a.dknown && b.dknown
+  | .maybe _ => false
+  | _ => true
+
+/-- `v`, or nothing. -/
+def opt : Val D → Val D
+  | .data d _ => .data d false
+  | .maybe a => .maybe a
+  | v => .maybe v
+
+/-- What a function takes. -/
+def Val.dom : Val D → Val D
+  | .clo d _ _ => d
+  | .cast _ t => t.dom
+  | .arrow a _ => a
+  | .alt a b => .alt a.dom b.dom
+  | .maybe a => a.dom
+  | _ => .nothing
+
+def Val.fst : Val D → Val D
+  | .pair a _ => a
+  | .alt a b => .alt a.fst b.fst
+  | .maybe a => opt a.fst
+  | .data _ k => .data bot k
+  | _ => .nothing
+
+def Val.snd : Val D → Val D
+  | .pair _ b => b
+  | .alt a b => .alt a.snd b.snd
+  | .maybe a => opt a.snd
+  | .data _ k => .data bot k
+  | _ => .nothing
+
+def Val.unbox : Val D → Val D
+  | .box a => a
+  | .alt a b => .alt a.unbox b.unbox
+  | .maybe a => opt a.unbox
+  | .data _ k => .data bot k
+  | _ => .nothing
+
+/-- Variable `i` of an environment. -/
+def lookup : Val D → Nat → Val D
+  | .pair x _, 0 => x
+  | .pair _ ρ, i + 1 => lookup ρ i
+  | _, _ => .nothing
+
+/-- An operation on data works on the data in its arguments. -/
+def primV (o : Op D) (x y : Val D) : Val D :=
+  .data (o.run x.dpart y.dpart) (x.dknown && y.dknown)
+
+/-! ## Fitting -/
+
+/-- A pair fitted at the type `t`; `fa` and `fb` fit its sides. -/
+def fitPair : Val D → (Val D → Val D) → (Val D → Val D) → Val D
+  | .pair s t, fa, fb => .pair (fa s) (fb t)
+  | .alt s t, fa, fb => .alt (fitPair s fa fb) (fitPair t fa fb)
+  | .maybe s, fa, fb => opt (fitPair s fa fb)
+  | _, _, _ => .nothing
+
+/-- A box fitted at the type `t`; `fa` fits what is inside. -/
+def fitBox : Val D → (Val D → Val D) → Val D
+  | .box s, fa => .box (fa s)
+  | .alt s t, fa => .alt (fitBox s fa) (fitBox t fa)
+  | .maybe s, fa => opt (fitBox s fa)
+  | _, _ => .nothing
+
+/-- The function `g` fitted at the type `t`: restricted to each function type in `t`. -/
+def fitFn (g : Val D) : Val D → Val D
+  | .clo d e ρ => .cast g (.clo d e ρ)
+  | .cast f u => .cast g (.cast f u)
+  | .arrow a b => .cast g (.arrow a b)
+  | .alt s t => .alt (fitFn g s) (fitFn g t)
+  | .maybe s => opt (fitFn g s)
+  | _ => .nothing
+
+/-- `fit t v`: the part of the value `v` that fits the type `t`. -/
+def fit : Val D → Val D → Val D
+  | t, .data d k => .data (inf d t.dpart) (k && t.dknown)
+  | t, .pair a b => fitPair t (fun s => fit s a) (fun s => fit s b)
+  | t, .box a => fitBox t (fun s => fit s a)
+  | t, .alt a b => .alt (fit t a) (fit t b)
+  | t, .maybe a => opt (fit t a)
+  | t, .clo d e ρ => fitFn (.clo d e ρ) t
+  | t, .cast g u => fitFn (.cast g u) t
+  | t, .arrow a b => fitFn (.arrow a b) t
+
+/-- No pair type in `t` takes the pair; `la` and `lb` say a side is missed. -/
+def missPair : Val D → (Val D → Prop) → (Val D → Prop) → Prop
+  | .pair s t, la, lb => la s ∨ lb t
+  | .alt s t, la, lb => missPair s la lb ∧ missPair t la lb
+  | _, _, _ => True
+
+def missBox : Val D → (Val D → Prop) → Prop
+  | .box s, la => la s
+  | .alt s t, la => missBox s la ∧ missBox t la
+  | _, _ => True
+
+/-- No function type in `t` takes a function. -/
+def missFn : Val D → Prop
+  | .clo _ _ _ => False
+  | .cast _ _ => False
+  | .arrow _ _ => False
+  | .alt s t => missFn s ∧ missFn t
+  | _ => True
+
+/-- `miss t v`: some part of `v` is not taken by the type `t`. -/
+def miss : Val D → Val D → Prop
+  | t, .data d _ => ¬ le d t.dpart
+  | t, .pair a b => missPair t (fun s => miss s a) (fun s => miss s b)
+  | t, .box a => missBox t (fun s => miss s a)
+  | t, .alt a b => miss t a ∨ miss t b
+  | t, .maybe a => miss t a
+  | t, .clo _ _ _ => missFn t
+  | t, .cast _ _ => missFn t
+  | t, .arrow _ _ => missFn t
+
+/-- Fitting `v` at `t` loses something: a part of `v` is not taken, or `t` is not known exactly
+and `v` is something. -/
+def Lost (t v : Val D) : Prop := miss t v ∨ (¬ v.absent ∧ t.known = false)
+
+/-! ## Levels -/
+
+theorem sh_cancel (k : Int) (d : D) : sh (-k) (sh k d) = d := by
+  rw [sh_add, Int.add_right_neg, sh_zero]
+
+theorem sh_cancel' (k : Int) (d : D) : sh k (sh (-k) d) = d := by
+  rw [sh_add, Int.add_left_neg, sh_zero]
+
+/-- An operation moved `k` levels: move the arguments back, operate, move the result. -/
+def Op.moved (k : Int) (o : Op D) : Op D where
+  run := fun x y => sh k (o.run (sh (-k) x) (sh (-k) y))
+  mono := fun h₁ h₂ => sh_mono k (o.mono (sh_mono (-k) h₁) (sh_mono (-k) h₂))
+
+/-- A term moved `k` levels: every constant and every operation in it moved. -/
+def Term.shift (k : Int) : Term D → Term D
+  | .var i => .var i
+  | .const d => .const (sh k d)
+  | .pair a b => .pair (a.shift k) (b.shift k)
+  | .fst e => .fst (e.shift k)
+  | .snd e => .snd (e.shift k)
+  | .box e => .box (e.shift k)
+  | .unbox e => .unbox (e.shift k)
+  | .prim o a b => .prim (o.moved k) (a.shift k) (b.shift k)
+  | .sum a b => .sum (a.shift k) (b.shift k)
+  | .ascribe e T => .ascribe (e.shift k) (T.shift k)
+  | .define v e => .define (v.shift k) (e.shift k)
+  | .lam T e => .lam (T.shift k) (e.shift k)
+  | .arrow a b => .arrow (a.shift k) (b.shift k)
+  | .app f a => .app (f.shift k) (a.shift k)
+  | .moved i e => .moved i (e.shift k)
+
+/-- A value moved `k` levels. -/
+def shiftV (k : Int) : Val D → Val D
+  | .data d m => .data (sh k d) m
+  | .pair a b => .pair (shiftV k a) (shiftV k b)
+  | .box a => .box (shiftV k a)
+  | .alt a b => .alt (shiftV k a) (shiftV k b)
+  | .maybe a => .maybe (shiftV k a)
+  | .clo d e ρ => .clo (shiftV k d) (e.shift k) (shiftV k ρ)
+  | .cast g t => .cast (shiftV k g) (shiftV k t)
+  | .arrow a b => .arrow (shiftV k a) (shiftV k b)
+
+/-! ## The rules -/
+
+mutual
+  /-- `Eval e ρ r`: the term `e`, in the environment `ρ`, has the result `r`. -/
+  inductive Eval : Term D → Val D → Val D → Prop
+    | var (i : Nat) (ρ : Val D) : Eval (.var i) ρ (lookup ρ i)
+    | const (d : D) (ρ : Val D) : Eval (.const d) ρ (.data d true)
+    | pair {a b : Term D} {ρ x y : Val D} :
+        Eval a ρ x → Eval b ρ y → Eval (.pair a b) ρ (.pair x y)
+    | fst {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.fst e) ρ v.fst
+    | snd {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.snd e) ρ v.snd
+    | box {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.box e) ρ (.box v)
+    | unbox {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.unbox e) ρ v.unbox
+    | prim {o : Op D} {a b : Term D} {ρ x y : Val D} :
+        Eval a ρ x → Eval b ρ y → Eval (.prim o a b) ρ (primV o x y)
+    | sum {a b : Term D} {ρ x y : Val D} :
+        Eval a ρ x → Eval b ρ y → Eval (.sum a b) ρ (.alt x y)
+    | ascribe {e T : Term D} {ρ v t : Val D} :
+        Eval e ρ v → Eval T ρ t → Eval (.ascribe e T) ρ (fit t v)
+    | define {v e : Term D} {ρ x r : Val D} :
+        Eval v ρ x → Eval e (.pair x ρ) r → Eval (.define v e) ρ r
+    | lam {T e : Term D} {ρ d : Val D} : Eval T ρ d → Eval (.lam T e) ρ (.clo d e ρ)
+    | arrow {a b : Term D} {ρ x y : Val D} :
+        Eval a ρ x → Eval b ρ y → Eval (.arrow a b) ρ (.arrow x y)
+    | app {f a : Term D} {ρ fv av r : Val D} :
+        Eval f ρ fv → Eval a ρ av → Apply fv av r → Eval (.app f a) ρ r
+    | moved {k : Int} {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.moved k e) ρ (shiftV k v)
+  /-- `Apply f a r`: `f a = r`. -/
+  inductive Apply : Val D → Val D → Val D → Prop
+    /-- A function runs on the part of the argument that fits its domain. -/
+    | fn {f a r : Val D} : f.isFun = true → Run f (fit f.dom a) r → Apply f a r
+    /-- Alternatives: each is applied. -/
+    | alt {u v a x y : Val D} : Apply u a x → Apply v a y → Apply (.alt u v) a (.alt x y)
+    | maybe {u a x : Val D} : Apply u a x → Apply (.maybe u) a (opt x)
+    /-- Data is not a function. -/
+    | data {d : D} {k : Bool} {a : Val D} : Apply (.data d k) a (.data bot k)
+    /-- A pair of functions is not a function. -/
+    | pair {u v a : Val D} : Apply (.pair u v) a .nothing
+    | box {u a : Val D} : Apply (.box u) a .nothing
+  /-- `Run f p r`: the function `f` on a parameter `p` that fits its domain. -/
+  inductive Run : Val D → Val D → Val D → Prop
+    /-- Given nothing: `!`. -/
+    | clo_none {d : Val D} {e : Term D} {ρ p : Val D} : p.absent → Run (.clo d e ρ) p .nothing
+    /-- The body, with the parameter in front of the environment. -/
+    | clo {d : Val D} {e : Term D} {ρ p r : Val D} :
+        p.present → Eval e (.pair p ρ) r → Run (.clo d e ρ) p r
+    /-- A parameter that may be nothing: the result may be nothing. -/
+    | clo_maybe {d : Val D} {e : Term D} {ρ p r : Val D} :
+        ¬ p.absent → ¬ p.present → Eval e (.pair p ρ) r → Run (.clo d e ρ) p (opt r)
+    | arrow_none {a b p : Val D} : p.absent → Run (.arrow a b) p .nothing
+    /-- `A -> B` gives `B` whatever it is given. -/
+    | arrow {a b p : Val D} : p.present → Run (.arrow a b) p b
+    | arrow_maybe {a b p : Val D} : ¬ p.absent → ¬ p.present → Run (.arrow a b) p (opt b)
+    /-- A function restricted to `A -> B`: apply it, fit the result at `B`. -/
+    | cast_arrow {g a b p r : Val D} : Apply g p r → Run (.cast g (.arrow a b)) p (fit b r)
+    /-- A function restricted to another function type: apply it, ask the type for the type of
+    the result, fit. -/
+    | cast {g t p r s : Val D} :
+        t.isArrow = false → Apply g p r → Run t p s → Run (.cast g t) p (fit s r)
+    | other {t p : Val D} : t.isFun = false → Run t p .nothing
+end
+
+end Nagelfluh.Evaluator
