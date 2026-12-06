@@ -51,7 +51,7 @@ inductive Cl (C : Val D → Prop) : Val D → Prop
 
 theorem Cl.opt {C : Val D → Prop} {v : Val D} (h : Cl C v) : Cl C (opt v) := by
   cases v with
-  | data d k => exact Cl.data d false
+  | data d k => exact Cl.maybe h
   | maybe a => exact h
   | pair a b => exact Cl.maybe h
   | box a => exact Cl.maybe h
@@ -366,7 +366,7 @@ theorem isGood_maybe {a : Val D} (ha : IsGood a) : IsGood (.maybe a) := by
 
 theorem isGood_opt {v : Val D} (h : IsGood v) : IsGood (opt v) := by
   cases v with
-  | data d k => exact isGood_data d false
+  | data d k => exact isGood_maybe h
   | maybe a => exact h
   | pair a b => exact isGood_maybe h
   | box a => exact isGood_maybe h
@@ -479,7 +479,7 @@ theorem apply_fn_inv {f a r : Val D} (hf : f.isFun = true) (h : Apply f a r) :
 theorem fit_opt_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {v : Val D}
     (h : Q (fit τ v)) : Q (fit τ (opt v)) := by
   cases v with
-  | data d k => exact members_data hτ _ _
+  | data d k => exact members_opt hτ h
   | maybe a => exact h
   | pair a b => exact members_opt hτ h
   | box a => exact members_opt hτ h
@@ -674,7 +674,7 @@ theorem isGood_dom : ∀ v : Val D, IsGood v → IsGood v.dom
   | .box _, _ => isGood_nothing
   | .alt a b, h =>
     isGood_alt (isGood_dom a (isGood_alt_inv h).1) (isGood_dom b (isGood_alt_inv h).2)
-  | .maybe a, h => isGood_dom a (isGood_maybe_inv h)
+  | .maybe a, h => isGood_maybe (isGood_dom a (isGood_maybe_inv h))
   | .clo _ _ _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
   | .cast _ _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
   | .arrow _ _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
@@ -722,7 +722,7 @@ theorem isGood_lookup (ρ : Val D) : ∀ i : Nat, IsGood ρ → IsGood (lookup �
   | data d m => intro i _; exact isGood_nothing
   | box a => intro i _; exact isGood_nothing
   | alt a b => intro i _; exact isGood_nothing
-  | maybe a => intro i _; exact isGood_nothing
+  | maybe a ih => intro i h; exact isGood_opt (ih i (isGood_maybe_inv h))
   | clo d e ρ => intro i _; exact isGood_nothing
   | cast g t => intro i _; exact isGood_nothing
   | arrow a b => intro i _; exact isGood_nothing

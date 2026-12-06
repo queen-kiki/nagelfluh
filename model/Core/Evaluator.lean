@@ -189,17 +189,16 @@ def Val.dknown : Val D → Bool
 
 /-- `v`, or nothing. -/
 def opt : Val D → Val D
-  | .data d _ => .data d false
   | .maybe a => .maybe a
   | v => .maybe v
 
-/-- What a function takes. -/
+/-- What a function takes. For a function that may be nothing, that may be nothing too. -/
 def Val.dom : Val D → Val D
   | .clo d _ _ => d
   | .cast _ t => t.dom
   | .arrow a _ => a
   | .alt a b => .alt a.dom b.dom
-  | .maybe a => a.dom
+  | .maybe a => .maybe a.dom
   | _ => .nothing
 
 def Val.fst : Val D → Val D
@@ -227,6 +226,7 @@ def Val.unbox : Val D → Val D
 def lookup : Val D → Nat → Val D
   | .pair x _, 0 => x
   | .pair _ ρ, i + 1 => lookup ρ i
+  | .maybe ρ, i => opt (lookup ρ i)
   | _, _ => .nothing
 
 /-- An operation on data works on the data in its arguments. -/
@@ -483,9 +483,9 @@ mutual
     | app_fun {f a : Term D} {ρ fv av : Val D} :
         Eval f ρ fv → Eval a ρ av → fv.lostFun → ¬ av.absent → Drops (.app f a) ρ
     /-- The argument does not fit the domain. Alternatives of functions take what any of them
-    takes. -/
+    takes. Applying nothing drops nothing. -/
     | app_arg {f a : Term D} {ρ fv av : Val D} :
-        Eval f ρ fv → Eval a ρ av → Lost fv.dom av → Drops (.app f a) ρ
+        Eval f ρ fv → Eval a ρ av → ¬ fv.absent → Lost fv.dom av → Drops (.app f a) ρ
     | app_run {f a : Term D} {ρ fv av : Val D} :
         Eval f ρ fv → Eval a ρ av → DropsApply fv av → Drops (.app f a) ρ
   /-- `DropsApply f a`: something is dropped while `f` is applied to `a`. -/
@@ -499,7 +499,7 @@ mutual
     | clo {d : Val D} {e : Term D} {ρ p : Val D} :
         ¬ p.absent → Drops e (.pair p ρ) → DropsRun (.clo d e ρ) p
     /-- The restricted function does not take all that its type lets through. -/
-    | cast_arg {g t p : Val D} : Lost g.dom p → DropsRun (.cast g t) p
+    | cast_arg {g t p : Val D} : ¬ g.absent → Lost g.dom p → DropsRun (.cast g t) p
     | cast_fun {g t p : Val D} : DropsApply g p → DropsRun (.cast g t) p
     | cast_type {g t p : Val D} : t.isArrow = false → DropsRun t p → DropsRun (.cast g t) p
     /-- The result does not fit the result type. -/
@@ -522,7 +522,7 @@ theorem not_drops_var (i : Nat) (ρ : Val D) : ¬ Drops (.var i) ρ := by
 /-- Data given to a function that wants other data is dropped: `3` for a `Str`. -/
 theorem wrong_data_drops {T d : D} (h : ¬ le d T) (body : Term D) (ρ : Val D) :
     Drops (.app (.lam (.const T) body) (.const d)) ρ :=
-  Drops.app_arg (Eval.lam (Eval.const T ρ)) (Eval.const d ρ) (Or.inl h)
+  Drops.app_arg (Eval.lam (Eval.const T ρ)) (Eval.const d ρ) (fun hn => hn) (Or.inl h)
 
 /-- The identity on a type, given data of that type, drops nothing. -/
 theorem identity_keeps {T d : D} (hle : le d T) (ρ : Val D) :
@@ -541,7 +541,7 @@ theorem identity_keeps {T d : D} (hle : le d T) (ρ : Val D) :
   | app_fun hf _ hl _ =>
     cases hf with
     | lam hd => exact hl
-  | app_arg hf ha hl =>
+  | app_arg hf ha _ hl =>
     cases hf with
     | lam hd =>
       cases hd

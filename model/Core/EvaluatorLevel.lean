@@ -197,7 +197,7 @@ theorem dom_shiftV (k : Int) (v : Val D) : (shiftV k v).dom = shiftV k v.dom := 
   | cast g t _ iht => exact iht
   | arrow a b => rfl
   | alt a b iha ihb => simp [shiftV, Val.dom, iha, ihb]
-  | maybe a ih => exact ih
+  | maybe a ih => simp [shiftV, Val.dom, ih]
   | data d m => exact (shiftV_nothing k).symm
   | pair a b => exact (shiftV_nothing k).symm
   | box a => exact (shiftV_nothing k).symm
@@ -246,7 +246,7 @@ theorem lookup_shiftV (k : Int) (ρ : Val D) : ∀ i : Nat,
   | data d m => intro i; exact (shiftV_nothing k).symm
   | box a => intro i; exact (shiftV_nothing k).symm
   | alt a b => intro i; exact (shiftV_nothing k).symm
-  | maybe a => intro i; exact (shiftV_nothing k).symm
+  | maybe a ih => intro i; simp [shiftV, lookup, ih, opt_shiftV]
   | clo d e ρ => intro i; exact (shiftV_nothing k).symm
   | cast g t => intro i; exact (shiftV_nothing k).symm
   | arrow a b => intro i; exact (shiftV_nothing k).symm
@@ -519,8 +519,9 @@ mutual
     | _, _, .app_fun h₁ h₂ hl ha =>
       Drops.app_fun (Eval.shift k h₁) (Eval.shift k h₂) ((lostFun_shiftV k _).mpr hl)
         (fun h => ha ((absent_shiftV k _).mp h))
-    | _, _, .app_arg h₁ h₂ hl =>
+    | _, _, .app_arg h₁ h₂ hn hl =>
       Drops.app_arg (Eval.shift k h₁) (Eval.shift k h₂)
+        (fun h => hn ((absent_shiftV k _).mp h))
         (by rw [dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
     | _, _, .app_run h₁ h₂ h₃ =>
       Drops.app_run (Eval.shift k h₁) (Eval.shift k h₂) (DropsApply.shift k h₃)
@@ -540,8 +541,9 @@ mutual
     match f, p, h with
     | _, _, .clo hn h₁ =>
       DropsRun.clo (fun h => hn ((absent_shiftV k _).mp h)) (Drops.shift k h₁)
-    | _, _, .cast_arg hl =>
-      DropsRun.cast_arg (by rw [dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+    | _, _, .cast_arg hn hl =>
+      DropsRun.cast_arg (fun h => hn ((absent_shiftV k _).mp h))
+        (by rw [dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
     | _, _, .cast_fun h₁ => DropsRun.cast_fun (DropsApply.shift k h₁)
     | _, _, .cast_type ht h₁ =>
       DropsRun.cast_type (by rw [isArrow_shiftV]; exact ht) (DropsRun.shift k h₁)
