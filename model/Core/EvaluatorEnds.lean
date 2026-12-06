@@ -6,8 +6,9 @@ import Core.EvaluatorLevel
 For the evaluator of `Evaluator.lean`: every term, in every environment, has a result
 (`terminates`), and only one (`one_result`).
 
-The proof is the one of `Terminates.lean`, for values with data that filters, alternatives and
-"or nothing".
+What makes every run end is how a function meets a type: a function `g` meets a function type
+`t` as `g` restricted to it, `cast g t`, and is never passed on whole. Restricted, `g` takes
+only what fits the domain of `t`, and its result is fitted to the type `t` gives.
 
 `Good v P`: `v` is a good value, and used as a type its members are the values in `P`. The
 members of every type hold all data, and with two members their alternatives, and with a member
@@ -31,7 +32,6 @@ Then:
 7. `terminates`: so every term has a result in every environment.
 8. `one_result`: and only one.
 
-Not in this evaluator yet: `fold`.
 -/
 
 namespace Nagelfluh.Evaluator
@@ -927,6 +927,14 @@ theorem eval_total : ∀ (e : Term D) (ρ : Val D), IsGood ρ →
     refine ⟨⟨r, Eval.app hf ha hr⟩, fun r' h => ?_⟩
     cases h with
     | app h₁ h₂ h₃ => exact (apply_total _ (hfs _ h₁) _ (has _ h₂)).2 _ h₃
+  | .fold f a, ρ, hρ => by
+    obtain ⟨⟨fv, hf⟩, hfs⟩ := eval_total f ρ hρ
+    obtain ⟨⟨av, ha⟩, _⟩ := eval_total a ρ hρ
+    have hall : ∀ x : D, ∃ r, Apply fv (.data x true) r := fun x =>
+      (apply_total fv (hfs fv hf) _ (isGood_data x true)).1
+    refine ⟨⟨_, Eval.fold hf ha (fun x => Classical.choose_spec (hall x))⟩, fun r h => ?_⟩
+    cases h with
+    | fold _ _ _ => exact isGood_data _ _
   | .moved k e, ρ, hρ => by
     obtain ⟨⟨v, hv⟩, hvs⟩ := eval_total e ρ hρ
     refine ⟨⟨_, Eval.moved hv⟩, fun r h => ?_⟩
@@ -982,6 +990,10 @@ mutual
     | _, _, _, _, .app h₁ h₂ h₃, .app h₁' h₂' h₃' => by
       have e₁ := Eval.det h₁ h₁'; have e₂ := Eval.det h₂ h₂'; subst e₁ e₂
       exact Apply.det h₃ h₃'
+    | _, _, _, _, .fold (r := r) h₁ h₂ h₃, .fold (r := r') h₁' h₂' h₃' => by
+      have e₁ := Eval.det h₁ h₁'; have e₂ := Eval.det h₂ h₂'; subst e₁ e₂
+      have e : r = r' := funext fun x => Apply.det (h₃ x) (h₃' x)
+      rw [e]
     | _, _, _, _, .moved h, .moved h' => by rw [Eval.det h h']
   termination_by structural h
   theorem Apply.det {f a r r' : Val D} (h : Apply f a r) (h' : Apply f a r') : r = r' :=

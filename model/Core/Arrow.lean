@@ -181,7 +181,7 @@ theorem arrow_meet_arrow (A B A' B' : Value α) :
 
 /-- Two functions share a function: it takes what both take, and gives what both give. This is
 what an evaluator does when a function meets a function type, which is a function too
-(`cast` in `Terminates.lean`). -/
+(`cast` in `Evaluator.lean`). -/
 theorem lambda_meet_lambda (A P : Value α) (f g : Value α → Value α) :
     lambda A f ⊓ lambda P g = lambda (A ⊓ P) (fun X => f X ⊓ g X) := by
   ext w; constructor

@@ -1,8 +1,7 @@
 /-!
 # The evaluator
 
-How a term is run. `Terminates.lean` has an earlier evaluator, in which all data fits every data
-type; this one is to replace it.
+How a term is run: values, how a value meets a type, the rules, and what a type error is.
 
 ## Data
 
@@ -25,7 +24,10 @@ A value is
 - `clo`: the value of a lambda; `cast g t`: the function `g` restricted to the type `t`;
   `arrow a b`: the type `A -> B`.
 
-Every value can be used as a type, as in `Terminates.lean`.
+Every value can be used as a type. Data is a type of data; a pair or a box is the type of pairs
+or boxes of its parts; and any function is a function type: it takes what its domain takes, and
+the type of the result is what it gives for the argument. `A -> B` gives `B` whatever the
+argument is, so a function type may depend on its argument.
 
 ## Fitting
 
@@ -48,6 +50,11 @@ function type `t` gives results of type `s` for `p`.
 
 A function given nothing gives nothing. Given a parameter that may be nothing, its result may be
 nothing (`opt`). A pair of functions is not a function.
+
+`fold f a` folds the data in `a`: every box, innermost first, is replaced by what `f` gives for
+it. What that means for data is part of `Data` (`foldD`); the rule asks `f` about every piece
+of data and computes the fold from the answers. A recursive type is data too: the least fixed
+point of an operation on data (`Op.mu`), so it needs no rule.
 -/
 
 namespace Nagelfluh.Evaluator
@@ -79,6 +86,23 @@ class Data (D : Type) where
   sh_zero : ∀ d, sh 0 d = d
   sh_add : ∀ j k d, sh k (sh j d) = sh (j + k) d
   sh_mono : ∀ k {a b}, le a b → le (sh k a) (sh k b)
+  /-- The least fixed point of an operation on data: a recursive type. -/
+  lfp : (D → D) → D
+  lfp_mono : ∀ {f g : D → D}, (∀ x, le (f x) (g x)) → le (lfp f) (lfp g)
+  lfp_le : ∀ {f : D → D} {a : D}, le (f a) a → le (lfp f) a
+  lfp_fix : ∀ {f : D → D}, (∀ {a b : D}, le a b → le (f a) (f b)) → f (lfp f) = lfp f
+  /-- `foldD h d`: every box in `d`, innermost first, replaced by what `h` gives for it. -/
+  foldD : (D → D) → D → D
+  /-- `foldNeeds h d`: everything `h` is given while `d` is folded with it. -/
+  foldNeeds : (D → D) → D → D
+  foldD_mono : ∀ {h h' : D → D} {d d' : D}, (∀ x, le (h x) (h' x)) → le d d' →
+    le (foldD h d) (foldD h' d')
+  foldNeeds_mono : ∀ {h h' : D → D} {d d' : D}, (∀ x, le (h x) (h' x)) → le d d' →
+    le (foldNeeds h d) (foldNeeds h' d')
+  sh_foldD : ∀ k (h : D → D) (d : D),
+    sh k (foldD h d) = foldD (fun x => sh k (h (sh (-k) x))) (sh k d)
+  sh_foldNeeds : ∀ k (h : D → D) (d : D),
+    sh k (foldNeeds h d) = foldNeeds (fun x => sh k (h (sh (-k) x))) (sh k d)
 
 open Data
 
@@ -86,6 +110,17 @@ open Data
 structure Op (D : Type) [Data D] where
   run : D → D → D
   mono : ∀ {a a' b b' : D}, le a a' → le b b' → le (run a b) (run a' b')
+
+/-- `μ x. o x y`: the recursive type that `o` describes, for each `y`. A recursive type is
+data, and making one is an operation on data like any other. -/
+def Op.mu {D : Type} [Data D] (o : Op D) : Op D where
+  run := fun y _ => lfp (fun x => o.run x y)
+  mono := fun h _ => lfp_mono (fun x => o.mono (le_refl x) h)
+
+/-- A recursive type is what its description gives for it. -/
+theorem Op.mu_fix {D : Type} [Data D] (o : Op D) (y z : D) :
+    o.run ((Op.mu o).run y z) y = (Op.mu o).run y z :=
+  lfp_fix (f := fun x => o.run x y) (fun h => o.mono h (le_refl y))
 
 /-! ## Terms and values -/
 
@@ -112,6 +147,8 @@ inductive Term (D : Type) [Data D] where
   /-- `A -> B` -/
   | arrow (a b : Term D)
   | app (f a : Term D)
+  /-- `fold f a`: every box in `a`, innermost first, replaced by what `f` gives for it. -/
+  | fold (f a : Term D)
   /-- `e` moved `k` levels: `lift e` is `moved 1 e`. -/
   | moved (k : Int) (e : Term D)
 
@@ -233,6 +270,18 @@ def lookup : Val D → Nat → Val D
 def primV (o : Op D) (x y : Val D) : Val D :=
   .data (o.run x.dpart y.dpart) (x.dknown && y.dknown)
 
+/-- Every result is known data. -/
+noncomputable def allKnown (r : D → Val D) : Bool :=
+  open Classical in decide (∀ x, (r x).dknown = true)
+
+/-- The fold of the data in `av`, when `r x` is what the function gives for `x`. -/
+noncomputable def foldV (av : Val D) (r : D → Val D) : Val D :=
+  .data (foldD (fun x => (r x).dpart) av.dpart) (av.dknown && allKnown r)
+
+/-- Everything the function is given while `av` is folded: some value within it. -/
+def needsV (av : Val D) (r : D → Val D) : Val D :=
+  .data (foldNeeds (fun x => (r x).dpart) av.dpart) false
+
 /-! ## Fitting -/
 
 /-- A pair fitted at the type `t`; `fa` and `fb` fit its sides. -/
@@ -332,6 +381,7 @@ def Term.shift (k : Int) : Term D → Term D
   | .lam T e => .lam (T.shift k) (e.shift k)
   | .arrow a b => .arrow (a.shift k) (b.shift k)
   | .app f a => .app (f.shift k) (a.shift k)
+  | .fold f a => .fold (f.shift k) (a.shift k)
   | .moved i e => .moved i (e.shift k)
 
 /-- A value moved `k` levels. -/
@@ -371,6 +421,11 @@ mutual
         Eval a ρ x → Eval b ρ y → Eval (.arrow a b) ρ (.arrow x y)
     | app {f a : Term D} {ρ fv av r : Val D} :
         Eval f ρ fv → Eval a ρ av → Apply fv av r → Eval (.app f a) ρ r
+    /-- The function is asked about every piece of data; the fold is computed from the
+    answers. -/
+    | fold {f a : Term D} {ρ fv av : Val D} {r : D → Val D} :
+        Eval f ρ fv → Eval a ρ av → (∀ x, Apply fv (.data x true) (r x)) →
+        Eval (.fold f a) ρ (foldV av r)
     | moved {k : Int} {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.moved k e) ρ (shiftV k v)
   /-- `Apply f a r`: `f a = r`. -/
   inductive Apply : Val D → Val D → Val D → Prop
@@ -459,6 +514,7 @@ def Term.parts : Term D → List (Term D)
   | .lam T _ => [T]
   | .arrow a b => [a, b]
   | .app f a => [f, a]
+  | .fold f a => [f, a]
   | .moved _ e => [e]
 
 mutual
@@ -488,6 +544,22 @@ mutual
         Eval f ρ fv → Eval a ρ av → ¬ fv.absent → Lost fv.dom av → Drops (.app f a) ρ
     | app_run {f a : Term D} {ρ fv av : Val D} :
         Eval f ρ fv → Eval a ρ av → DropsApply fv av → Drops (.app f a) ρ
+    /-- Something that is not data is folded. -/
+    | fold_value {f a : Term D} {ρ av : Val D} :
+        Eval a ρ av → av.lostData → Drops (.fold f a) ρ
+    | fold_fun {f a : Term D} {ρ fv av : Val D} :
+        Eval f ρ fv → Eval a ρ av → fv.lostFun → ¬ av.absent → Drops (.fold f a) ρ
+    /-- What the function is given during the fold does not fit its domain. -/
+    | fold_needs {f a : Term D} {ρ fv av : Val D} {r : D → Val D} :
+        Eval f ρ fv → Eval a ρ av → (∀ x, Apply fv (.data x true) (r x)) → ¬ fv.absent →
+        Lost fv.dom (needsV av r) → Drops (.fold f a) ρ
+    /-- The function drops something on data of its own domain. -/
+    | fold_handler {f a : Term D} {ρ fv : Val D} {x : D} :
+        Eval f ρ fv → le x fv.dom.dpart → DropsApply fv (.data x true) → Drops (.fold f a) ρ
+    /-- The function gives something that is not data. -/
+    | fold_result {f a : Term D} {ρ fv r : Val D} {x : D} :
+        Eval f ρ fv → le x fv.dom.dpart → Apply fv (.data x true) r → r.lostData →
+        Drops (.fold f a) ρ
   /-- `DropsApply f a`: something is dropped while `f` is applied to `a`. -/
   inductive DropsApply : Val D → Val D → Prop
     | fn {f a : Val D} : f.isFun = true → DropsRun f (fit f.dom a) → DropsApply f a

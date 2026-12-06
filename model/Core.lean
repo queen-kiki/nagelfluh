@@ -11,8 +11,6 @@ import Core.Machine
 import Core.Recognised
 import Core.Peano
 import Core.Term
-import Core.Terminates
-import Core.Drops
 import Core.Evaluator
 import Core.EvaluatorLevel
 import Core.EvaluatorEnds
@@ -40,9 +38,7 @@ other.
 | `Recognised` | the formers of hedge types are recognised by machines |
 | `Peano` | counting with `fold`: how a loop is checked |
 | `Term` | the whole language: monotone, continuous, beta, one level up, checking |
-| `Terminates` | an evaluator, given as rules, and the proof that every run ends with one result |
-| `Drops` | a type error: where a run drops something that does not fit |
-| `Evaluator` | the evaluator: data that filters, alternatives; a type error |
+| `Evaluator` | the evaluator, given as rules: fitting, alternatives, `fold`; a type error |
 | `EvaluatorLevel` | in it, moving levels changes no run and moves no drop |
 | `EvaluatorEnds` | in it, every run ends with one result |
 | `Check` | a check without a drop means a run without a drop |

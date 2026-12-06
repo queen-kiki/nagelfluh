@@ -741,6 +741,27 @@ theorem shiftV_below (k : Int) {v V : Val D} (h : Below v V) :
   | maybe_none hv => exact Below.maybe_none ((absent_shiftV k _).mpr hv)
   | maybe_some _ ih => exact Below.maybe_some ih
 
+theorem below_known (x : D) : Below (.data x true : Val D) (.data x true) :=
+  Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩)
+
+theorem foldV_below {av Av : Val D} {r R : D → Val D} (ha : Below av Av)
+    (hr : ∀ x, Below (r x) (R x)) : Below (foldV av r) (foldV Av R) := by
+  refine Below.data (foldD_mono (fun x => (hr x).dpart.1) ha.dpart.1) (fun hk => ?_)
+  simp at hk
+  obtain ⟨e₁, k₁⟩ := ha.dpart.2 hk.1
+  have hall := (allKnown_iff R).mp hk.2
+  have e₂ : (fun x => (r x).dpart) = fun x => (R x).dpart :=
+    funext fun x => ((hr x).dpart.2 (hall x)).1
+  have k₂ : allKnown r = true :=
+    (allKnown_iff r).mpr fun x => ((hr x).dpart.2 (hall x)).2
+  rw [e₁, e₂, k₁, k₂]
+  exact ⟨rfl, rfl⟩
+
+theorem needsV_below {av Av : Val D} {r R : D → Val D} (ha : Below av Av)
+    (hr : ∀ x, Below (r x) (R x)) : Below (needsV av r) (needsV Av R) :=
+  Below.data (foldNeeds_mono (fun x => (hr x).dpart.1) ha.dpart.1)
+    (fun hk => Bool.noConfusion hk)
+
 /-! ## Bounded inputs give bounded results -/
 
 mutual
@@ -770,6 +791,9 @@ mutual
       Below.arrow (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂')
     | _, _, _, _, _, hρ, .app h₁ h₂ h₃, .app h₁' h₂' h₃' =>
       Apply.bounded (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂') h₃ h₃'
+    | _, _, _, _, _, hρ, .fold h₁ h₂ h₃, .fold h₁' h₂' h₃' =>
+      foldV_below (Eval.bounded hρ h₂ h₂') fun x =>
+        Apply.bounded (Eval.bounded hρ h₁ h₁') (below_known x) (h₃ x) (h₃' x)
     | _, _, _, _, _, hρ, .moved h₁, .moved h₁' => shiftV_below _ (Eval.bounded hρ h₁ h₁')
   termination_by structural h
   theorem Apply.bounded {f F a A r R : Val D} (hf : Below f F) (ha : Below a A)
@@ -1048,6 +1072,36 @@ mutual
       obtain ⟨A, hA⟩ := terminates a' Γ
       exact Drops.app_run hF hA
         (DropsApply.bounded (Eval.bounded hρ h₁ hF) (Eval.bounded hρ h₂ hA) h₃)
+    | _, _, .fold_value (f := f') (a := a') h₁ hl, hρ => by
+      obtain ⟨A, hA⟩ := terminates a' Γ
+      exact Drops.fold_value (f := f') hA (lostData_below (Eval.bounded hρ h₁ hA) hl)
+    | _, _, .fold_fun (f := f') (a := a') h₁ h₂ hl ha, hρ => by
+      obtain ⟨F, hF⟩ := terminates f' Γ
+      obtain ⟨A, hA⟩ := terminates a' Γ
+      exact Drops.fold_fun hF hA (lostFun_below (Eval.bounded hρ h₁ hF) hl)
+        (fun hAabs => ha ((Eval.bounded hρ h₂ hA).absent hAabs))
+    | _, _, .fold_needs (f := f') (a := a') h₁ h₂ h₃ hn hl, hρ => by
+      obtain ⟨F, hF⟩ := terminates f' Γ
+      obtain ⟨A, hA⟩ := terminates a' Γ
+      have hf := Eval.bounded hρ h₁ hF
+      have hall : ∀ x : D, ∃ R, Apply F (.data x true) R := fun x =>
+        (apply_total F (all_good F) _ (all_good _)).1
+      have hR := fun x => Classical.choose_spec (hall x)
+      exact Drops.fold_needs hF hA hR (fun hFabs => hn (hf.absent hFabs))
+        (lost_below (dom_below hf)
+          (needsV_below (Eval.bounded hρ h₂ hA) fun x =>
+            Apply.bounded hf (below_known x) (h₃ x) (hR x)) hl)
+    | _, _, .fold_handler (f := f') (a := a') h₁ hx hd, hρ => by
+      obtain ⟨F, hF⟩ := terminates f' Γ
+      have hf := Eval.bounded hρ h₁ hF
+      exact Drops.fold_handler (a := a') hF (Data.le_trans hx (dom_below hf).dpart.1)
+        (DropsApply.bounded hf (below_known _) hd)
+    | _, _, .fold_result (f := f') (a := a') h₁ hx ha hl, hρ => by
+      obtain ⟨F, hF⟩ := terminates f' Γ
+      have hf := Eval.bounded hρ h₁ hF
+      obtain ⟨R, hR⟩ := (apply_total F (all_good F) _ (all_good _)).1
+      exact Drops.fold_result (a := a') hF (Data.le_trans hx (dom_below hf).dpart.1) hR
+        (lostData_below (Apply.bounded hf (below_known _) ha hR) hl)
   termination_by structural h
   theorem DropsApply.bounded {f F a A : Val D} (hf : Below f F) (ha : Below a A)
       (h : DropsApply f a) : DropsApply F A :=

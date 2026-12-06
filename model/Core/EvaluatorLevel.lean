@@ -81,6 +81,7 @@ theorem Term.shift_shift (j k : Int) (e : Term D) : (e.shift j).shift k = e.shif
   | lam a b iha ihb => simp [Term.shift, iha, ihb]
   | arrow a b iha ihb => simp [Term.shift, iha, ihb]
   | app a b iha ihb => simp [Term.shift, iha, ihb]
+  | fold a b iha ihb => simp [Term.shift, iha, ihb]
 
 theorem Term.shift_zero (e : Term D) : e.shift 0 = e := by
   induction e with
@@ -99,6 +100,7 @@ theorem Term.shift_zero (e : Term D) : e.shift 0 = e := by
   | lam a b iha ihb => simp [Term.shift, iha, ihb]
   | arrow a b iha ihb => simp [Term.shift, iha, ihb]
   | app a b iha ihb => simp [Term.shift, iha, ihb]
+  | fold a b iha ihb => simp [Term.shift, iha, ihb]
 
 theorem shiftV_shiftV (j k : Int) (v : Val D) : shiftV k (shiftV j v) = shiftV (j + k) v := by
   induction v with
@@ -411,6 +413,48 @@ theorem parts_shift (k : Int) (e : Term D) :
     (e.shift k).parts = e.parts.map (Term.shift k) := by
   cases e <;> rfl
 
+theorem bool_eq_of_iff {a b : Bool} (h : a = true ↔ b = true) : a = b := by
+  cases a <;> cases b <;> simp_all
+
+theorem allKnown_iff (r : D → Val D) : allKnown r = true ↔ ∀ x, (r x).dknown = true := by
+  simp [allKnown]
+
+theorem allKnown_shift (k : Int) (r : D → Val D) :
+    allKnown (fun x => shiftV k (r (sh (-k) x))) = allKnown r := by
+  apply bool_eq_of_iff
+  rw [allKnown_iff, allKnown_iff]
+  constructor
+  · intro h x
+    have hx := h (sh k x)
+    rwa [dknown_shiftV, sh_cancel] at hx
+  · intro h _
+    rw [dknown_shiftV]; exact h _
+
+theorem dpart_shift_fun (k : Int) (r : D → Val D) :
+    (fun x => (shiftV k (r (sh (-k) x))).dpart) = fun x => sh k ((r (sh (-k) x)).dpart) :=
+  funext fun _ => dpart_shiftV k _
+
+theorem foldV_shiftV (k : Int) (av : Val D) (r : D → Val D) :
+    shiftV k (foldV av r) = foldV (shiftV k av) (fun x => shiftV k (r (sh (-k) x))) := by
+  show Val.data (sh k (foldD _ _)) _ = Val.data (foldD _ _) _
+  rw [sh_foldD, dpart_shift_fun, dpart_shiftV, dknown_shiftV, allKnown_shift]
+
+theorem needsV_shiftV (k : Int) (av : Val D) (r : D → Val D) :
+    shiftV k (needsV av r) = needsV (shiftV k av) (fun x => shiftV k (r (sh (-k) x))) := by
+  show Val.data (sh k (foldNeeds _ _)) _ = Val.data (foldNeeds _ _) _
+  rw [sh_foldNeeds, dpart_shift_fun, dpart_shiftV]
+
+/-- A function asked about every piece of data, moved: the function moved, asked about every
+piece of data. -/
+theorem apply_all_shift (k : Int) {fv : Val D} {r : D → Val D}
+    (h : ∀ x, Apply (shiftV k fv) (shiftV k (.data (sh (-k) x) true)) (shiftV k (r (sh (-k) x)))) :
+    ∀ x, Apply (shiftV k fv) (.data x true) (shiftV k (r (sh (-k) x))) := by
+  intro x
+  have hx := h x
+  have e : shiftV k (Val.data (sh (-k) x) true) = Val.data x true := by
+    simp [shiftV, sh_cancel']
+  rwa [e] at hx
+
 /-! ## Running commutes with moving levels -/
 
 mutual
@@ -435,6 +479,10 @@ mutual
     | _, _, _, .lam h₁ => Eval.lam (Eval.shift k h₁)
     | _, _, _, .arrow h₁ h₂ => Eval.arrow (Eval.shift k h₁) (Eval.shift k h₂)
     | _, _, _, .app h₁ h₂ h₃ => Eval.app (Eval.shift k h₁) (Eval.shift k h₂) (Apply.shift k h₃)
+    | _, _, _, .fold h₁ h₂ h₃ => by
+      rw [foldV_shiftV]
+      exact Eval.fold (Eval.shift k h₁) (Eval.shift k h₂)
+        (apply_all_shift k fun x => Apply.shift k (h₃ (sh (-k) x)))
     | _, _, _, .moved (k := i) (v := v) h₁ => by
       have e : shiftV k (shiftV i v) = shiftV i (shiftV k v) := by
         rw [shiftV_shiftV, shiftV_shiftV, Int.add_comm]
@@ -525,6 +573,23 @@ mutual
         (by rw [dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
     | _, _, .app_run h₁ h₂ h₃ =>
       Drops.app_run (Eval.shift k h₁) (Eval.shift k h₂) (DropsApply.shift k h₃)
+    | _, _, .fold_value h₁ hl =>
+      Drops.fold_value (Eval.shift k h₁) ((lostData_shiftV k _).mpr hl)
+    | _, _, .fold_fun h₁ h₂ hl ha =>
+      Drops.fold_fun (Eval.shift k h₁) (Eval.shift k h₂) ((lostFun_shiftV k _).mpr hl)
+        (fun h => ha ((absent_shiftV k _).mp h))
+    | _, _, .fold_needs h₁ h₂ h₃ hn hl =>
+      Drops.fold_needs (Eval.shift k h₁) (Eval.shift k h₂)
+        (apply_all_shift k fun x => Apply.shift k (h₃ (sh (-k) x)))
+        (fun h => hn ((absent_shiftV k _).mp h))
+        (by rw [dom_shiftV, ← needsV_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+    | _, _, .fold_handler h₁ hx hd =>
+      Drops.fold_handler (Eval.shift k h₁)
+        (by rw [dom_shiftV, dpart_shiftV]; exact sh_mono k hx) (DropsApply.shift k hd)
+    | _, _, .fold_result h₁ hx ha hl =>
+      Drops.fold_result (Eval.shift k h₁)
+        (by rw [dom_shiftV, dpart_shiftV]; exact sh_mono k hx) (Apply.shift k ha)
+        ((lostData_shiftV k _).mpr hl)
   termination_by structural h
   theorem DropsApply.shift (k : Int) {f a : Val D} (h : DropsApply f a) :
       DropsApply (shiftV k f) (shiftV k a) :=
