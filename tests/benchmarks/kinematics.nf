@@ -1,7 +1,7 @@
 // A small 1D kinematics and tagged-command benchmark.
 // Exercises: modules, givens, records, label lookup, projection, named tags,
 // sums of functions (domain dispatch), higher-order arrow types, ascription,
-// lift, Atom@1*, side-by-side tuple application and local definitions.
+// lift, Atom@1*, a function of a pair, fold over a count and local definitions.
 
 use math;
 
@@ -16,8 +16,8 @@ apply_cmd =
   | ((cmd :: (kind: lift #coast)) => (s :: (x: Num, v: Num)) =>
       s);
 
-// Side-by-side pair transformation on a 2-tuple of numbers.
-scale_pair = (((a :: Num) => a * 2.0), ((b :: Num) => b + 1.0));
+// A transformation of a pair of numbers.
+scale_pair = (p :: (Num, Num)) => (p.0 * 2.0, p.1 + 1.0);
 scaled = scale_pair (in.pos, in.vel);
 
 // Higher-order combinator with an arrow type and ascription.
@@ -30,9 +30,9 @@ id0 = (x :: Atom@1*) => x;
 checked_tag = unbox {id0 #ok};
 lifted_ok = lift checked_tag;
 
-// Iteration defined in-language via structural fold over Peano boxes (`nat`).
-iter = (n :: Int) => f => z =>
-    fold (((k :: lift #z) => z) | (((k :: lift #s) => ()), ((x :: Any) => f x))) (nat n);
+// Iteration defined in the language: a fold over the chain of boxes `nat n`.
+iter = (n :: Int) => (f :: Any -> Any) => z =>
+    fold (((k :: (z: ())) => z) | ((k :: (s: Any)) => f k.s)) (nat n);
 
 // Integrate kinematics for 4 steps: x' = x + v, v' = v * 0.5 + 1.0.
 step = (s :: (x: Num, v: Num)) =>

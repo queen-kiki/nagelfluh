@@ -7,9 +7,9 @@
 use nagelfluh::{
     editor::{EditorGraph, EditorNode, Preview, RESULT, editor_graph},
     host::Host,
-    kernel::{FindingKind, num_type, number},
-    parse::{ArgumentForm, outline, uses_of},
+    parse::{ArgumentForm, outline, print, print_type, uses_of},
 };
+use nagelfluh_core::findings::FindingKind;
 
 const SOURCE: &str = "in = given (x: Num);
 double = (v :: Num) => (w :: Num) => v * w;
@@ -46,12 +46,12 @@ fn givens_definitions_and_the_result_are_nodes_with_checked_types() {
 #[test]
 fn findings_sit_on_the_nodes_they_fall_in() {
     let graph = editor_graph(SOURCE, &Host::new()).unwrap();
-    let kinds: Vec<&FindingKind> = node(&graph, "bad")
+    let kinds: Vec<FindingKind> = node(&graph, "bad")
         .findings
         .iter()
-        .map(|f| &f.kind)
+        .map(|f| f.kind)
         .collect();
-    assert_eq!(kinds, [&FindingKind::NothingFits]);
+    assert_eq!(kinds, [FindingKind::ArgumentDropped]);
     for key in ["given x", "in", "double", "y", RESULT] {
         assert!(node(&graph, key).findings.is_empty(), "{key}");
     }
@@ -77,14 +77,14 @@ fn a_function_has_its_parameters() {
 fn what_reads_no_input_previews_as_its_value_and_the_rest_as_its_type() {
     let source = "a = 1 + 2;\nprovide a * 2";
     let graph = editor_graph(source, &Host::new()).unwrap();
-    assert!(matches!(&graph.provided, Some(Preview::Value(v)) if *v == number(6.0, 0)));
+    assert!(matches!(&graph.provided, Some(Preview::Value(v)) if print(v) == "6"));
     let sum = graph
         .previews
         .iter()
         .find(|(span, _)| &source[span.clone()] == "+");
-    assert!(matches!(sum, Some((_, Preview::Value(v))) if *v == number(3.0, 0)));
+    assert!(matches!(sum, Some((_, Preview::Value(v))) if print(v) == "3"));
     let graph = editor_graph(SOURCE, &Host::new()).unwrap();
-    assert!(matches!(&graph.provided, Some(Preview::Type(t)) if *t == num_type(1)));
+    assert!(matches!(&graph.provided, Some(Preview::Type(t)) if print_type(t) == "Num"));
 }
 
 #[test]

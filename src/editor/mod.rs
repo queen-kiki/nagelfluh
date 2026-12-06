@@ -2,15 +2,18 @@
 //! type, shown as people read types, and the findings in its statement; a function's parameters;
 //! what the program provides and what each place is.
 
+use nagelfluh_core::{
+    findings::{Finding, FindingKind},
+    program::Program,
+    run::Seen,
+    value::Value,
+};
+
 use crate::{
     host::Host,
-    kernel::{
-        Closure, Finding, FindingKind, Place, Program, Seen, Severity, Term, check, evaluate,
-        lower_normal_form, nothing, num_type,
-    },
     parse::{
-        OutlineFunction, Parsed, Span, Supply, SyntaxError, core_environment, evaluate_seen,
-        message, outline, parse_file_recovering, print_type,
+        OutlineFunction, Parsed, Ran, Severity, Span, Supply, SyntaxError, core_environment,
+        evaluate_seen, message, outline, parse_file_recovering, print_type, result_type, severity,
     },
 };
 
@@ -35,8 +38,19 @@ pub struct EditorGraph {
 /// depends on no input and no parameter of a function around it, else its type.
 #[derive(Clone, Debug)]
 pub enum Preview {
-    Value(Term),
-    Type(Term),
+    Value(Value),
+    Type(Value),
+}
+
+impl Preview {
+    /// What a check saw, one level up: a value where the check knows it exactly, which is
+    /// then the lift of the value [26.1]; else a type.
+    fn of(seen: &Value) -> Preview {
+        match seen.is_known() {
+            true => Preview::Value(seen.shifted(-1)),
+            false => Preview::Type(seen.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -66,35 +80,30 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
     let mut all_findings: Vec<NodeFinding> = checked
         .findings
         .iter()
-        .map(|f| to_node_finding(f, &parsed, source))
+        .map(|f| to_node_finding(f, &parsed))
         .collect();
 
     let mut nodes = Vec::new();
-    let given_types = eval_given_types(&parsed);
-    for (given, ty) in parsed.givens.iter().zip(&given_types) {
+    for given in &parsed.givens {
         nodes.push(EditorNode {
             key: format!("{GIVEN}{}", given.label.as_deref().unwrap_or("")),
-            ty: shown(ty),
+            ty: shown(&given.type_of),
             inner: None,
             findings: Vec::new(),
         });
     }
 
-    let all_types = definition_types(&parsed.program, &given_types);
+    let all_types = definition_types(&parsed.program, &types);
     // The program defines the module of each `use` first, then the file's definitions.
     let def_types = all_types.get(outline.uses.len()..).unwrap_or_default();
     for (index, def) in outline.definitions.iter().enumerate() {
-        let ty = def_types.get(index).map(shown).unwrap_or_default();
+        let type_of = def_types.get(index).and_then(Option::as_ref);
         let node_findings = take_findings(&mut all_findings, &def.statement_span);
-        let inner = def
-            .value
-            .function
-            .as_ref()
-            .and_then(|func| inner_graph(func, def_types.get(index)));
+        let function = def.value.function.as_ref();
         nodes.push(EditorNode {
             key: def.name.clone(),
-            ty,
-            inner,
+            ty: type_of.map(shown).unwrap_or_default(),
+            inner: function.map(|function| inner_graph(function, type_of)),
             findings: node_findings,
         });
     }
@@ -105,11 +114,9 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         .map(|p| p.statement_span.clone())
         .unwrap_or(0..source.len());
     let result_findings = take_findings(&mut all_findings, &result_span);
-    let result_ty = checked.value.as_ref().map(shown).unwrap_or_default();
-    let (provided, previews) = previews(&parsed, checked.value.clone(), &types);
     nodes.push(EditorNode {
         key: RESULT.to_owned(),
-        ty: result_ty,
+        ty: shown(&checked.value),
         inner: None,
         findings: result_findings,
     });
@@ -119,102 +126,60 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         parameters: Vec::new(),
         errors,
         findings: all_findings,
-        provided,
-        previews,
+        provided: Some(Preview::of(&checked.value)),
+        previews: previews(&parsed, &types),
     })
 }
 
-/// What the program provides and what each place of it is: a value from a run in which every
-/// input is `!`, which is the value itself where no input is read, else the type the check
-/// saw.
-fn previews(
-    parsed: &Parsed,
-    type_of: Option<Term>,
-    types: &Seen,
-) -> (Option<Preview>, Vec<(Span, Preview)>) {
-    let no_inputs = vec![nothing(); parsed.givens.len()];
-    let (value, values) = match evaluate_seen(parsed, Supply::Values(&no_inputs)) {
-        Ok((ran, values)) => (ran.value, values),
-        Err(_) => (None, Seen::new()),
-    };
-    let (whole, known) = parsed.program.places_without_inputs();
-    let provided = match whole {
-        true => value.map(Preview::Value),
-        false => type_of.map(Preview::Type),
-    };
-    let previews = (0..parsed.places.len())
-        .filter_map(|index| {
-            let place = Place(u32::try_from(index).ok()?);
-            let value = known.contains(&place).then(|| values.get(&place)).flatten();
-            let preview = match value {
-                Some(value) => Preview::Value(value.clone()),
-                None => Preview::Type(types.get(&place)?.clone()),
-            };
-            Some((parsed.span(place)?, preview))
-        })
-        .collect();
-    (provided, previews)
-}
-
-fn inner_graph(func: &OutlineFunction, fn_type: Option<&Term>) -> Option<EditorGraph> {
-    let mut parameters = Vec::new();
-    let mut current = fn_type.cloned();
-    for param in &func.parameters {
-        let domain = current
-            .as_ref()
-            .and_then(|t| t.get::<Closure>())
-            .and_then(|(c, ())| lower_normal_form(&c.domain));
-        let shown_domain = domain.as_ref().map_or_else(|| "Any".to_owned(), shown);
-        parameters.push((param.name.clone(), shown_domain));
-        current = current
-            .as_ref()
-            .and_then(|t| t.get::<Closure>())
-            .zip(domain)
-            .and_then(|((c, ()), domain)| c.result_on(&domain).ok());
-    }
-    Some(EditorGraph {
-        nodes: Vec::new(),
-        parameters,
-        errors: Vec::new(),
-        findings: Vec::new(),
-        provided: None,
-        previews: Vec::new(),
-    })
-}
-
-fn eval_given_types(parsed: &Parsed) -> Vec<Term> {
-    parsed
-        .givens
-        .iter()
-        .map(|g| evaluate(&g.type_of, &[]).unwrap_or_else(|_| num_type(1)))
+/// What each place of the program is, where the check reached it.
+fn previews(parsed: &Parsed, types: &Seen) -> Vec<(Span, Preview)> {
+    let seen = types.iter();
+    seen.filter_map(|(place, value)| Some((parsed.span(*place)?, Preview::of(value))))
         .collect()
 }
 
-/// Evaluates the checked type of each top-level `Program::Define` in order.
-fn definition_types(program: &Program, given_types: &[Term]) -> Vec<Term> {
-    let mut env = given_types.to_vec();
+/// The parameters of a function written as `func`, each with the type it takes, read off the
+/// function's checked type.
+fn inner_graph(func: &OutlineFunction, fn_type: Option<&Value>) -> EditorGraph {
+    let mut parameters = Vec::new();
+    let mut current = fn_type.cloned();
+    for param in &func.parameters {
+        let function = current.map(|value| value.sure().clone());
+        let function = function.filter(Value::is_function);
+        let domain = function.as_ref().map(|function| shown(&function.domain()));
+        parameters.push((
+            param.name.clone(),
+            domain.unwrap_or_else(|| "Any".to_owned()),
+        ));
+        current = function.as_ref().and_then(result_type);
+    }
+    EditorGraph {
+        parameters,
+        ..EditorGraph::default()
+    }
+}
+
+/// The checked type of each top-level definition, in order: what the check saw at the place
+/// of its value. `None` for one the check did not reach.
+fn definition_types(program: &Program, types: &Seen) -> Vec<Option<Value>> {
     let mut out = Vec::new();
     let mut current = program;
     while let Program::Define { value, body, .. } = current {
-        let checked = check(value, &env);
-        let ty = checked.type_of_result.unwrap_or_else(|| num_type(1));
-        env.push(ty.clone());
-        out.push(ty);
+        out.push(match value.as_ref() {
+            Program::At(place, _) => types.get(&place.0).cloned(),
+            _ => None,
+        });
         current = body;
     }
     out
 }
 
-fn to_node_finding(finding: &Finding, parsed: &Parsed, source: &str) -> NodeFinding {
+fn to_node_finding(finding: &Finding, parsed: &Parsed) -> NodeFinding {
     let span = finding.place.and_then(|p| parsed.span(p));
     NodeFinding {
-        severity: finding.severity(),
-        kind: finding.kind.clone(),
-        message: message(
-            &finding.kind,
-            finding.misfit.as_ref(),
-            Some((source, parsed)),
-        ),
+        severity: severity(finding.kind),
+        kind: finding.kind,
+        message: message(finding.kind, finding.misfit.as_ref(), Ran::OnTypes),
         span,
     }
 }
@@ -236,6 +201,6 @@ fn take_findings(findings: &mut Vec<NodeFinding>, span: &Span) -> Vec<NodeFindin
 }
 
 /// A checked type, as people read one.
-fn shown(term: &Term) -> String {
-    print_type(term)
+fn shown(type_of: &Value) -> String {
+    print_type(type_of)
 }

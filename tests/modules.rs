@@ -1,15 +1,18 @@
 //! Modules: files using files through a host, by label; files with givens as functions; givens
 //! by label; unknown modules, cycles, evaluation once and the cache by content; native modules'
-//! builtins and definitions, and a native definition that fails; the hint naming the module that
+//! values and definitions, and a native definition that fails; the hint naming the module that
 //! provides an unbound name; a program split into a module and its user has the value of the
 //! program in one file; `std` checked through a host.
 
 use nagelfluh::{
     host::{Host, ModuleError},
-    kernel::{FindingKind, Severity},
     native::{Member, NativeModule},
-    parse::{Supply, SyntaxError, core_environment, evaluate_parsed, parse_file, print},
+    parse::{
+        Severity, Supply, SyntaxError, core_environment, evaluate_parsed, parse_file, print,
+        severity,
+    },
 };
+use nagelfluh_core::findings::FindingKind;
 use proptest::prelude::*;
 
 mod support;
@@ -23,10 +26,10 @@ fn run(host: &Host, source: &str) -> Result<(String, Vec<FindingKind>), Vec<Synt
     let errors = ran
         .findings
         .iter()
-        .filter(|f| f.severity() == Severity::Error)
-        .map(|f| f.kind.clone())
+        .filter(|f| severity(f.kind) == Severity::Error)
+        .map(|f| f.kind)
         .collect();
-    Ok((ran.value.map_or("stopped".into(), |v| print(&v)), errors))
+    Ok((print(&ran.value), errors))
 }
 
 fn value(host: &Host, source: &str) -> String {
@@ -46,7 +49,7 @@ fn check_errors(host: &Host, source: &str) -> Vec<FindingKind> {
     checked
         .findings
         .into_iter()
-        .filter(|f| f.severity() == Severity::Error)
+        .filter(|f| severity(f.kind) == Severity::Error)
         .map(|f| f.kind)
         .collect()
 }
@@ -74,9 +77,7 @@ fn a_private_definition_is_not_a_member() {
     assert_eq!(value(&host, "use m;\nprovide m.a"), "3");
     let (_, errors) = run(&host, "use m;\nprovide m.hidden").unwrap();
     assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, FindingKind::LabelMissing)),
+        errors.iter().any(|e| matches!(e, FindingKind::NoSuchBox)),
         "{errors:?}"
     );
 }
@@ -103,7 +104,9 @@ fn a_file_with_givens_is_a_function_of_the_record_of_them() {
     ] {
         let (_, errors) = run(&host, wrong).unwrap();
         assert!(
-            errors.iter().any(|e| matches!(e, FindingKind::NothingFits)),
+            errors
+                .iter()
+                .any(|e| matches!(e, FindingKind::ArgumentDropped)),
             "{wrong}: {errors:?}"
         );
     }
@@ -203,7 +206,7 @@ fn an_unchanged_module_is_not_loaded_again_and_a_changed_one_is() {
     assert_eq!(host.loads(), loads + 2, "m and a, which uses it");
 }
 
-/// A native module: a builtin, `twice`, and a definition over it, `four`.
+/// A native module: a function of the host, `twice`, and a definition over it, `four`.
 fn dummy() -> NativeModule {
     NativeModule {
         name: "dummy".into(),
@@ -214,9 +217,9 @@ fn dummy() -> NativeModule {
     }
 }
 
-/// A native module's members are its builtins and its definitions, in order.
+/// A native module's members are its values and its definitions, in order.
 #[test]
-fn a_native_module_offers_its_builtins_and_definitions() {
+fn a_native_module_offers_its_values_and_definitions() {
     let host = Host::new().with_native(dummy());
     assert_eq!(value(&host, "use dummy;\nprovide dummy.twice 1.5"), "3");
     assert_eq!(value(&host, "use dummy;\nprovide dummy.four"), "4");

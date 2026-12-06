@@ -7,25 +7,29 @@
 //! statement := ("private" | "intrinsic")? name "=" term ";"
 //! term      := statement* ascribed
 //! ascribed  := sum ("::" sum)?
-//! sum       := tuple ("|" tuple)*
+//! sum       := meet ("|" meet)*
+//! meet      := tuple ("&" tuple)*
 //! tuple     := element ("," element)*
 //! element   := name ":" arrow | arrow
 //! arrow     := add ("->" arrow)?
 //! add       := mul (("+" | "-") mul)*
 //! mul       := unary (("*" | "/") unary | "*")*
-//! unary     := "-" unary | "lift" unary | app
+//! unary     := "-" unary | "lift" unary | "lower" unary | app
 //! app       := proj proj*
 //! proj      := primary ("." index)*
-//! index     := nat | name ("@" nat)?
-//! primary   := atom ("@" nat)? | name ("@" nat)? | "!" | "(" ")" | "(" term ")" | "{" term? "}"
-//!            | "given" proj | lambda
+//! index     := nat | name
+//! primary   := atom level? | name level? | "!" | "(" ")" | "(" term ")" | "{" term? "}"
+//!            | "given" proj | lambda | "μ" name "." body
 //! atom      := number | text | "#" name
+//! level     := "@" "-"? nat
 //! lambda    := name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
 //! body      := statement* sum
 //! ```
 //!
-//! After a dot `0.1` is two indices. Knows tokens; nothing of programs or the kernel. Over 300
-//! lines: one grammar and the syntax tree it builds.
+//! After a dot `0.1` is two indices. `unbox a` and `fold f a` are written as applications; the
+//! names are the formers' (`resolve.rs`). The spelling and the binding are the SPEC's "How a
+//! term is written". Knows tokens; nothing of programs or the core. Over 300 lines: one grammar
+//! and the syntax tree it builds.
 
 use std::{borrow::Cow, ops::Range};
 
@@ -34,6 +38,9 @@ use chumsky::{input::ValueInput, prelude::*, recovery::skip_until};
 use super::{REPETITION, lex::Token};
 
 pub type Span = Range<usize>;
+
+/// The level a name, a number or a text is written on.
+pub type Level = i64;
 
 /// The environment names the operators apply, with their spelling and binding (higher binds
 /// tighter); `-a` is `NEGATION a` and binds as `UNARY_BINDING`.
@@ -95,16 +102,19 @@ pub struct Provided<'s> {
 pub enum Ast<'s> {
     /// A number, its level, written `@n` after it when not 0, how it is written, and where,
     /// without the level.
-    Number(f64, u32, Cow<'s, str>, Span),
+    Number(f64, Level, Cow<'s, str>, Span),
     /// A text, its escapes resolved, its level, and where it is written, without the level.
-    Text(String, u32, Span),
+    Text(String, Level, Span),
     Name(&'s str, Span),
     /// `name@n`: one of the core's families of atoms on level n.
-    Levelled(&'s str, u32, Span),
+    Levelled(&'s str, Level, Span),
     /// `#name`, or `#name@n` with a level.
-    Bare(&'s str, u32),
+    Bare(&'s str, Level),
     Boxed(Box<Ast<'s>>),
     Lift(Box<Ast<'s>>),
+    Lower(Box<Ast<'s>>),
+    /// `μ name. body`, the span of the whole.
+    Mu(&'s str, Box<Ast<'s>>, Span),
     Given(Box<Ast<'s>>, Span),
     /// The value of the module named so, from `use name;`; the span is the name's. Of
     /// `native use name;` the module's native side, whatever file is served under the name.
@@ -124,13 +134,15 @@ pub enum Ast<'s> {
     /// the operator's.
     Operator(&'static str, Span, Vec<Ast<'s>>),
     Project(Box<Ast<'s>>, usize, Span),
-    /// `t.l`, or `t.l@n` with a level.
-    Get(Box<Ast<'s>>, &'s str, Option<u32>, Span),
+    /// `t.l`
+    Get(Box<Ast<'s>>, &'s str, Span),
     /// `l: e`, and whether it is written in parentheses of its own.
     Field(&'s str, Box<Ast<'s>>, Span, bool),
     /// The parts, and whether they are written in parentheses.
     Tuple(Vec<Ast<'s>>, bool),
     Sum(Vec<Ast<'s>>),
+    /// `a & b`
+    Meet(Vec<Ast<'s>>),
     Define(Box<Statement<'s>>, Box<Ast<'s>>),
 }
 
@@ -138,7 +150,7 @@ pub enum Ast<'s> {
 #[derive(Clone)]
 enum Step<'s> {
     Positions(Vec<usize>),
-    Label(&'s str, Option<u32>),
+    Label(&'s str),
 }
 
 /// The term and statement parsers, sharing their recursion.
@@ -302,9 +314,17 @@ where
         .then(sum.clone().map_with(|domain, e| (domain, span(e))))
         .delimited_by(just(Token::Open), just(Token::Close));
 
-    // Every atom written out may be followed by `@n`, its level.
-    let level = just(Token::At)
-        .ignore_then(natural)
+    // Every atom written out may be followed by `@n`, its level; `@-n` is below level 0.
+    let level_number = just(Token::Minus)
+        .or_not()
+        .then(natural)
+        .map(|(below, n)| match below {
+            Some(_) => -Level::from(n),
+            None => Level::from(n),
+        });
+    let written_level = just(Token::At).ignore_then(level_number);
+    let level = written_level
+        .clone()
         .or_not()
         .map(Option::unwrap_or_default);
     let number = select! { Token::Number(n) => n }
@@ -352,19 +372,24 @@ where
             arrow: true,
             domain_span: Some(at),
         });
-    let lambda =
-        name.then_ignore(just(Token::FatArrow))
-            .then(body)
-            .map_with(|(parameter, body), e| Ast::Lambda {
-                parameter,
-                domain: None,
-                body: Box::new(body),
-                span: span(e),
-                arrow: false,
-                domain_span: None,
-            });
+    let lambda = name
+        .then_ignore(just(Token::FatArrow))
+        .then(body.clone())
+        .map_with(|(parameter, body), e| Ast::Lambda {
+            parameter,
+            domain: None,
+            body: Box::new(body),
+            span: span(e),
+            arrow: false,
+            domain_span: None,
+        });
+    let recursive_type = just(Token::Mu)
+        .ignore_then(name)
+        .then_ignore(just(Token::Dot))
+        .then(body.clone())
+        .map_with(|(name, body), e| Ast::Mu(name, Box::new(body), span(e)));
     let named = name
-        .then(just(Token::At).ignore_then(natural).or_not())
+        .then(written_level.or_not())
         .map_with(|(n, level), e| match level {
             None => Ast::Name(n, span(e)),
             Some(level) => Ast::Levelled(n, level, span(e)),
@@ -391,6 +416,7 @@ where
             typed_lambda,
             dependent_arrow,
             lambda,
+            recursive_type,
             named,
             unit,
             paren,
@@ -402,11 +428,7 @@ where
     let positions = select! { Token::Number(n) => n }
         .try_map(|n: &str, span| positions(n).ok_or_else(|| natural_expected(span)))
         .labelled("position");
-    let index = choice((
-        positions.map(Step::Positions),
-        name.then(just(Token::At).ignore_then(natural).or_not())
-            .map(|(label, level)| Step::Label(label, level)),
-    ));
+    let index = choice((positions.map(Step::Positions), name.map(Step::Label)));
     proj.define(
         primary
             .foldl_with(
@@ -415,7 +437,7 @@ where
                     Step::Positions(all) => all
                         .into_iter()
                         .fold(t, |t, i| Ast::Project(Box::new(t), i, span(e))),
-                    Step::Label(label, level) => Ast::Get(Box::new(t), label, level, span(e)),
+                    Step::Label(label) => Ast::Get(Box::new(t), label, span(e)),
                 },
             )
             .boxed(),
@@ -433,8 +455,11 @@ where
                 .then(unary.clone())
                 .map(|((name, at), a)| Ast::Operator(name, at, vec![a])),
             just(Token::Lift)
-                .ignore_then(unary)
+                .ignore_then(unary.clone())
                 .map(|a| Ast::Lift(Box::new(a))),
+            just(Token::Lower)
+                .ignore_then(unary)
+                .map(|a| Ast::Lower(Box::new(a))),
             app,
         ))
     })
@@ -495,9 +520,13 @@ where
         .at_least(1)
         .collect::<Vec<_>>()
         .map(|parts| one_or(parts, |parts| Ast::Tuple(parts, false)));
+    let meet = tuple
+        .separated_by(just(Token::Ampersand))
+        .at_least(1)
+        .collect::<Vec<_>>()
+        .map(|parts| one_or(parts, Ast::Meet));
     sum.define(
-        tuple
-            .separated_by(just(Token::Bar))
+        meet.separated_by(just(Token::Bar))
             .at_least(1)
             .collect::<Vec<_>>()
             .map(|parts| one_or(parts, Ast::Sum))

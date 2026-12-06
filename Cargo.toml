@@ -6,42 +6,6 @@ autotests = false
 autoexamples = false
 
 [[test]]
-name = "semiring"
-path = "tests/semiring.rs"
-
-[[test]]
-name = "levels"
-path = "tests/levels.rs"
-
-[[test]]
-name = "boxes"
-path = "tests/boxes.rs"
-
-[[test]]
-name = "universes"
-path = "tests/universes.rs"
-
-[[test]]
-name = "functions"
-path = "tests/functions.rs"
-
-[[test]]
-name = "closed"
-path = "tests/closed.rs"
-
-[[test]]
-name = "fitting"
-path = "tests/fitting.rs"
-
-[[test]]
-name = "beside"
-path = "tests/beside.rs"
-
-[[test]]
-name = "check"
-path = "tests/check.rs"
-
-[[test]]
 name = "arithmetic"
 path = "tests/arithmetic.rs"
 
@@ -62,10 +26,6 @@ name = "editor"
 path = "tests/editor.rs"
 
 [[test]]
-name = "instances"
-path = "tests/instances.rs"
-
-[[test]]
 name = "single"
 path = "tests/single.rs"
 
@@ -82,6 +42,7 @@ name = "benchmark"
 path = "tests/benchmark.rs"
 
 [dependencies]
+nagelfluh-core = { path = "core" }
 ariadne = "0.6.0"
 blake3 = "1"
 chumsky = "0.14.2"

@@ -4,9 +4,12 @@
 
 use nagelfluh::{
     host::Host,
-    kernel::{Literal, Number, number},
-    parse::{Supply, core_environment, evaluate_parsed, parse_file},
+    parse::{Supply, core_environment, evaluate_parsed, parse_file, print},
 };
+
+mod support;
+
+use support::number;
 
 /// The times the expressions are evaluated at.
 const TIMES: [f32; 4] = [0.0, 0.37, 1.9, 61.25];
@@ -39,17 +42,14 @@ fn folded_arithmetic_is_its_f32_value_bit_for_bit() {
         let source = format!("use math;\nin = given (t: Num);\nprovide {expression}");
         let parsed = parse_file(&source, &core_environment(), &host).unwrap();
         for time in TIMES {
-            let time_value = number(f64::from(time), 0);
+            let time_value = number(f64::from(time));
             let ran = evaluate_parsed(&parsed, Supply::Values(&[time_value])).unwrap();
-            let value = ran
-                .value
-                .unwrap_or_else(|| panic!("{expression}: no value"));
-            let got = value.get::<Literal<Number>>().unwrap().0.value.0;
+            assert!(ran.findings.is_empty(), "{expression}: {:?}", ran.findings);
             let want = f64::from(want(time));
             assert_eq!(
-                got.to_bits(),
-                want.to_bits(),
-                "{expression} at {time}: {got} want {want}"
+                print(&ran.value),
+                want.to_string(),
+                "{expression} at {time}"
             );
         }
     }

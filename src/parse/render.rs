@@ -1,41 +1,63 @@
-//! Errors and findings as text for a terminal, rendered with ariadne at their spans.
+//! Errors and findings as text for a terminal, rendered with ariadne at their spans. A finding
+//! of the core is a drop [25]; this file says each in words.
 
 use ariadne::{Label, Report, ReportKind, Source};
-
-use crate::kernel::{Finding, FindingKind, Misfit, Severity};
+use nagelfluh_core::findings::{Finding, FindingKind, Misfit};
 
 use super::{Parsed, Span, SyntaxError, print_cut, print_type};
 
-/// The most characters of a term a message shows; a longer one is cut.
+/// The most characters of a value a message shows; a longer one is cut.
 const MAX_SHOWN: usize = 80;
 
-/// A finding in a few words, and what did not fit when it is told.
-/// With `written`, the source and its program, a domain written in it is said as written.
-pub fn message(
-    kind: &FindingKind,
-    misfit: Option<&Misfit>,
-    written: Option<(&str, &Parsed)>,
-) -> String {
+/// How much a finding matters to whoever reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Severity {
+    /// Something is dropped: a type error.
+    Error,
+    /// Nothing is dropped, and the result is known less well than it could be.
+    Warning,
+}
+
+/// A drop is an error; a fold that did not settle is a warning.
+pub fn severity(kind: FindingKind) -> Severity {
+    match kind {
+        FindingKind::FoldNotSettled => Severity::Warning,
+        FindingKind::ArgumentDropped
+        | FindingKind::ResultDropped
+        | FindingKind::DoesNotFit
+        | FindingKind::NotAFunction
+        | FindingKind::NotData
+        | FindingKind::NoSuchBox
+        | FindingKind::PastTheEnd => Severity::Error,
+    }
+}
+
+/// How the run that found something was made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ran {
+    /// On values: what did not fit is a value, and what it met is on its level.
+    OnValues,
+    /// On types, one level up: both are types.
+    OnTypes,
+}
+
+/// A finding in a few words, and what did not fit what when it is told.
+pub fn message(kind: FindingKind, misfit: Option<&Misfit>, ran: Ran) -> String {
     let words = words(kind);
     let Some(misfit) = misfit else {
-        return words;
+        return words.to_owned();
     };
-    let left = match misfit.left_is_type {
-        true => cut(&print_type(&misfit.left), MAX_SHOWN),
-        false => print_cut(&misfit.left, MAX_SHOWN),
+    let (value, to) = match ran {
+        Ran::OnValues => (
+            print_cut(&misfit.value, MAX_SHOWN),
+            cut(&print_type(&misfit.to.shifted(1)), MAX_SHOWN),
+        ),
+        Ran::OnTypes => (
+            cut(&print_type(&misfit.value), MAX_SHOWN),
+            cut(&print_type(&misfit.to), MAX_SHOWN),
+        ),
     };
-    let as_written = written
-        .zip(misfit.domain_written_at)
-        .and_then(|((source, parsed), at)| {
-            let span = parsed.span(at)?;
-            let words: Vec<&str> = source.get(span)?.split_whitespace().collect();
-            Some(cut(&words.join(" "), MAX_SHOWN))
-        });
-    let domain = as_written.or_else(|| misfit.domain.as_ref().map(|d| print_cut(d, MAX_SHOWN)));
-    match domain {
-        Some(domain) => format!("{words}: {left} does not fit {domain}"),
-        None => format!("{words}: {left}"),
-    }
+    format!("{words}: {value} does not fit {to}")
 }
 
 /// `text` cut to `most` characters, marked with `…` when cut.
@@ -46,30 +68,17 @@ fn cut(text: &str, most: usize) -> String {
     }
 }
 
-fn words(kind: &FindingKind) -> String {
-    let fixed = match kind {
-        FindingKind::NothingFits => "nothing fits",
-        FindingKind::PartDropped => "part dropped",
-        FindingKind::CannotTell => "fit not known",
+fn words(kind: FindingKind) -> &'static str {
+    match kind {
+        FindingKind::ArgumentDropped => "argument dropped",
+        FindingKind::ResultDropped => "result dropped",
+        FindingKind::DoesNotFit => "does not fit",
         FindingKind::NotAFunction => "not a function",
-        FindingKind::NoCut => "no cut fits",
-        FindingKind::LabelMissing => "label missing",
-        FindingKind::LabelMissingInSome => "label missing in some",
+        FindingKind::NotData => "not data",
+        FindingKind::NoSuchBox => "no such box",
         FindingKind::PastTheEnd => "past the end",
-        FindingKind::PastTheEndOfSome => "past the end of some",
-        FindingKind::CannotCheck => "not checked here",
-        FindingKind::MixedLevels => "numbers on more than one level",
-        FindingKind::CountNotANumber => "count not a number",
-        FindingKind::CountNotWhole => "count not a whole number of at least 0",
-        FindingKind::TooManySteps { limit } => return format!("count above {limit}"),
-        FindingKind::StepWidens => "state type not stable",
-        FindingKind::WrongWidths { name, widths } => {
-            let widths: Vec<String> = widths.iter().map(usize::to_string).collect();
-            return format!("{name} takes no numbers of widths {}", widths.join(", "));
-        }
-        FindingKind::Stopped(error) => return error.to_string(),
-    };
-    fixed.to_owned()
+        FindingKind::FoldNotSettled => "fold not settled",
+    }
 }
 
 /// Syntax errors of `source`.
@@ -81,23 +90,21 @@ pub fn render_errors(source: &str, errors: &[SyntaxError]) -> String {
 }
 
 /// Findings of a run of `parsed`, parsed from `source`.
-pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding]) -> String {
+pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding], ran: Ran) -> String {
     let reports = findings.iter().map(|finding| {
-        let kind = match finding.severity() {
+        let kind = match severity(finding.kind) {
             Severity::Error => ReportKind::Error,
             Severity::Warning => ReportKind::Warning,
-            Severity::Note => ReportKind::Advice,
         };
         let span = finding
             .place
             .and_then(|place| parsed.span(place))
             .unwrap_or(0..source.len());
-        let text = message(
-            &finding.kind,
-            finding.misfit.as_ref(),
-            Some((source, parsed)),
-        );
-        (kind, span, text)
+        (
+            kind,
+            span,
+            message(finding.kind, finding.misfit.as_ref(), ran),
+        )
     });
     render(source, reports)
 }

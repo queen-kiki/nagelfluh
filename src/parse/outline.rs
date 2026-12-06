@@ -192,7 +192,7 @@ impl Writer<'_> {
         }
         let head_span = match head {
             Ast::Name(_, span) => span.clone(),
-            Ast::Get(inside, _, None, span) if matches!(**inside, Ast::Name(..)) => span.clone(),
+            Ast::Get(inside, _, span) if matches!(**inside, Ast::Name(..)) => span.clone(),
             _ => return None,
         };
         let mut before = head_span.end;
@@ -414,13 +414,15 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         | Ast::Use(..) => Vec::new(),
         Ast::Boxed(a)
         | Ast::Lift(a)
+        | Ast::Lower(a)
+        | Ast::Mu(_, a, _)
         | Ast::Given(a, _)
         | Ast::Project(a, _, _)
-        | Ast::Get(a, _, _, _)
+        | Ast::Get(a, _, _)
         | Ast::Field(_, a, _, _) => vec![a],
         Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
         Ast::Apply(a, b, _) => vec![a, b],
-        Ast::Operator(_, _, parts) | Ast::Tuple(parts, _) | Ast::Sum(parts) => {
+        Ast::Operator(_, _, parts) | Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => {
             parts.iter().collect()
         }
         Ast::Define(statement, body) => vec![&statement.value, body],
@@ -452,6 +454,7 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
             }
             under(parameter, body, bound, into);
         }
+        Ast::Mu(name, body, _) => under(name, body, bound, into),
         Ast::Define(statement, body) => {
             free_names(&statement.value, bound, into);
             under(statement.name, body, bound, into);
@@ -509,6 +512,11 @@ fn reached(ast: &Ast, name: &str, into: &mut Vec<Span>) {
                 reached(body, name, into);
             }
         }
+        Ast::Mu(bound, body, _) => {
+            if *bound != name {
+                reached(body, name, into);
+            }
+        }
         Ast::Define(statement, body) => {
             reached(&statement.value, name, into);
             if statement.name != name {
@@ -545,7 +553,9 @@ fn names_written(source: &str) -> Vec<(String, Span)> {
         let Token::Name(name) = token else {
             continue;
         };
-        let after_dot = position > 0 && tokens[position - 1].0 == Token::Dot;
+        // The dot of `μ T.` ends the binder; what follows it is no label.
+        let binder_dot = position > 2 && tokens[position - 3].0 == Token::Mu;
+        let after_dot = position > 0 && tokens[position - 1].0 == Token::Dot && !binder_dot;
         let label = tokens.get(position + 1).map(|(t, _)| t) == Some(&Token::Colon);
         if !after_dot && !label {
             names.push(((*name).to_owned(), at.clone()));

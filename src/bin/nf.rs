@@ -7,12 +7,12 @@ use std::{error::Error, path::Path};
 
 use nagelfluh::{
     host::Host,
-    kernel::Term,
     parse::{
-        Environment, Line, Parsed, Supply, core_environment, evaluate_parsed, format_file,
+        Environment, Line, Parsed, Ran, Supply, core_environment, evaluate_parsed, format_file,
         parse_file, parse_line, parse_term, print, print_type, render_errors, render_findings,
     },
 };
+use nagelfluh_core::value::Value;
 use rustyline::{DefaultEditor, error::ReadlineError};
 
 const HISTORY_FILE: &str = ".nagelfluh_history";
@@ -114,19 +114,23 @@ fn answer(line: &str, environment: &mut Environment) {
 
 /// Runs `parsed`, prints its value, a type as people read one, and its findings, and returns
 /// the value.
-fn show(source: &str, parsed: &Parsed, supply: Supply) -> Option<Term> {
-    let types = matches!(supply, Supply::Types);
+fn show(source: &str, parsed: &Parsed, supply: Supply) -> Option<Value> {
+    let ran = match supply {
+        Supply::Types => Ran::OnTypes,
+        Supply::Values(_) => Ran::OnValues,
+    };
     match evaluate_parsed(parsed, supply) {
-        Ok(ran) => {
-            if let Some(value) = &ran.value {
-                let printed = match types {
-                    true => print_type(value),
-                    false => print(value),
-                };
-                println!("{printed}");
-            }
-            eprint!("{}", render_findings(source, parsed, &ran.findings));
-            ran.value
+        Ok(outcome) => {
+            let printed = match ran {
+                Ran::OnTypes => print_type(&outcome.value),
+                Ran::OnValues => print(&outcome.value),
+            };
+            println!("{printed}");
+            eprint!(
+                "{}",
+                render_findings(source, parsed, &outcome.findings, ran)
+            );
+            Some(outcome.value)
         }
         Err(error) => {
             eprintln!("{error}");

@@ -7,12 +7,14 @@
 //! Comments are kept where they stand between statements, between the parts of a tuple or a
 //! sum, and at the end of such a line; a statement with a comment anywhere else is kept as it
 //! is written, so nothing written is lost. One blank line is kept where there was any.
+//!
+//! Over 300 lines: one printer, a rule per construct of the syntax.
 
 use chumsky::Parser;
 
 use super::{
     REPETITION, SyntaxError,
-    grammar::{self, ASCRIBED, Ast, BINARY, File, NEGATION, Provided, Qualifier, Statement},
+    grammar::{self, ASCRIBED, Ast, BINARY, File, Level, NEGATION, Provided, Qualifier, Statement},
     input,
     layout::{Doc, cat, flat, group, nest, render, text},
     lex::{Token, quoted, with_comments},
@@ -47,9 +49,94 @@ pub fn format_term(source: &str, width: usize) -> Result<String, Vec<SyntaxError
     Ok(render(&doc, width))
 }
 
+/// `source`, the text of a value written with more parentheses than it needs, laid out to
+/// `width` with those it needs: a tuple keeps its own only as a part of a sum or a meet.
+/// `None` when the text is not a term.
+pub(super) fn format_value(source: &str, width: usize) -> Option<String> {
+    let opens = |byte: &u8| matches!(byte, b'(' | b'{' | b':' | b'=' | b'.');
+    let nesting = source.bytes().filter(opens).count();
+    if nesting > MAX_LAID_OUT_NESTING {
+        return None;
+    }
+    // The parser and the layout go as deep as the text nests, on a stack of their own.
+    stacker::grow((nesting + 1) * STACK_PER_NESTING, || {
+        let ast = grammar::term_grammar()
+            .parse(input(source))
+            .into_result()
+            .ok()?;
+        Some(written(&as_needed(ast, false), width))
+    })
+}
+
+/// The most brackets, labels and binders a printed value may have and still be laid out; a
+/// value with more is left as it is written, with every parenthesis.
+const MAX_LAID_OUT_NESTING: usize = 8192;
+
+/// The stack one level of nesting may take to be parsed and laid out.
+const STACK_PER_NESTING: usize = 64 * 1024;
+
+/// `ast` with the parentheses of its tuples and labels left to precedence, except those of a
+/// tuple that is a part of a sum or a meet when `part` says this one is. Over 60 lines: one
+/// arm per construct.
+fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
+    #[allow(clippy::boxed_local)] // a part of a tree is a box; taking it so keeps each arm short
+    fn inside<'s>(ast: Box<Ast<'s>>) -> Box<Ast<'s>> {
+        Box::new(as_needed(*ast, false))
+    }
+    fn each<'s>(parts: Vec<Ast<'s>>, part: bool) -> Vec<Ast<'s>> {
+        parts.into_iter().map(|p| as_needed(p, part)).collect()
+    }
+    nagelfluh_core::deep(|| match ast {
+        Ast::Number(..)
+        | Ast::Text(..)
+        | Ast::Name(..)
+        | Ast::Levelled(..)
+        | Ast::Bare(..)
+        | Ast::Use(..) => ast,
+        Ast::Boxed(a) => Ast::Boxed(inside(a)),
+        Ast::Lift(a) => Ast::Lift(inside(a)),
+        Ast::Lower(a) => Ast::Lower(inside(a)),
+        Ast::Mu(name, body, span) => Ast::Mu(name, inside(body), span),
+        Ast::Given(a, span) => Ast::Given(inside(a), span),
+        Ast::Lambda {
+            parameter,
+            domain,
+            body,
+            span,
+            arrow,
+            domain_span,
+        } => Ast::Lambda {
+            parameter,
+            domain: domain.map(inside),
+            body: inside(body),
+            span,
+            arrow,
+            domain_span,
+        },
+        Ast::Apply(function, argument, span) => {
+            Ast::Apply(inside(function), inside(argument), span)
+        }
+        Ast::Operator(name, span, operands) => Ast::Operator(name, span, each(operands, false)),
+        Ast::Project(a, position, span) => Ast::Project(inside(a), position, span),
+        Ast::Get(a, label, span) => Ast::Get(inside(a), label, span),
+        Ast::Field(label, content, span, _) => Ast::Field(label, inside(content), span, false),
+        Ast::Tuple(parts, written) => {
+            let keeps = written && part && parts.len() > 1;
+            Ast::Tuple(each(parts, false), keeps)
+        }
+        Ast::Sum(parts) => Ast::Sum(each(parts, true)),
+        Ast::Meet(parts) => Ast::Meet(each(parts, true)),
+        Ast::Define(statement, body) => {
+            let mut statement = *statement;
+            statement.value = as_needed(statement.value, false);
+            Ast::Define(Box::new(statement), inside(body))
+        }
+    })
+}
+
 /// `ast`, which has no source and so no comments, laid out to `width`; the statements of a
 /// body share a line where they fit.
-pub(super) fn written(ast: &Ast, width: usize) -> String {
+fn written(ast: &Ast, width: usize) -> String {
     let mut printer = Printer::new("");
     printer.between = Doc::Line;
     let doc = printer.body(ast, At::TOP);
@@ -59,15 +146,16 @@ pub(super) fn written(ast: &Ast, width: usize) -> String {
 /// How loosely a construct binds, loosest first, as in the grammar.
 const TOP: u8 = 0;
 const SUM: u8 = 1;
-const TUPLE: u8 = 2;
-const ELEMENT: u8 = 3;
-const ARROW: u8 = 4;
-const ADD: u8 = 5;
-const MUL: u8 = 6;
-const UNARY: u8 = 7;
-const APP: u8 = 8;
-const PROJ: u8 = 9;
-const PRIMARY: u8 = 10;
+const MEET: u8 = 2;
+const TUPLE: u8 = 3;
+const ELEMENT: u8 = 4;
+const ARROW: u8 = 5;
+const ADD: u8 = 6;
+const MUL: u8 = 7;
+const UNARY: u8 = 8;
+const APP: u8 = 9;
+const PROJ: u8 = 10;
+const PRIMARY: u8 = 11;
 
 /// Where a term is written: the loosest construct it may be without parentheses, and whether
 /// nothing of its own level follows it, which a function, whose body reaches to the right as
@@ -358,6 +446,14 @@ impl<'s> Printer<'s> {
             Ast::Use(name, _, _) => text(*name),
             Ast::Boxed(inside) => self.boxed(inside),
             Ast::Lift(inside) => cat([text("lift "), self.term(inside, At::new(UNARY, at.open))]),
+            Ast::Lower(inside) => cat([text("lower "), self.term(inside, At::new(UNARY, at.open))]),
+            Ast::Mu(name, body, _) => {
+                let body = self.body(body, At::new(SUM, at.open));
+                group(cat([
+                    text(format!("μ {name}.")),
+                    nest(INDENT, cat([Doc::Line, body])),
+                ]))
+            }
             Ast::Given(inside, _) => {
                 cat([text("given "), self.term(inside, At::new(PROJ, at.open))])
             }
@@ -377,10 +473,9 @@ impl<'s> Printer<'s> {
                 self.term(inside, At::new(PROJ, false)),
                 text(format!(".{position}")),
             ]),
-            Ast::Get(inside, label, level, _) => {
-                let level = level.map(at_level).unwrap_or_default();
+            Ast::Get(inside, label, _) => {
                 let inside = self.term(inside, At::new(PROJ, false));
-                cat([inside, text(format!(".{label}{level}"))])
+                cat([inside, text(format!(".{label}"))])
             }
             Ast::Field(label, content, _, written) => {
                 let open = at.open || *written;
@@ -400,7 +495,8 @@ impl<'s> Printer<'s> {
             }
             Ast::Tuple(parts, false) => group(self.parts(parts)),
             Ast::Sum(parts) if parts.is_empty() => text("!"),
-            Ast::Sum(parts) => self.sum(parts, at),
+            Ast::Sum(parts) => self.joined(parts, "| ", MEET, at),
+            Ast::Meet(parts) => self.joined(parts, "& ", TUPLE, at),
             Ast::Define(..) => self.body(ast, at),
         }
     }
@@ -422,11 +518,13 @@ impl<'s> Printer<'s> {
         cat(docs)
     }
 
-    fn sum(&mut self, parts: &[Ast], at: At) -> Doc {
+    /// The parts of a sum or a meet, each after its `sign` on a line of its own when they do
+    /// not fit on one; a part binds at least as tightly as `level`.
+    fn joined(&mut self, parts: &[Ast], sign: &'static str, level: u8, at: At) -> Doc {
         let mut docs = Vec::new();
         for (n, part) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
-            let part_doc = |printer: &mut Self| printer.term(part, At::new(TUPLE, last && at.open));
+            let part_doc = |printer: &mut Self| printer.term(part, At::new(level, last && at.open));
             if n == 0 {
                 docs.push(part_doc(self));
                 continue;
@@ -435,7 +533,7 @@ impl<'s> Printer<'s> {
             docs.extend(trailing);
             docs.push(Doc::Line);
             docs.extend(leading);
-            docs.push(text("| "));
+            docs.push(text(sign));
             docs.push(part_doc(self));
         }
         group(cat(docs))
@@ -627,7 +725,7 @@ fn bracketed(open: &str, inside: Doc, close: &str) -> Doc {
     ]))
 }
 
-fn at_level(level: u32) -> String {
+fn at_level(level: Level) -> String {
     match level {
         0 => String::new(),
         level => format!("@{level}"),
@@ -635,7 +733,7 @@ fn at_level(level: u32) -> String {
 }
 
 /// The type `T` when `function` is the one `e :: T` applies.
-fn ascribed_type<'a, 's>(function: &'a Ast<'s>) -> Option<&'a Ast<'s>> {
+pub(super) fn ascribed_type<'a, 's>(function: &'a Ast<'s>) -> Option<&'a Ast<'s>> {
     match function {
         Ast::Lambda {
             parameter,
@@ -674,7 +772,7 @@ fn needs_parentheses(ast: &Ast, at: At) -> bool {
             arrow: true,
             ..
         } if !parameter.is_empty() => at.level > ARROW,
-        Ast::Define(..) => at.level > SUM || !at.open,
+        Ast::Define(..) | Ast::Mu(..) => at.level > SUM || !at.open,
         ast => level_of(ast) < at.level,
     }
 }
@@ -693,12 +791,14 @@ fn level_of(ast: &Ast) -> u8 {
                 _ => MUL,
             },
         },
-        Ast::Lift(_) => UNARY,
+        Ast::Lift(_) | Ast::Lower(_) => UNARY,
+        Ast::Mu(..) => ARROW,
         Ast::Project(..) | Ast::Get(..) => PROJ,
         Ast::Field(.., true) | Ast::Tuple(_, true) => PRIMARY,
         Ast::Tuple(parts, false) if !parts.is_empty() => TUPLE,
         Ast::Field(..) => ELEMENT,
         Ast::Sum(parts) if parts.len() > 1 => SUM,
+        Ast::Meet(_) => MEET,
         Ast::Define(..) => TOP,
         _ => PRIMARY,
     }
@@ -713,6 +813,7 @@ fn start(ast: &Ast) -> Option<usize> {
         | Ast::Use(_, span, _)
         | Ast::Given(_, span)
         | Ast::Field(_, _, span, _)
+        | Ast::Mu(_, _, span)
         | Ast::Lambda { span, .. } => Some(span.start),
         Ast::Apply(function, argument, _) => match ascribed_type(function) {
             Some(_) => start(argument),
@@ -724,8 +825,8 @@ fn start(ast: &Ast) -> Option<usize> {
             [] => None,
         },
         Ast::Project(inside, ..) | Ast::Get(inside, ..) => start(inside),
-        Ast::Tuple(parts, _) | Ast::Sum(parts) => parts.first().and_then(start),
+        Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => parts.first().and_then(start),
         Ast::Define(statement, _) => Some(statement.whole.start),
-        Ast::Bare(..) | Ast::Boxed(_) | Ast::Lift(_) => None,
+        Ast::Bare(..) | Ast::Boxed(_) | Ast::Lift(_) | Ast::Lower(_) => None,
     }
 }

@@ -3,19 +3,15 @@
 
 use nagelfluh::{
     host::Host,
-    kernel::{Literal, Number, get, named, number, same},
     language::Document,
-    parse::{Supply, core_environment, evaluate_parsed, parse_file},
+    parse::{Supply, core_environment, evaluate_parsed, parse_file, print},
 };
 
-const SOURCE: &str = include_str!("benchmarks/kinematics.nf");
+mod support;
 
-fn number_value(term: &nagelfluh::kernel::Term) -> f64 {
-    let (lit, ()) = term
-        .get::<Literal<Number>>()
-        .unwrap_or_else(|| panic!("expected number literal, got {term}"));
-    lit.value.0
-}
+use support::number;
+
+const SOURCE: &str = include_str!("benchmarks/kinematics.nf");
 
 #[test]
 fn kinematics_evaluates_and_checks() {
@@ -31,24 +27,17 @@ fn kinematics_evaluates_and_checks() {
     );
 
     // Evaluate on concrete inputs: pos = 1.5, vel = 2.0.
-    let ran = evaluate_parsed(&parsed, Supply::Values(&[number(1.5, 0), number(2.0, 0)]))
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[number(1.5), number(2.0)]))
         .expect("evaluation succeeds");
     assert!(
         ran.findings.is_empty(),
         "unexpected runtime findings: {:?}",
         ran.findings
     );
-    let value = ran.value.expect("value produced");
-
-    let x = get(&value, "x").unwrap();
-    let v = get(&value, "v").unwrap();
-    let tag = get(&value, "tag").unwrap();
-    let lifted = get(&value, "lifted").unwrap();
-
-    assert_eq!(number_value(&x), 14.875);
-    assert_eq!(number_value(&v), 2.0625);
-    assert!(same(&tag, &named("ok", 0)), "tag was {tag}");
-    assert!(same(&lifted, &named("ok", 1)), "lifted was {lifted}");
+    assert_eq!(
+        print(&ran.value),
+        "x: 14.875, v: 2.0625, tag: #ok, lifted: #ok@1"
+    );
 }
 
 #[test]

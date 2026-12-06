@@ -1,6 +1,6 @@
 //! The tokens of the surface syntax, lexed by logos. `//` starts a comment, a token of its own
-//! to the end of the line, which the parser does not see and the formatter keeps; `↦` is `=>`
-//! and `→` is `->`. A number is kept as written: after a dot, `0.1` is two indices. Knows
+//! to the end of the line, which the parser does not see and the formatter keeps; `↦` is `=>`,
+//! `→` is `->` and `mu` is `μ`. A number is kept as written: after a dot, `0.1` is two indices. Knows
 //! nothing of the grammar.
 
 use std::fmt::{self, Display, Formatter};
@@ -22,6 +22,11 @@ pub enum Token<'s> {
     Name(&'s str),
     #[token("lift")]
     Lift,
+    #[token("lower")]
+    Lower,
+    #[token("μ")]
+    #[token("mu")]
+    Mu,
     #[token("given")]
     Given,
     #[token("provide")]
@@ -56,6 +61,8 @@ pub enum Token<'s> {
     Semicolon,
     #[token("|")]
     Bar,
+    #[token("&")]
+    Ampersand,
     #[token(",")]
     Comma,
     #[token(".")]
@@ -125,6 +132,8 @@ impl Display for Token<'_> {
             Token::Number(n) | Token::Name(n) | Token::Comment(n) => return f.write_str(n),
             Token::Text(t) => return write!(f, "{t:?}"),
             Token::Lift => "lift",
+            Token::Lower => "lower",
+            Token::Mu => "μ",
             Token::Given => "given",
             Token::Provide => "provide",
             Token::Use => "use",
@@ -141,6 +150,7 @@ impl Display for Token<'_> {
             Token::Assign => "=",
             Token::Semicolon => ";",
             Token::Bar => "|",
+            Token::Ampersand => "&",
             Token::Comma => ",",
             Token::Dot => ".",
             Token::Plus => "+",

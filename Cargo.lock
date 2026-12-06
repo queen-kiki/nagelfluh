@@ -424,6 +424,7 @@ dependencies = [
  "logos",
  "lsp-server",
  "lsp-types",
+ "nagelfluh-core",
  "proptest",
  "rustyline",
  "serde",
