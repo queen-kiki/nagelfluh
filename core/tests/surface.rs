@@ -50,6 +50,10 @@ fn types_print_by_their_names() {
 struct Add;
 
 impl Operation for Add {
+    fn name(&self) -> &str {
+        "add"
+    }
+
     fn apply(&self, arguments: &[Data]) -> Result<Data, DataError> {
         let numbers = |data: &Data| -> Result<Option<Vec<f64>>, DataError> {
             let Some(tuples) = data.tuples(16)? else {
@@ -97,7 +101,7 @@ fn a_host_adds_an_operation_on_data() {
 #[test]
 fn an_operation_is_checked_one_level_up() {
     let program = add(var(0), constant(number(2.0)));
-    let checked = check(&program, &[num(1)]).unwrap();
+    let checked = check(&program, &[of_type(num(1))]).unwrap();
     assert_eq!(checked.findings, []);
     assert!(checked.value.data_part().same(&num(1)).unwrap());
 }

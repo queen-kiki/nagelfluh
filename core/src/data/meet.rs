@@ -15,8 +15,11 @@ use crate::deep::deep;
 impl Data {
     /// `a & b`: the tuples in both.
     pub fn meet(&self, other: &Data) -> Result<Data, DataError> {
-        if self == other {
+        if other.known_as_anything() || self == other {
             return Ok(self.clone());
+        }
+        if self.known_as_anything() {
+            return Ok(other.clone());
         }
         let (mine, theirs) = (self.forced()?, other.forced()?);
         let mut shared = Vec::new();

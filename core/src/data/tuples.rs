@@ -1,6 +1,8 @@
 //! Single tuples: the points of data. Data of finitely many tuples can be listed, which is how
 //! `fold` walks a value, and a single tuple can be asked of any data.
 
+use std::sync::Arc;
+
 use super::{
     DataError,
     atoms::{Atoms, Label},
@@ -14,7 +16,8 @@ use crate::deep::deep;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Atom {
     Leaf(Leaf),
-    Box(Label, Tuple),
+    /// What the box holds is shared: a copy of a box is not a copy of all that is in it.
+    Box(Label, Arc<[Atom]>),
 }
 
 /// One flat tuple of atoms.
@@ -114,7 +117,7 @@ fn atoms_of(atoms: &Atoms, limit: usize) -> Result<Option<Vec<Atom>>, DataError>
         found.extend(
             contents
                 .into_iter()
-                .map(|content| Atom::Box(label.clone(), content)),
+                .map(|content| Atom::Box(label.clone(), content.into())),
         );
     }
     Ok(Some(found))

@@ -1,5 +1,6 @@
-//! Programs: terms still to be run (Lean: `Term`). The formers are the closed list of the
-//! language, so a program is an enum. Knows data only as constants, and nothing of values.
+//! Programs: terms still to be run [22.1]. The formers are the closed list of the language, so
+//! a program is an enum. Knows data only as constants, and nothing of values. Over 300 lines:
+//! the formers, and one arm per former in each walk over them.
 
 use std::{
     fmt::{self, Debug, Formatter},
@@ -15,7 +16,7 @@ pub struct Place(pub u32);
 
 /// How a program was written, kept for reporting where: equality ignores it, so programs that
 /// differ only in it are the same program.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Written<T>(pub T);
 
 impl<T> PartialEq for Written<T> {
@@ -42,8 +43,17 @@ impl Drop for Program {
 
 /// An operation on data that a host adds, such as `+`. Bigger arguments give a bigger result.
 pub trait Operation: Debug + Send + Sync {
+    /// What the operation is called, for whoever writes a program out.
+    fn name(&self) -> &str;
+
     /// The result for these arguments, all on level 0.
     fn apply(&self, arguments: &[Data]) -> Result<Data, DataError>;
+
+    /// Whether the operation has a result for every combination of these arguments, all on
+    /// level 0. Where it has none the arguments are dropped, and the run says so.
+    fn takes_all(&self, _arguments: &[Data]) -> Result<bool, DataError> {
+        Ok(true)
+    }
 }
 
 /// An operation of a host. Two are equal when they are one instance.
@@ -73,7 +83,11 @@ pub enum Program {
     Tuple(Arc<Program>, Arc<Program>),
     /// `a | b`
     Sum(Arc<Program>, Arc<Program>),
-    /// `e & T`: the part of `value` that fits `to`. `e :: T` is this with `T` one level down.
+    /// `a & b`: what both hold [1.8]. A function met with a function type is the function
+    /// restricted to it [14.12]. Nothing is dropped: a meet asks, it does not claim.
+    Meet(Arc<Program>, Arc<Program>),
+    /// `e :: T`, with `to` on the level of `value`: the part of `value` that fits `to`
+    /// [24.7]. What does not fit is dropped [25.4].
     Fit {
         value: Arc<Program>,
         to: Arc<Program>,
@@ -111,15 +125,20 @@ pub enum Program {
         level: Level,
         arguments: Vec<Program>,
     },
-    /// `μ T. description`: `Variable(0)` in the description is the type itself.
-    Recursive(Arc<Program>),
+    /// `μ T. description`: `Variable(0)` in the description is the type itself [16.1].
+    Recursive {
+        name: Written<Arc<str>>,
+        description: Arc<Program>,
+    },
     /// `x = value; body`
     Define {
+        name: Written<Arc<str>>,
         value: Arc<Program>,
         body: Arc<Program>,
     },
     /// `(x :: T) => body`, with the domain on the level of `x`.
     Lambda {
+        parameter: Written<Arc<str>>,
         domain: Arc<Program>,
         body: Arc<Program>,
     },
@@ -148,21 +167,22 @@ impl Program {
         let mut take = |part: &mut Arc<Program>| into.push(std::mem::replace(part, LEAF.clone()));
         match self {
             Program::Variable(_) | Program::Constant(_) => {}
-            Program::Tuple(first, second) | Program::Sum(first, second) => {
-                take(first);
-                take(second);
-            }
-            Program::Fit {
+            Program::Tuple(first, second)
+            | Program::Sum(first, second)
+            | Program::Meet(first, second)
+            | Program::Fit {
                 value: first,
                 to: second,
             }
             | Program::Define {
                 value: first,
                 body: second,
+                ..
             }
             | Program::Lambda {
                 domain: first,
                 body: second,
+                ..
             }
             | Program::Arrow {
                 from: first,
@@ -187,7 +207,10 @@ impl Program {
             | Program::Project { of: inside, .. }
             | Program::Many(inside)
             | Program::Moved { of: inside, .. }
-            | Program::Recursive(inside)
+            | Program::Recursive {
+                description: inside,
+                ..
+            }
             | Program::At(_, inside) => take(inside),
             Program::Operate { arguments, .. } => {
                 into.extend(std::mem::take(arguments).into_iter().map(Arc::new));
@@ -195,76 +218,140 @@ impl Program {
         }
     }
 
-    /// The program moved `by` levels: every constant and every operation in it moved. Checking
-    /// runs a program one level up (Lean: `Term.shift`).
+    /// The same former around each part as `part` gives it. Over 60 lines: one arm per former.
+    fn rebuilt(&self, part: &impl Fn(&Program) -> Program) -> Program {
+        let of = |program: &Arc<Program>| Arc::new(part(program));
+        match self {
+            Program::Variable(index) => Program::Variable(*index),
+            Program::Constant(data) => Program::Constant(data.clone()),
+            Program::Tuple(first, second) => Program::Tuple(of(first), of(second)),
+            Program::Sum(first, second) => Program::Sum(of(first), of(second)),
+            Program::Meet(first, second) => Program::Meet(of(first), of(second)),
+            Program::Fit { value, to } => Program::Fit {
+                value: of(value),
+                to: of(to),
+            },
+            Program::Boxed { label, content } => Program::Boxed {
+                label: label.clone(),
+                content: of(content),
+            },
+            Program::Unbox { label, of: inside } => Program::Unbox {
+                label: label.clone(),
+                of: of(inside),
+            },
+            Program::Get { label, of: inside } => Program::Get {
+                label: label.clone(),
+                of: of(inside),
+            },
+            Program::Project { index, of: inside } => Program::Project {
+                index: *index,
+                of: of(inside),
+            },
+            Program::Many(inside) => Program::Many(of(inside)),
+            Program::Moved { by, of: inside } => Program::Moved {
+                by: *by,
+                of: of(inside),
+            },
+            Program::Operate {
+                operator,
+                level,
+                arguments,
+            } => Program::Operate {
+                operator: operator.clone(),
+                level: *level,
+                arguments: arguments.iter().map(part).collect(),
+            },
+            Program::Recursive { name, description } => Program::Recursive {
+                name: name.clone(),
+                description: of(description),
+            },
+            Program::Define { name, value, body } => Program::Define {
+                name: name.clone(),
+                value: of(value),
+                body: of(body),
+            },
+            Program::Lambda {
+                parameter,
+                domain,
+                body,
+            } => Program::Lambda {
+                parameter: parameter.clone(),
+                domain: of(domain),
+                body: of(body),
+            },
+            Program::Arrow { from, to } => Program::Arrow {
+                from: of(from),
+                to: of(to),
+            },
+            Program::Apply { function, argument } => Program::Apply {
+                function: of(function),
+                argument: of(argument),
+            },
+            Program::Fold {
+                function,
+                of: inside,
+            } => Program::Fold {
+                function: of(function),
+                of: of(inside),
+            },
+            Program::At(place, inside) => Program::At(*place, of(inside)),
+        }
+    }
+
+    /// The program moved `by` levels: every constant and every operation in it moved [22.10].
+    /// Checking runs a program one level up [28.6].
     pub fn shifted(&self, by: Level) -> Program {
-        crate::deep::deep(|| {
-            let moved = |program: &Arc<Program>| Arc::new(program.shifted(by));
-            match self {
-                Program::Variable(index) => Program::Variable(*index),
-                Program::Constant(data) => Program::Constant(data.shifted(by)),
-                Program::Tuple(first, second) => Program::Tuple(moved(first), moved(second)),
-                Program::Sum(first, second) => Program::Sum(moved(first), moved(second)),
-                Program::Fit { value, to } => Program::Fit {
-                    value: moved(value),
-                    to: moved(to),
-                },
-                Program::Boxed { label, content } => Program::Boxed {
-                    label: label.clone(),
-                    content: moved(content),
-                },
-                Program::Unbox { label, of } => Program::Unbox {
-                    label: label.clone(),
-                    of: moved(of),
-                },
-                Program::Get { label, of } => Program::Get {
-                    label: label.clone(),
-                    of: moved(of),
-                },
-                Program::Project { index, of } => Program::Project {
-                    index: *index,
-                    of: moved(of),
-                },
-                Program::Many(of) => Program::Many(moved(of)),
-                Program::Moved { by: already, of } => Program::Moved {
-                    by: *already,
-                    of: moved(of),
-                },
-                Program::Operate {
-                    operator,
-                    level,
-                    arguments,
-                } => Program::Operate {
-                    operator: operator.clone(),
-                    level: level + by,
-                    arguments: arguments
-                        .iter()
-                        .map(|argument| argument.shifted(by))
-                        .collect(),
-                },
-                Program::Recursive(description) => Program::Recursive(moved(description)),
-                Program::Define { value, body } => Program::Define {
-                    value: moved(value),
-                    body: moved(body),
-                },
-                Program::Lambda { domain, body } => Program::Lambda {
-                    domain: moved(domain),
-                    body: moved(body),
-                },
-                Program::Arrow { from, to } => Program::Arrow {
-                    from: moved(from),
-                    to: moved(to),
-                },
-                Program::Apply { function, argument } => Program::Apply {
-                    function: moved(function),
-                    argument: moved(argument),
-                },
-                Program::Fold { function, of } => Program::Fold {
-                    function: moved(function),
-                    of: moved(of),
-                },
-                Program::At(place, inside) => Program::At(*place, moved(inside)),
-            }
+        crate::deep::deep(|| match self {
+            Program::Constant(data) => Program::Constant(data.shifted(by)),
+            Program::Operate {
+                operator,
+                level,
+                arguments,
+            } => Program::Operate {
+                operator: operator.clone(),
+                level: level + by,
+                arguments: arguments
+                    .iter()
+                    .map(|argument| argument.shifted(by))
+                    .collect(),
+            },
+            other => other.rebuilt(&|part| part.shifted(by)),
+        })
+    }
+
+    /// The program with every variable bound `from` or more binders out bound `by` further
+    /// out: room for `by` new binders around it, inside the nearest `from`.
+    pub fn raised(&self, from: usize, by: usize) -> Program {
+        let raised = |part: &Arc<Program>, from| Arc::new(part.raised(from, by));
+        crate::deep::deep(|| match self {
+            Program::Variable(index) if *index >= from => Program::Variable(index + by),
+            Program::Recursive { name, description } => Program::Recursive {
+                name: name.clone(),
+                description: raised(description, from + 1),
+            },
+            Program::Define { name, value, body } => Program::Define {
+                name: name.clone(),
+                value: raised(value, from),
+                body: raised(body, from + 1),
+            },
+            Program::Lambda {
+                parameter,
+                domain,
+                body,
+            } => Program::Lambda {
+                parameter: parameter.clone(),
+                domain: raised(domain, from),
+                body: raised(body, from + 1),
+            },
+            other => other.rebuilt(&|part| part.raised(from, by)),
+        })
+    }
+
+    /// The program without its places: what it finds is then found at the place around it.
+    pub fn without_places(&self) -> Program {
+        crate::deep::deep(|| match self {
+            Program::At(_, inside) => inside.without_places(),
+            other => other.rebuilt(&|part| part.without_places()),
         })
     }
 }

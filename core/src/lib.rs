@@ -9,3 +9,5 @@ pub mod findings;
 pub mod program;
 pub mod run;
 pub mod value;
+
+pub use deep::deep;

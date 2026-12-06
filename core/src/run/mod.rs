@@ -1,20 +1,23 @@
-//! Running a program (Lean: `Eval`, `Apply`, `Run`, `Res`, `Drops`): `run` on the values of its
-//! givens, `check` one level up on their types. Both are one evaluator; a check differs only in
-//! that its givens are bounded. Here: the entry points and the rule of each former.
-//! Application is `apply.rs`, `fold` is `fold.rs`, the places where a value can be dropped
-//! `sites.rs`.
+//! Running a program [24], [25]: `run` on the values of its givens, `check` one level up on
+//! their types. Both are one evaluator; a check differs only in that its givens are bounded.
+//! Here: the entry points and the rule of each former. Application is `apply.rs`, `fold` is
+//! `fold.rs`, the places where a value can be dropped `sites.rs`. Over 300 lines: the four
+//! entry points and one arm per former.
 
 mod apply;
 mod fold;
 mod sites;
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{
     data::{Data, DataError},
     deep::deep,
     findings::{Finding, FindingKind, Misfit},
-    program::{Place, Program},
+    program::{Place, Program, Written},
     value::{Closure, Environment, Value, fit, lost},
 };
 
@@ -39,25 +42,49 @@ pub struct Outcome {
     pub findings: Vec<Finding>,
 }
 
-/// Runs `program` on its givens, outermost first: `Variable(0)` is the last.
-pub fn run(program: &Program, givens: &[Value]) -> Result<Outcome, EvalError> {
-    let environment = givens.iter().fold(Environment::default(), |rest, given| {
-        rest.with(given.clone())
-    });
-    let mut runner = Runner::default();
-    let value = runner.eval(program, &environment)?;
-    Ok(Outcome {
-        value,
-        findings: runner.findings,
-    })
+/// What a check is given for a variable [20.10].
+#[derive(PartialEq, Clone, Debug)]
+pub enum Given {
+    /// Its value: the check keeps it known.
+    Value(Value),
+    /// Its type: the check knows it as some value of that type.
+    Type(Value),
 }
 
-/// Checks `program` against the types of its givens: runs it one level up, each given some
-/// value within its type. With no finding, no run on values of these types has one, and the
-/// value bounds the lift of every such run's (Lean: `check_one_level_up`).
-pub fn check(program: &Program, types: &[Data]) -> Result<Outcome, EvalError> {
-    let givens: Vec<Value> = types.iter().cloned().map(Value::within).collect();
-    run(&program.shifted(1), &givens)
+/// The value each place had: the alternatives of all the times it was reached.
+pub type Seen = BTreeMap<Place, Value>;
+
+/// Runs `program` on its givens, outermost first: `Variable(0)` is the last.
+pub fn run(program: &Program, givens: &[Value]) -> Result<Outcome, EvalError> {
+    Ok(Runner::default().whole(program, givens)?.0)
+}
+
+/// `run`, and the value at each place.
+pub fn run_seen(program: &Program, givens: &[Value]) -> Result<(Outcome, Seen), EvalError> {
+    Runner::seeing(false).whole(program, givens)
+}
+
+/// Checks `program`: runs it one level up, each given its value one level up or some value of
+/// its type. With no finding, no run on values of these types has one, and the value bounds
+/// the lift of every such run's [28.6].
+pub fn check(program: &Program, givens: &[Given]) -> Result<Outcome, EvalError> {
+    Ok(Runner::default()
+        .whole(&program.shifted(1), &one_level_up(givens))?
+        .0)
+}
+
+/// `check`, and the value at each place. A function is also looked into where it is made, on
+/// some value of its domain, so that the places in it are seen; what that finds is not kept.
+pub fn check_seen(program: &Program, givens: &[Given]) -> Result<(Outcome, Seen), EvalError> {
+    Runner::seeing(true).whole(&program.shifted(1), &one_level_up(givens))
+}
+
+fn one_level_up(givens: &[Given]) -> Vec<Value> {
+    let given = |given: &Given| match given {
+        Given::Value(value) => value.shifted(1),
+        Given::Type(type_of) => type_of.bounded(),
+    };
+    givens.iter().map(given).collect()
 }
 
 /// One run: what it has found, where it is, how far it has come.
@@ -68,10 +95,41 @@ pub(crate) struct Runner {
     steps: usize,
     /// The folds of recursive types under way (`fold.rs`).
     folding: Vec<fold::Folding>,
+    /// The value at each place, when the run keeps them.
+    seen: Option<Seen>,
+    /// The bodies looked into where their function is made, by address; `None` when the run
+    /// does not look into functions.
+    looked_into: Option<BTreeSet<usize>>,
+    /// How many looks into a function the run is inside: findings there are not kept.
+    looking: usize,
 }
 
 impl Runner {
+    /// A run that keeps the value at each place, and looks into functions when asked.
+    fn seeing(into_functions: bool) -> Runner {
+        Runner {
+            seen: Some(Seen::new()),
+            looked_into: into_functions.then(BTreeSet::new),
+            ..Runner::default()
+        }
+    }
+
+    fn whole(mut self, program: &Program, givens: &[Value]) -> Result<(Outcome, Seen), EvalError> {
+        let environment = givens.iter().fold(Environment::default(), |rest, given| {
+            rest.with(given.clone())
+        });
+        let value = self.eval(program, &environment)?;
+        let outcome = Outcome {
+            value,
+            findings: self.findings,
+        };
+        Ok((outcome, self.seen.unwrap_or_default()))
+    }
+
     fn found(&mut self, kind: FindingKind, misfit: Option<Misfit>) {
+        if self.looking > 0 {
+            return;
+        }
         let finding = Finding {
             kind,
             place: self.place,
@@ -105,6 +163,10 @@ impl Runner {
             Program::Sum(first, second) => {
                 let first = self.eval(first, environment)?;
                 Ok(first.sum(self.eval(second, environment)?))
+            }
+            Program::Meet(first, second) => {
+                let first = self.eval(first, environment)?;
+                Ok(fit(&self.eval(second, environment)?, &first)?)
             }
             Program::Fit { value, to } => {
                 let (value, to) = (self.eval(value, environment)?, self.eval(to, environment)?);
@@ -156,29 +218,42 @@ impl Runner {
                     data.push(argument.shifted(-level));
                     known &= exactly;
                 }
+                if !operator.0.takes_all(&data)? {
+                    self.found(FindingKind::ArgumentDropped, None);
+                }
                 Ok(Value::Data {
                     data: operator.0.apply(&data)?.shifted(*level),
                     known,
                 })
             }
-            Program::Recursive(description) => {
+            Program::Recursive { name, description } => {
                 let (variable, itself) = Data::variable();
-                let described = self.eval(description, &environment.with(Value::known(itself)))?;
+                let inside = environment.with_named(name, Value::known(itself));
+                let described = self.eval(description, &inside)?;
                 let (description, known) = self.data_of(&described);
                 Ok(Value::Data {
                     data: Data::recursive(variable, &description)?,
                     known,
                 })
             }
-            Program::Define { value, body } => {
+            Program::Define { name, value, body } => {
                 let value = self.eval(value, environment)?;
-                self.eval(body, &environment.with(value))
+                self.eval(body, &environment.with_named(name, value))
             }
-            Program::Lambda { domain, body } => Ok(Value::Closure(Arc::new(Closure {
-                domain: self.eval(domain, environment)?,
-                body: body.clone(),
-                environment: environment.clone(),
-            }))),
+            Program::Lambda {
+                parameter,
+                domain,
+                body,
+            } => {
+                let closure = Closure {
+                    parameter: Written(parameter.0.clone()),
+                    domain: self.eval(domain, environment)?,
+                    body: body.clone(),
+                    environment: environment.clone(),
+                };
+                self.look_into(&closure);
+                Ok(Value::Closure(Arc::new(closure)))
+            }
             Program::Arrow { from, to } => Ok(Value::Arrow {
                 from: Arc::new(self.eval(from, environment)?),
                 to: Arc::new(self.eval(to, environment)?),
@@ -197,8 +272,35 @@ impl Runner {
                 let outside = self.place.replace(place.0);
                 let value = self.eval(inside, environment);
                 self.place = outside;
+                if let (Ok(value), Some(seen)) = (&value, &mut self.seen) {
+                    let so_far = seen.remove(&place.0);
+                    let all =
+                        so_far.map_or_else(|| value.clone(), |so_far| so_far.sum(value.clone()));
+                    seen.insert(place.0, all);
+                }
                 value
             }
         }
+    }
+
+    /// Runs the body of a function just made on some value of its domain, once per body, so
+    /// that the places in it are seen. Nothing it finds is kept, and a body that cannot be run
+    /// so is left unseen.
+    fn look_into(&mut self, closure: &Closure) {
+        let address = Arc::as_ptr(&closure.body) as usize;
+        let first_time = self
+            .looked_into
+            .as_mut()
+            .is_some_and(|looked_into| looked_into.insert(address));
+        if !first_time {
+            return;
+        }
+        let parameter = closure.domain.bounded();
+        self.looking += 1;
+        let inside = closure
+            .environment
+            .with_named(&closure.parameter, parameter);
+        let _ = self.eval(&closure.body, &inside);
+        self.looking -= 1;
     }
 }

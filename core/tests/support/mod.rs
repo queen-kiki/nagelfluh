@@ -66,7 +66,7 @@ fn atom() -> impl Strategy<Value = Atom> {
     leaf.prop_recursive(2, 6, 2, |inner| {
         let labels = prop::option::of(prop::sample::select(vec!["l", "m"]));
         (labels, prop::collection::vec(inner, 0..3))
-            .prop_map(|(label, content)| Atom::Box(label.map(Into::into), content))
+            .prop_map(|(label, content)| Atom::Box(label.map(Into::into), content.into()))
     })
 }
 
@@ -79,7 +79,17 @@ pub fn tuples() -> impl Strategy<Value = BTreeSet<Tuple>> {
 pub mod programs {
     use std::sync::Arc;
 
-    use nagelfluh_core::{data::Data, program::Program};
+    use nagelfluh_core::{
+        data::Data,
+        program::{Program, Written},
+        run::Given,
+        value::Value,
+    };
+
+    /// A given known only as some data within `type_of`.
+    pub fn of_type(type_of: Data) -> Given {
+        Given::Type(Value::known(type_of))
+    }
 
     pub fn constant(data: Data) -> Program {
         Program::Constant(data)
@@ -91,6 +101,7 @@ pub mod programs {
 
     pub fn lambda(domain: Program, body: Program) -> Program {
         Program::Lambda {
+            parameter: Written::default(),
             domain: Arc::new(domain),
             body: Arc::new(body),
         }
@@ -159,6 +170,7 @@ pub mod programs {
 
     pub fn define(value: Program, body: Program) -> Program {
         Program::Define {
+            name: Written::default(),
             value: Arc::new(value),
             body: Arc::new(body),
         }
@@ -172,6 +184,9 @@ pub mod programs {
     }
 
     pub fn recursive(description: Program) -> Program {
-        Program::Recursive(Arc::new(description))
+        Program::Recursive {
+            name: Written::default(),
+            description: Arc::new(description),
+        }
     }
 }

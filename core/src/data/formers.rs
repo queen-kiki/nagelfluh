@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{
     DataError,
     atoms::{Atoms, Label},
-    hedge::{Data, Item, Later, Place},
+    hedge::{Data, Item, Later, Name, Place},
     leaf::{Kind, Level},
     leaf_set::LeafSet,
 };
@@ -21,6 +21,15 @@ impl Data {
 
     /// `T*`: every run of atoms of `self`, which holds single atoms only.
     pub fn many(&self) -> Result<Data, DataError> {
+        // `Atom* = Any` [10.8]
+        let name = match self.known_as() {
+            Name::Atom => Name::Anything,
+            _ => Name::None,
+        };
+        Ok(self.runs()?.named(name))
+    }
+
+    fn runs(&self) -> Result<Data, DataError> {
         if self
             .alternatives()
             .iter()
@@ -41,6 +50,19 @@ impl Data {
 
     /// The data with every leaf moved `by` levels: `lift` is one level up.
     pub fn shifted(&self, by: Level) -> Data {
+        // `lift Any = Any`, `lift Atom = Atom` [10.14], `lift Atom@n = Atom@(n+1)` [10.15]
+        let name = match self.known_as() {
+            Name::Anything | Name::Atom => return self.clone(),
+            Name::AtomOn(level) => Name::AtomOn(level + by),
+            Name::Recursive(variable, description) => {
+                Name::Recursive(*variable, Arc::new(description.shifted(by)))
+            }
+            Name::None => Name::None,
+        };
+        self.moved(by).named(name)
+    }
+
+    fn moved(&self, by: Level) -> Data {
         deep(|| {
             let shift = |item: &Item| match item {
                 Item::Now(Place::One(atoms)) => Item::one(atoms.shifted(by)),
@@ -106,12 +128,12 @@ impl Data {
 
     /// `Atom@n`: every single atom on `level`: a leaf on it, or a box of atoms on it.
     pub fn atom_on(level: Level) -> Result<Data, DataError> {
-        Self::atom_of(LeafSet::on(level))
+        Ok(Self::atom_of(LeafSet::on(level))?.named(Name::AtomOn(level)))
     }
 
     /// `Atom`: every single atom.
     pub fn atom() -> Result<Data, DataError> {
-        Self::atom_of(LeafSet::every())
+        Ok(Self::atom_of(LeafSet::every())?.named(Name::Atom))
     }
 
     /// `Any`: every tuple.

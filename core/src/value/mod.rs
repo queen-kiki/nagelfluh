@@ -1,4 +1,4 @@
-//! Values (Lean: `Val`): data, known exactly or only bounded; records that hold functions;
+//! Values [22.2]: data, known exactly or only bounded; records that hold functions;
 //! alternatives; "or nothing"; and functions: closures, restricted functions and arrow types.
 //! Every value can be used as a type. Here: the type and what is asked of a value. Fitting is
 //! `fit.rs`, the formers `formers.rs`.
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::{
     data::{Data, DataError, Label},
-    program::Program,
+    program::{Program, Written},
 };
 
 pub use fit::{fit, lost};
@@ -43,6 +43,8 @@ pub enum Value {
 /// The value of a lambda: its domain, its body, and the values it was made among.
 #[derive(PartialEq, Clone, Debug)]
 pub struct Closure {
+    /// The name the parameter was written with.
+    pub parameter: Written<Arc<str>>,
     pub domain: Value,
     pub body: Arc<Program>,
     pub environment: Environment,
@@ -54,17 +56,34 @@ pub struct Environment(Option<Arc<Frame>>);
 
 #[derive(PartialEq, Debug)]
 struct Frame {
+    /// The name the variable was bound by; empty when it has none.
+    name: Written<Arc<str>>,
     value: Value,
     rest: Environment,
 }
 
 impl Environment {
-    /// The environment with `value` as its innermost variable.
+    /// The environment with `value` as its innermost variable, bound without a name.
     pub fn with(&self, value: Value) -> Environment {
+        self.with_named(&Written(Arc::from("")), value)
+    }
+
+    /// The environment with `value` as its innermost variable, bound by `name`.
+    pub fn with_named(&self, name: &Written<Arc<str>>, value: Value) -> Environment {
         Environment(Some(Arc::new(Frame {
+            name: name.clone(),
             value,
             rest: self.clone(),
         })))
+    }
+
+    /// The name the variable `index` binders out was bound by, when it has one.
+    pub fn name_of(&self, index: usize) -> Option<&str> {
+        let mut frame = self.0.as_ref()?;
+        for _ in 0..index {
+            frame = frame.rest.0.as_ref()?;
+        }
+        Some(&*frame.name.0).filter(|name| !name.is_empty())
     }
 
     /// The value of the variable `index` binders out.
@@ -109,6 +128,15 @@ impl Value {
             self,
             Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. }
         )
+    }
+
+    /// Whether a part of the value is a function.
+    pub fn has_function(&self) -> bool {
+        match self {
+            Value::Alternatives(first, second) => first.has_function() || second.has_function(),
+            Value::Maybe(inside) => inside.has_function(),
+            value => value.is_function(),
+        }
     }
 
     /// Whether every part of the value is known exactly.
@@ -191,6 +219,14 @@ impl Value {
         }
     }
 
+    /// The value when it is something: of a value that may be nothing, the value [25.7].
+    pub fn sure(&self) -> &Value {
+        match self {
+            Value::Maybe(inside) => inside.sure(),
+            value => value,
+        }
+    }
+
     /// What a function takes. For a function that may be nothing, that may be nothing too.
     pub fn domain(&self) -> Value {
         match self {
@@ -203,6 +239,26 @@ impl Value {
             Value::Maybe(inside) => Value::Maybe(Arc::new(inside.domain())),
             _ => Value::nothing(),
         }
+    }
+
+    /// Some value of this type: its data no longer known exactly, its functions as they are
+    /// [28.1].
+    pub fn bounded(&self) -> Value {
+        crate::deep::deep(|| match self {
+            Value::Data { data, .. } => Value::within(data.clone()),
+            Value::Pair(first, second) => {
+                Value::Pair(Arc::new(first.bounded()), Arc::new(second.bounded()))
+            }
+            Value::Box { label, content } => Value::Box {
+                label: label.clone(),
+                content: Arc::new(content.bounded()),
+            },
+            Value::Alternatives(first, second) => {
+                Value::Alternatives(Arc::new(first.bounded()), Arc::new(second.bounded()))
+            }
+            Value::Maybe(inside) => Value::Maybe(Arc::new(inside.bounded())),
+            Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. } => self.clone(),
+        })
     }
 
     /// The value, or nothing.

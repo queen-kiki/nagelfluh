@@ -8,9 +8,13 @@ use super::Value;
 use crate::data::{DataError, Label};
 
 impl Value {
-    /// `a | b`
+    /// `a | b`; `a | !` is `a` [2.6].
     pub fn sum(self, other: Value) -> Value {
+        let nothing =
+            |value: &Value| matches!(value, Value::Data { data, known: true } if data.is_nothing());
         match (self, other) {
+            (first, second) if nothing(&second) => first,
+            (first, second) if nothing(&first) => second,
             (
                 Value::Data { data, known },
                 Value::Data {
@@ -121,7 +125,7 @@ impl Value {
         })
     }
 
-    /// The value moved `by` levels (Lean: `shiftV`).
+    /// The value moved `by` levels [22.10].
     pub fn shifted(&self, by: crate::data::Level) -> Value {
         crate::deep::deep(|| {
             let moved = |value: &Arc<Value>| Arc::new(value.shifted(by));
@@ -156,6 +160,7 @@ impl Value {
 impl super::Closure {
     fn shifted(&self, by: crate::data::Level) -> super::Closure {
         super::Closure {
+            parameter: self.parameter.clone(),
             domain: self.domain.shifted(by),
             body: Arc::new(self.body.shifted(by)),
             environment: self.environment.shifted(by),
@@ -168,14 +173,15 @@ impl super::Environment {
         let mut values = Vec::new();
         let mut index = 0;
         while let Some(value) = self.lookup(index) {
-            values.push(value.shifted(by));
+            let name = crate::program::Written(Arc::from(self.name_of(index).unwrap_or("")));
+            values.push((name, value.shifted(by)));
             index += 1;
         }
         values
             .into_iter()
             .rev()
-            .fold(super::Environment::default(), |rest, value| {
-                rest.with(value)
+            .fold(super::Environment::default(), |rest, (name, value)| {
+                rest.with_named(&name, value)
             })
     }
 }

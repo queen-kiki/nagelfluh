@@ -125,14 +125,35 @@ impl Atoms {
     }
 
     pub fn union(&self, other: &Atoms) -> Atoms {
-        let boxes = self
-            .boxes
-            .combined(&other.boxes, |mine, theirs| Ok(Arc::new(mine.sum(theirs))));
+        if other.is_nothing() {
+            return self.clone();
+        }
+        if self.is_nothing() {
+            return other.clone();
+        }
+        // What two boxes of one label hold is summed; a side that holds nothing adds nothing,
+        // so nested data is not walked where only one side has it.
+        let summed = |mine: &Arc<Data>, theirs: &Arc<Data>| {
+            Ok(match (mine.is_nothing(), theirs.is_nothing()) {
+                (_, true) => mine.clone(),
+                (true, _) => theirs.clone(),
+                _ if Arc::ptr_eq(mine, theirs) => mine.clone(),
+                _ => Arc::new(crate::deep::deep(|| mine.sum(theirs))),
+            })
+        };
+        let boxes = self.boxes.combined(&other.boxes, summed);
         Atoms {
             leaves: self.leaves.union(&other.leaves),
             // `sum` cannot fail, so neither can this.
             boxes: boxes.unwrap_or_else(|_| self.boxes.clone()),
         }
+    }
+
+    /// What the boxes may hold, taken out; the set is left with boxes that hold nothing.
+    pub(super) fn take_contents(&mut self, into: &mut Vec<Arc<Data>>) {
+        into.extend(std::mem::take(&mut self.boxes.by_label).into_values());
+        let nothing = Arc::new(Data::nothing());
+        into.push(std::mem::replace(&mut self.boxes.others, nothing));
     }
 
     /// Whether `holds` is true of what every box may hold.

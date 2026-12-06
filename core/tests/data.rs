@@ -45,7 +45,7 @@ proptest! {
 
     #[test]
     fn a_box_is_one_box_around_each_tuple(a in tuples()) {
-        let expected: BTreeSet<Tuple> = a.iter().map(|tuple| vec![Atom::Box(label("l"), tuple.clone())]).collect();
+        let expected: BTreeSet<Tuple> = a.iter().map(|tuple| vec![Atom::Box(label("l"), tuple.clone().into())]).collect();
         let boxed = of_model(&a).boxed(label("l"));
         prop_assert_eq!(model(&boxed), expected);
         prop_assert_eq!(model(&boxed.unboxed(&label("l")).unwrap()), a);
@@ -125,10 +125,14 @@ fn leaf() -> Atom {
 fn a_recursive_type_holds_its_finite_trees() {
     let small = vec![Atom::Box(
         None,
-        vec![leaf(), Atom::Box(None, vec![leaf(), leaf()])],
+        vec![leaf(), Atom::Box(None, vec![leaf(), leaf()].into())].into(),
     )];
     assert!(tree().holds(&small).unwrap());
-    assert!(!tree().holds(&[Atom::Box(None, vec![leaf()])]).unwrap());
+    assert!(
+        !tree()
+            .holds(&[Atom::Box(None, vec![leaf()].into())])
+            .unwrap()
+    );
     assert!(!tree().holds(&[leaf(), leaf()]).unwrap());
 }
 
@@ -161,7 +165,7 @@ fn a_recursive_type_must_name_itself_inside_a_box() {
 fn what_two_recursive_types_share_is_worked_out_when_looked_at() {
     let shared = tree().meet(&Data::atom().unwrap()).unwrap();
     assert!(shared.same(&tree()).unwrap());
-    let small = vec![Atom::Box(None, vec![leaf(), leaf()])];
+    let small = vec![Atom::Box(None, vec![leaf(), leaf()].into())];
     assert!(shared.holds(&small).unwrap());
 }
 
@@ -177,4 +181,46 @@ fn a_label_selects_what_its_boxes_hold() {
             .same(&name("b").boxed(label("y")))
             .unwrap()
     );
+}
+
+#[test]
+fn the_types_known_by_a_name_print_by_it_and_keep_it_as_the_laws_say() {
+    let any = Data::anything().unwrap();
+    assert_eq!(any.to_string(), "Any");
+    assert_eq!(any.shifted(1).to_string(), "Any");
+    assert_eq!(Data::atom().unwrap().many().unwrap().to_string(), "Any");
+    assert_eq!(Data::atom_on(1).unwrap().shifted(1).to_string(), "Atom@2");
+    assert!(any.is_anything().unwrap());
+    assert!(!name("a").is_anything().unwrap());
+}
+
+#[test]
+fn a_recursive_type_prints_as_it_is_described() {
+    let (variable, itself) = Data::variable();
+    let description = name("leaf").sum(&itself.boxed(label("node")));
+    let tree = Data::recursive(variable, &description).unwrap();
+    assert_eq!(tree.to_string(), "μ T. #leaf | node: T");
+    assert_eq!(tree.shifted(1).to_string(), "μ T. #leaf@1 | node: T");
+}
+
+#[test]
+fn simplified_data_holds_the_same_tuples_without_an_alternative_another_holds() {
+    let narrow = tuple_of(&[name("a"), name("b")]);
+    let wide = tuple_of(&[sum_of(&[name("a"), name("c")]), name("b")]);
+    let both = narrow.sum(&wide).boxed(label("l"));
+    let simplified = both.simplified().unwrap();
+    assert!(simplified.same(&both).unwrap());
+    assert_eq!(simplified.to_string(), "l: ((#a | #c), #b)");
+}
+
+/// Data nested this deep is built, compared, asked and dropped without overflowing the stack.
+const DEEP: usize = 100_000;
+
+#[test]
+fn deeply_nested_data_is_built_asked_and_dropped() {
+    let deep = (0..DEEP).fold(Data::unit(), |inside, _| inside.boxed(label("s")));
+    assert!(!deep.holds_nothing().unwrap());
+    assert!(deep.within(&Data::anything().unwrap()).unwrap());
+    assert!(deep.meet(&Data::anything().unwrap()).unwrap() == deep);
+    assert!(deep.sum(&Data::nothing()) == deep);
 }

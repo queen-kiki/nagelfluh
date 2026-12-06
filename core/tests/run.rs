@@ -3,11 +3,13 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use nagelfluh_core::{
     data::Data,
     findings::FindingKind,
-    program::Program,
-    run::{Outcome, check, run},
+    program::{Place, Program, Written},
+    run::{Given, Outcome, check, check_seen, run, run_seen},
     value::Value,
 };
 use support::{label, name, num, number, programs::*, sum_of, tuple_of};
@@ -90,12 +92,9 @@ fn nothing_applied_drops_nothing() {
 }
 
 #[test]
-fn data_applied_drops_its_argument() {
+fn data_applied_is_not_a_function() {
     let ran = run(&apply(constant(name("f")), constant(name("a"))), &[]).unwrap();
-    assert_eq!(
-        kinds(&ran),
-        [FindingKind::NotAFunction, FindingKind::ArgumentDropped]
-    );
+    assert_eq!(kinds(&ran), [FindingKind::NotAFunction]);
 }
 
 #[test]
@@ -109,10 +108,7 @@ fn a_function_given_where_data_is_wanted_is_dropped() {
 fn a_pair_of_functions_is_not_a_function() {
     let pair = tuple(identity(name("a")), identity(name("a")));
     let ran = run(&apply(pair, constant(name("a"))), &[]).unwrap();
-    assert_eq!(
-        kinds(&ran),
-        [FindingKind::NotAFunction, FindingKind::ArgumentDropped]
-    );
+    assert_eq!(kinds(&ran), [FindingKind::NotAFunction]);
 }
 
 #[test]
@@ -150,7 +146,7 @@ fn reading_a_label_a_tuple_does_not_have_is_a_finding() {
 fn the_identity_checked_once_holds_for_every_value_of_the_type() {
     let fruit = sum_of(&[name("banana"), name("apple")]);
     let program = apply(identity(fruit.clone()), var(0));
-    let checked = check(&program, &[fruit.shifted(1)]).unwrap();
+    let checked = check(&program, &[of_type(fruit.shifted(1))]).unwrap();
     assert_eq!(kinds(&checked), []);
     same(&data(&checked), &fruit.shifted(1));
     let ran = run(&program, &[Value::known(name("apple"))]).unwrap();
@@ -161,7 +157,11 @@ fn the_identity_checked_once_holds_for_every_value_of_the_type() {
 fn a_check_finds_the_value_that_may_not_fit() {
     let fruit = sum_of(&[name("banana"), name("apple")]);
     let wider = fruit.sum(&name("stone"));
-    let checked = check(&apply(identity(fruit), var(0)), &[wider.shifted(1)]).unwrap();
+    let checked = check(
+        &apply(identity(fruit), var(0)),
+        &[of_type(wider.shifted(1))],
+    )
+    .unwrap();
     assert_eq!(kinds(&checked), [FindingKind::ArgumentDropped]);
 }
 
@@ -170,7 +170,7 @@ fn a_check_does_not_trust_a_type_it_does_not_know_exactly() {
     let takes_the_given = lambda(var(0), var(0));
     let checked = check(
         &apply(takes_the_given, constant(name("a"))),
-        &[name("a").shifted(1)],
+        &[of_type(name("a").shifted(1))],
     )
     .unwrap();
     assert_eq!(kinds(&checked), [FindingKind::ArgumentDropped]);
@@ -275,7 +275,7 @@ fn the_fold_of_a_recursive_type_settles_when_the_function_gives_a_type() {
     let to_node = lambda(constant(any_box), constant(name("node")));
     let program = fold(to_node, var(0));
     let tree_type = run(&tree(), &[]).unwrap().value.data_part();
-    let checked = check(&program, &[tree_type.shifted(1)]).unwrap();
+    let checked = check(&program, &[of_type(tree_type.shifted(1))]).unwrap();
     assert_eq!(kinds(&checked), []);
     same(
         &data(&checked),
@@ -291,6 +291,89 @@ fn the_fold_of_a_recursive_type_that_does_not_settle_is_some_data() {
     let any_box = Data::anything().unwrap().boxed(None);
     let open = lambda(constant(any_box), unbox(None, var(0)));
     let tree_type = run(&tree(), &[]).unwrap().value.data_part();
-    let checked = check(&fold(open, var(0)), &[tree_type.shifted(1)]).unwrap();
+    let checked = check(&fold(open, var(0)), &[of_type(tree_type.shifted(1))]).unwrap();
     assert_eq!(kinds(&checked), [FindingKind::FoldNotSettled]);
+}
+
+#[test]
+fn a_meet_asks_and_drops_nothing_where_an_ascription_claims() {
+    let both = sum_of(&[name("a"), name("b")]);
+    let meet = Program::Meet(
+        Arc::new(constant(both.clone())),
+        Arc::new(constant(name("a"))),
+    );
+    let ran = run(&meet, &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &name("a"));
+    let ran = run(&fit(constant(both), constant(name("a"))), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::DoesNotFit]);
+    same(&data(&ran), &name("a"));
+}
+
+#[test]
+fn a_function_of_two_arguments_checks_on_an_input() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let first = lambda(
+        constant(fruit.clone()),
+        lambda(constant(fruit.clone()), tuple(var(1), var(0))),
+    );
+    let program = apply(apply(first, var(0)), constant(name("apple")));
+    let checked = check(&program, &[of_type(fruit.shifted(1))]).unwrap();
+    assert_eq!(kinds(&checked), []);
+}
+
+#[test]
+fn a_check_keeps_a_given_value_known_and_forgets_a_given_type() {
+    let program = identity_applied_to_the_given();
+    let known = check(&program, &[Given::Value(Value::known(name("a")))]).unwrap();
+    assert!(known.value.is_known());
+    same(&data(&known), &name("a").shifted(1));
+    let forgotten = check(&program, &[of_type(name("a").shifted(1))]).unwrap();
+    assert!(!forgotten.value.is_known());
+}
+
+fn identity_applied_to_the_given() -> Program {
+    apply(identity(name("a")), var(0))
+}
+
+#[test]
+fn the_value_at_each_place_is_seen_and_a_function_is_looked_into() {
+    let at = |place: u32, program: Program| Program::At(Written(Place(place)), Arc::new(program));
+    let function = lambda(constant(name("a")), at(1, var(0)));
+    let program = define(at(0, function), constant(name("b")));
+    let (ran, seen) = run_seen(&program, &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    assert!(seen.contains_key(&Place(0)) && !seen.contains_key(&Place(1)));
+    let (checked, seen) = check_seen(&program, &[]).unwrap();
+    assert_eq!(kinds(&checked), []);
+    let inside = seen.get(&Place(1)).expect("the body is looked into");
+    assert!(!inside.is_known());
+    same(&inside.data_part(), &name("a").shifted(1));
+}
+
+#[test]
+fn a_program_without_places_finds_at_the_place_around_it() {
+    let at = |place: u32, program: Program| Program::At(Written(Place(place)), Arc::new(program));
+    let wrong = apply(identity(name("a")), constant(name("b")));
+    let inner = at(0, at(1, wrong));
+    let ran = run(&inner, &[]).unwrap();
+    assert_eq!(ran.findings[0].place, Some(Place(1)));
+    let Program::At(place, inside) = &inner else {
+        unreachable!()
+    };
+    let stripped = Program::At(*place, Arc::new(inside.without_places()));
+    let ran = run(&stripped, &[]).unwrap();
+    assert_eq!(ran.findings[0].place, Some(Place(0)));
+}
+
+#[test]
+fn a_program_raised_reads_the_same_variables_past_new_binders() {
+    let body = tuple(var(0), var(1));
+    let inside = define(constant(name("x")), body.raised(1, 1));
+    let ran = run(
+        &inside,
+        &[Value::known(name("far")), Value::known(name("new"))],
+    )
+    .unwrap();
+    same(&data(&ran), &tuple_of(&[name("x"), name("far")]));
 }

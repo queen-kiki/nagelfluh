@@ -8,7 +8,7 @@ use std::sync::{
 
 use super::{
     DataError,
-    hedge::{Data, Item, Later, MAX_ALTERNATIVES, Place, Sequence, Variable},
+    hedge::{Data, Item, Later, MAX_ALTERNATIVES, Name, Place, Sequence, Variable},
 };
 use crate::deep::deep;
 
@@ -28,8 +28,9 @@ impl Data {
         if description.names_outside_a_box(variable) {
             return Err(DataError::Unguarded);
         }
-        let layers = Later::Mu(variable, Arc::new(description.clone())).now()?;
-        Ok(layers)
+        let description = Arc::new(description.clone());
+        let layers = Later::Mu(variable, description.clone()).now()?;
+        Ok(layers.named(Name::Recursive(variable, description)))
     }
 
     /// Whether the description names the recursive type `variable` outside every box.
@@ -88,18 +89,6 @@ impl Data {
                     .map(|item| item.substituted(variable, by))
                     .collect()
             }))
-        })
-    }
-
-    /// Whether no part of the data waits, at any depth.
-    pub(super) fn is_plain(&self) -> bool {
-        deep(|| {
-            self.alternatives().iter().flatten().all(|item| match item {
-                Item::Later(_) => false,
-                Item::Now(Place::One(atoms) | Place::Many(atoms)) => {
-                    atoms.contents_all(Data::is_plain)
-                }
-            })
         })
     }
 }

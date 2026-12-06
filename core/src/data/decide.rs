@@ -25,10 +25,55 @@ impl Data {
         Ok(self.within(other)? && other.within(self)?)
     }
 
+    /// Whether the data is `Any`, as far as this can show it. Every tuple of data is in `Any`,
+    /// so this asks whether `Any` is within the data; data that is finite in depth is not.
+    pub fn is_anything(&self) -> Result<bool, DataError> {
+        if self.known_as_anything() || self.is_plain() {
+            return Ok(self.known_as_anything());
+        }
+        Data::anything()?.within(self)
+    }
+
+    /// The same tuples written shorter: without the alternatives that another alternative
+    /// holds whole, here and in every box. Data that is not finite in depth is as it is.
+    pub fn simplified(&self) -> Result<Data, DataError> {
+        if !self.is_plain() {
+            return Ok(self.clone());
+        }
+        deep(|| {
+            let inside = |place: Place| match place {
+                Place::One(atoms) => Place::One(atoms.with_contents(shorter)),
+                Place::Many(atoms) => Place::Many(atoms.with_contents(shorter)),
+            };
+            let simplify = |sequence: Sequence| sequence.into_iter().map(inside).collect();
+            let sequences: Vec<Sequence> = self.forced()?.into_iter().map(simplify).collect();
+            let mut kept: Vec<Sequence> = Vec::new();
+            for (at, sequence) in sequences.iter().enumerate() {
+                let mut held_by_another = false;
+                for (other_at, other) in sequences.iter().enumerate() {
+                    // Of two alternatives that hold each other the first is kept.
+                    let held = other_at != at
+                        && Deciding::default().covers(other, sequence)?
+                        && (other_at < at || !Deciding::default().covers(sequence, other)?);
+                    held_by_another |= held;
+                }
+                if !held_by_another {
+                    kept.push(sequence.clone());
+                }
+            }
+            Ok(Data::from_sequences(kept))
+        })
+    }
+
     /// Whether the data holds no tuple. Exact.
     pub fn holds_nothing(&self) -> Result<bool, DataError> {
         Ok(!Deciding::default().inhabited(self)?)
     }
+}
+
+/// `data` simplified; as it is when that stops.
+fn shorter(data: &Data) -> Data {
+    data.simplified().unwrap_or_else(|_| data.clone())
 }
 
 /// One question and the questions it came from.
@@ -42,7 +87,7 @@ struct Deciding {
 
 impl Deciding {
     fn within(&mut self, narrow: &Data, wide: &Data) -> Result<bool, DataError> {
-        if narrow == wide {
+        if wide.known_as_anything() || narrow == wide {
             return Ok(true);
         }
         let wide = wide.forced()?;
@@ -110,8 +155,13 @@ impl Deciding {
     }
 
     fn content_within(&mut self, narrow: &Data, wide: &Data) -> Result<bool, DataError> {
-        if narrow.is_nothing() || narrow == wide {
+        if narrow.is_nothing() || wide.known_as_anything() || narrow == wide {
             return Ok(true);
+        }
+        // Plain data is finite in depth: the question gets smaller each time and is not asked
+        // again.
+        if narrow.is_plain() {
+            return deep(|| self.within(narrow, wide));
         }
         if self
             .assumed
@@ -128,6 +178,9 @@ impl Deciding {
 
     /// Whether the data holds a tuple.
     fn inhabited(&mut self, data: &Data) -> Result<bool, DataError> {
+        if data.is_plain() {
+            return Ok(data.plain_and_inhabited());
+        }
         if self.searched.contains(data) {
             return Ok(false);
         }

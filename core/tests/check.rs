@@ -136,7 +136,7 @@ proptest! {
         let program = program(&shape, 0);
         let value = names(&given);
         let its_type = value.sum(&names(&more)).shifted(1);
-        let checked = check(&program, &[its_type]).unwrap();
+        let checked = check(&program, &[of_type(its_type)]).unwrap();
         let ran = run(&program, &[Value::known(value)]).unwrap();
         if checked.findings.is_empty() {
             prop_assert_eq!(&ran.findings, &[]);

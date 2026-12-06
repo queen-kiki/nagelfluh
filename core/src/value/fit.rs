@@ -1,4 +1,4 @@
-//! Fitting (Lean: `fit`, `Lost`): the part of a value that fits a type, and whether fitting
+//! Fitting [23.1], [23.3]: the part of a value that fits a type, and whether fitting
 //! loses something. Data meets the data in the type; a pair meets a pair type side by side, a
 //! box a box type; a function meets a function type as the function restricted to it;
 //! alternatives and "or nothing" are fitted part by part; anything else gives nothing.

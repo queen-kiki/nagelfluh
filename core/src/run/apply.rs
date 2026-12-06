@@ -1,4 +1,4 @@
-//! Application (Lean: `Apply`, `Run`, `Res`). A function runs on the part of the argument that
+//! Application [24.14] to [24.23]. A function runs on the part of the argument that
 //! fits its domain; alternatives each apply; nothing applied is nothing; a pair of functions
 //! is not a function. A function given nothing gives nothing, and given what may be nothing,
 //! what may be nothing.
@@ -19,14 +19,18 @@ impl Runner {
         if function.has_more_than_functions()? && !argument.is_absent()? {
             self.found(FindingKind::NotAFunction, None);
         }
-        self.argument_met(function, argument)?;
+        // What holds no function takes no argument: that is said once, above.
+        if function.has_function() {
+            self.argument_met(function, argument)?;
+        }
         self.apply(function, argument)
     }
 
     /// Records the argument that does not fit what `function` takes. Alternatives of functions
-    /// take what any of them takes; nothing applied drops nothing.
+    /// take what any of them takes; nothing applied drops nothing, so a function that may be
+    /// nothing is asked as the function it may be [25.7].
     fn argument_met(&mut self, function: &Value, argument: &Value) -> Result<(), EvalError> {
-        let domain = function.domain();
+        let domain = function.sure().domain();
         if !function.is_absent()? && lost(&domain, argument)? {
             let misfit = Misfit {
                 value: argument.clone(),
@@ -63,8 +67,12 @@ impl Runner {
                 if parameter.is_absent()? {
                     return Ok(Value::nothing());
                 }
-                let result =
-                    self.eval(&closure.body, &closure.environment.with(parameter.clone()))?;
+                let result = self.eval(
+                    &closure.body,
+                    &closure
+                        .environment
+                        .with_named(&closure.parameter, parameter.clone()),
+                )?;
                 Ok(if parameter.is_present()? {
                     result
                 } else {

@@ -1,8 +1,9 @@
 # nagelfluh-core
 
-The core of nagelfluh, written from the Lean core in `model/Core`: data, values, programs,
-running and checking. It depends on nothing else in the repository. The parser, the host and
-the language server in `src/` still run on the earlier kernel, `src/kernel`.
+The core of nagelfluh, written from the Lean core in `model/Core` and its `model/SPEC.md`,
+whose rules the code cites as `[section.rule]`: data, values, programs, running and checking.
+It depends on nothing else in the repository; the syntax, modules and the language server in
+`src/` are built on it.
 
 ```text
 blender = (recipe :: Blendable*) => smoothie: recipe
@@ -28,12 +29,15 @@ src/program.rs the formers of the language
 src/run/       running and checking: the rule of each former, application, fold
 src/findings.rs what a run or a check drops
 src/deep.rs    deep walks on more stack
-tests/         the set model, the facts of the Lean core on programs, the check theorem
+tests/         the set model, the facts of the Lean core on programs, the check theorem,
+               and that SPEC, Lean and this crate name the same rules (spec.rs)
 ```
 
 `data` knows nothing of functions. `value` knows data and programs, the body of a closure.
-`run` knows all of them. A host adds operations on data by implementing `Operation`, and gives
-a `Place` to each part of a program it wants findings reported at.
+`run` knows all of them. A host adds operations on data by implementing `Operation` [21.2]:
+its name, its result for arguments on level 0, and whether it has a result for all of them. It
+gives a `Place` to each part of a program it wants findings reported at, and a name to each
+binder (`Written`), which a value keeps for whoever prints it.
 
 ## Data
 
@@ -77,7 +81,7 @@ something: a part is not taken, or the type is not known exactly. A finding is s
 |---|---|
 | `ArgumentDropped` | an argument does not fit the domain; alternatives of functions take what any takes |
 | `ResultDropped` | the result of a restricted function does not fit its result type |
-| `DoesNotFit` | `e & T` |
+| `DoesNotFit` | `e :: T`; `a & b` asks and drops nothing |
 | `NotAFunction` | something that is not a function is applied |
 | `NotData` | an operation, `T*`, a recursive type or `fold` is given something that is not data |
 | `NoSuchBox`, `PastTheEnd` | a label or position is read in a tuple that does not have it |
@@ -85,13 +89,20 @@ something: a part is not taken, or the type is not known exactly. A finding is s
 
 ## Running and checking
 
-`run(program, givens)` runs a program on values. `check(program, types)` runs it one level up,
-each given as "some value within its type". Both are one evaluator. With no finding in the
+`run(program, givens)` runs a program on values. `check(program, givens)` runs it one level up;
+each given is its value, which the check keeps known, or its type, which the check knows as
+"some value of that type" (`Given`, [20.10]). Both are one evaluator. With no finding in the
 check, no run on values of those types has one, and the checked value bounds the lift of the
-run's (`model/Core/Check.lean`, `check_one_level_up`); `tests/check.rs` tries this on random
-programs.
+run's [28.6]; `tests/check.rs` tries this on random programs. A function is checked where it
+is applied.
 
-Every run ends (`model/Core/EvaluatorEnds.lean`). `MAX_STEPS` bounds how long a host waits.
+`run_seen` and `check_seen` also give the value each place had. `check_seen` looks into every
+function where it is made, on some value of its domain, so that the places in a body that is
+never applied are seen too; what that look finds is not kept.
+
+Every run ends [27.1]. `MAX_STEPS` bounds how long a host waits. Deeply nested data and long
+programs are walked through `deep` and dropped part by part, so they do not overflow the
+stack.
 
 ## Where the crate goes beyond the Lean rules
 
@@ -104,3 +115,9 @@ Every run ends (`model/Core/EvaluatorEnds.lean`). `MAX_STEPS` bounds how long a 
   arise. The Lean rule asks more: that the function drops nothing on any data of its domain.
 - `within` between two types can fail to show what is true. A check then reports a finding
   that a complete decision would not.
+- `a | !` is `a`, also when `a` is a function.
+- What holds no function, applied, is found once, as `NotAFunction`; the rules also count its
+  argument as dropped [25.6], [25.7].
+- An operation of a host may say it has no result for some arguments, such as vectors of
+  different widths; that is an `ArgumentDropped`. In the Lean rules an operation has a result
+  for everything.

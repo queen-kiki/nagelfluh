@@ -1,4 +1,4 @@
-//! `fold function of` (Lean: `Eval.fold`): every box in the data of `of`, innermost first, is
+//! `fold function of` [24.12]: every box in the data of `of`, innermost first, is
 //! replaced by what the function gives for it.
 //!
 //! Data of finitely many tuples is folded tuple by tuple, exactly. A type is folded as a whole:
@@ -8,7 +8,7 @@
 
 use super::{EvalError, Runner};
 use crate::{
-    data::{Atom, Atoms, Data, Tuple},
+    data::{Atom, Atoms, Data},
     deep::deep,
     findings::FindingKind,
     value::Value,
@@ -51,7 +51,7 @@ impl Runner {
     }
 
     /// One tuple folded: its leaves as they are, each box replaced.
-    fn folded_tuple(&mut self, function: &Value, tuple: &Tuple) -> Result<Value, EvalError> {
+    fn folded_tuple(&mut self, function: &Value, tuple: &[Atom]) -> Result<Value, EvalError> {
         deep(|| {
             let mut folded = Value::known(Data::unit());
             for atom in tuple {

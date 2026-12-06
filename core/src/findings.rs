@@ -1,4 +1,4 @@
-//! Findings: what a run or a check says about a program. A finding is a drop (Lean: `Drops`):
+//! Findings: what a run or a check says about a program. A finding is a drop [25.1] to [25.14]:
 //! somewhere a value met a type it does not fit and the part that did not fit was dropped. The
 //! core only records them; saying them in words is for whoever shows them.
 
@@ -11,7 +11,7 @@ pub enum FindingKind {
     ArgumentDropped,
     /// The result of a restricted function does not fit its result type.
     ResultDropped,
-    /// A value does not fit the type it is fitted to with `&`.
+    /// A value does not have the type it is ascribed with `::` [25.4].
     DoesNotFit,
     /// Something that is not a function is applied.
     NotAFunction,
