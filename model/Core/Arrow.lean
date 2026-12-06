@@ -12,7 +12,7 @@ type within `A` and gives the type `B` of it. Typing a function is typing like e
 `lift F ⊑ lambda A B`. The arrow bounds from above: `F :: A -> B` says `F` asks only for values
 of type `A` and answers only with values of type `B`. It does not say `F` answers all of `A`.
 
-SPEC sections 9.4, 10 and 11.
+SPEC sections 13 and 14.
 -/
 
 namespace Nagelfluh
@@ -22,13 +22,13 @@ variable {α : Type u}
 
 /-! ## `dom` and `cod` -/
 
-/-- `dom F`: every tuple that `F` asks for [9.21]. -/
+/-- `dom F`: every tuple that `F` asks for [13.1]. -/
 def dom (F : Value α) : Value α := fun u => ∃ β b, F [Atom.step β b] ∧ u ∈ β
 
-/-- `cod F`: every tuple that `F` can answer [9.21]. -/
+/-- `cod F`: every tuple that `F` can answer [13.1]. -/
 def cod (F : Value α) : Value α := fun r => ∃ β, F [Atom.step β r]
 
-/-- [9.22] -/
+/-- [13.2] -/
 theorem dom_sum (F G : Value α) : dom (F ⊔ G) = dom F ⊔ dom G := by
   ext u; constructor
   · rintro ⟨β, b, hw | hw, h⟩
@@ -38,7 +38,7 @@ theorem dom_sum (F G : Value α) : dom (F ⊔ G) = dom F ⊔ dom G := by
     · exact ⟨β, b, Or.inl hw, h⟩
     · exact ⟨β, b, Or.inr hw, h⟩
 
-/-- [9.22] -/
+/-- [13.2] -/
 theorem cod_sum (F G : Value α) : cod (F ⊔ G) = cod F ⊔ cod G := by
   ext r; constructor
   · rintro ⟨β, hw | hw⟩
@@ -48,33 +48,33 @@ theorem cod_sum (F G : Value α) : cod (F ⊔ G) = cod F ⊔ cod G := by
     · exact ⟨β, Or.inl hw⟩
     · exact ⟨β, Or.inr hw⟩
 
-/-- A lambda asks only for what is in its domain [9.24]. -/
+/-- A lambda asks only for what is in its domain [13.3]. -/
 theorem dom_lambda_within (A : Value α) (f : Value α → Value α) : dom (lambda A f) ⊑ A := by
   rintro u ⟨β, b, hl, hu⟩
   exact (lambda_step.mp hl).2.1 u hu
 
-/-- Whatever a function is given, its answer is in `cod` of it [9.25]. -/
+/-- Whatever a function is given, its answer is in `cod` of it [13.4]. -/
 theorem app_within_cod (F X : Value α) : app F X ⊑ cod F := by
   rintro r ⟨β, hw, _⟩; exact ⟨β, hw⟩
 
-/-- Checking a call is making it one level up: `X :: T` gives `F X :: (lift F) T` [9.26]. -/
+/-- Checking a call is making it one level up: `X :: T` gives `F X :: (lift F) T` [13.5]. -/
 theorem app_check (F : Value α) {X T : Value α} (h : X ∷ T) : app F X ∷ app (lift F) T := by
   unfold ofType; rw [lift_app]; exact app_mono (within_refl _) h
 
 /-! ## Fit -/
 
 /-- When the type of an argument is within a domain written as a type, all of the argument
-fits [10.1]. -/
+fits [13.6]. -/
 theorem fits_of_type {X T D : Value α} (hX : X ∷ T) (hT : T ⊑ D) : X ⊑ lower D :=
   ofType_iff_within_lower.mp (ofType_mono hX hT)
 
 /-! ## Function types -/
 
-/-- `A -> B`: the arrow whose right side does not depend on the argument [11.2]. -/
+/-- `A -> B`: the arrow whose right side does not depend on the argument [14.1]. -/
 def arrow (A B : Value α) : Value α := lambda A fun _ => B
 
 /-- `F :: (x :: A) -> B x`, unfolded: every tuple of `F` is one step that asks for something,
-only for values of type `A`, and answers with a value of type `B` of what it asked [11.3]. -/
+only for values of type `A`, and answers with a value of type `B` of what it asked [14.2]. -/
 theorem ofType_lambda {F A : Value α} {B : Value α → Value α} :
     F ∷ lambda A B ↔ ∀ w, F w → ∃ β b, w = [Atom.step β b] ∧ β ≠ [] ∧
       lift (ofList β) ⊑ A ∧ B (lift (ofList β)) (liftT b) := by
@@ -93,14 +93,14 @@ theorem ofType_lambda {F A : Value α} {B : Value α → Value α} :
     exact ⟨β.map liftT, liftT b, rfl, by simpa using hne, by rw [← lift_ofList]; exact hA,
       by rw [← lift_ofList]; exact hb⟩
 
-/-- [11.4] -/
+/-- [14.2] -/
 theorem ofType_arrow {F A B : Value α} :
     F ∷ arrow A B ↔ ∀ w, F w → ∃ β b, w = [Atom.step β b] ∧ β ≠ [] ∧
       lift (ofList β) ⊑ A ∧ B (liftT b) :=
   ofType_lambda
 
 /-- A function of type `(x :: A) -> B x`, given `X`, answers with values of type `B (lift X)`
-[11.6]. -/
+[14.3]. -/
 theorem pi_sound {F A : Value α} {B : Value α → Value α}
     (hB : ∀ S S', S ⊑ S' → B S ⊑ B S') (h : F ∷ lambda A B) (X : Value α) :
     app F X ∷ B (lift X) := by
@@ -113,12 +113,12 @@ theorem pi_sound {F A : Value α} {B : Value α → Value α}
   exact hB _ _ (lift_mono hin) _ hb
 
 /-- A function of type `A -> B` answers with values of type `B`, whatever it is given
-[11.7]. -/
+[14.4]. -/
 theorem arrow_sound {F A B : Value α} (h : F ∷ arrow A B) (X : Value α) : app F X ∷ B :=
   pi_sound (B := fun _ => B) (fun _ _ _ => within_refl _) h X
 
 /-- A lambda has a function type when its domain has the type's domain and its body, on every
-finite part of the domain, the type's result [11.8]. -/
+finite part of the domain, the type's result [14.5]. -/
 theorem lambda_ofType_lambda {D A : Value α} {f B : Value α → Value α} (hD : D ∷ A)
     (hf : ∀ β : List (Tuple α), β ≠ [] → ofList β ⊑ D → f (ofList β) ∷ B (lift (ofList β))) :
     lambda D f ∷ lambda A B := by
@@ -127,12 +127,12 @@ theorem lambda_ofType_lambda {D A : Value α} {f B : Value α → Value α} (hD 
   exact ⟨β, b, rfl, hne, within_trans (lift_mono hβ) hD,
     hf β hne hβ (liftT b) (lift_liftT.mpr hb)⟩
 
-/-- The arrow grows with both of its sides [11.9]. -/
+/-- The arrow grows with both of its sides [14.6]. -/
 theorem arrow_mono {A B A' B' : Value α} (hA : A ⊑ A') (hB : B ⊑ B') :
     arrow A B ⊑ arrow A' B' :=
   lambda_mono hA fun _ => hB
 
-/-- An arrow from `!` or to `!` holds no function. -/
+/-- An arrow from `!` or to `!` holds no function [14.7]. -/
 theorem arrow_nothing_left (B : Value α) : arrow nothing B = nothing := by
   ext w; constructor
   · rintro ⟨β, b, rfl, hne, hβ, _⟩
@@ -140,6 +140,7 @@ theorem arrow_nothing_left (B : Value α) : arrow nothing B = nothing := by
     exact hβ u hu
   · intro h; exact h.elim
 
+/-- [14.7] -/
 theorem arrow_nothing_right (A : Value α) : arrow A nothing = nothing := by
   ext w; constructor
   · rintro ⟨β, b, rfl, _, _, hb⟩; exact hb
@@ -147,7 +148,7 @@ theorem arrow_nothing_right (A : Value α) : arrow A nothing = nothing := by
 
 /-- Between two arrows, `within` is `within` side by side: `A -> B` is within `A' -> B'`
 exactly when `A` is within `A'` and `B` within `B'`, unless a side of the first is `!`. So
-`within` between function types needs no look at any function. -/
+`within` between function types needs no look at any function [14.8]. -/
 theorem arrow_within_arrow {A B A' B' : Value α} (hA : Inhabited A) (hB : Inhabited B) :
     arrow A B ⊑ arrow A' B' ↔ A ⊑ A' ∧ B ⊑ B' := by
   obtain ⟨u₀, hu₀⟩ := hA
@@ -163,11 +164,11 @@ theorem arrow_within_arrow {A B A' B' : Value α} (hA : Inhabited A) (hB : Inhab
       exact (lambda_step.mp (h _ (step u₀ b hu₀ hb))).2.2
   · rintro ⟨hA', hB'⟩; exact arrow_mono hA' hB'
 
-/-- The lift of an arrow is the arrow of the lifts. -/
+/-- The lift of an arrow is the arrow of the lifts [14.9]. -/
 theorem lift_arrow (A B : Value α) : lift (arrow A B) = arrow (lift A) (lift B) := by
   unfold arrow; rw [lift_lambda]
 
-/-- Two arrows share the arrow of what their sides share. -/
+/-- Two arrows share the arrow of what their sides share [14.10]. -/
 theorem arrow_meet_arrow (A B A' B' : Value α) :
     arrow A B ⊓ arrow A' B' = arrow (A ⊓ A') (B ⊓ B') := by
   ext w; constructor
@@ -181,7 +182,7 @@ theorem arrow_meet_arrow (A B A' B' : Value α) :
 
 /-- Two functions share a function: it takes what both take, and gives what both give. This is
 what an evaluator does when a function meets a function type, which is a function too
-(`cast` in `Evaluator.lean`). -/
+(`cast` in `Evaluator.lean`) [14.11]. -/
 theorem lambda_meet_lambda (A P : Value α) (f g : Value α → Value α) :
     lambda A f ⊓ lambda P g = lambda (A ⊓ P) (fun X => f X ⊓ g X) := by
   ext w; constructor
@@ -194,14 +195,14 @@ theorem lambda_meet_lambda (A P : Value α) (f g : Value α → Value α) :
       ⟨β, b, rfl, hne, fun u hu => (hAP u hu).2, hb.2⟩⟩
 
 /-- A function restricted to an arrow: its domain narrowed to the arrow's left side, its results
-kept to the arrow's right side. -/
+kept to the arrow's right side [14.12]. -/
 theorem lambda_meet_arrow (A P Q : Value α) (f : Value α → Value α) :
     lambda A f ⊓ arrow P Q = lambda (A ⊓ P) (fun X => f X ⊓ Q) :=
   lambda_meet_lambda A P f fun _ => Q
 
 /-! ## No function is data -/
 
-/-- A function shares nothing with `Any`. -/
+/-- A function shares nothing with `Any` [14.13]. -/
 theorem lambda_meet_anything (A : Value α) (f : Value α → Value α) :
     lambda A f ⊓ anything = nothing := by
   ext w; constructor
@@ -209,7 +210,7 @@ theorem lambda_meet_anything (A : Value α) (f : Value α → Value α) :
     simp [anything, isData, Atom.isData] at hd
   · intro h; exact h.elim
 
-/-- A function given an argument that shares nothing with its domain answers `!`. -/
+/-- A function given an argument that shares nothing with its domain answers `!` [14.14]. -/
 theorem app_lambda_disjoint {A X : Value α} (h : X ⊓ A = nothing) (f : Value α → Value α) :
     app (lambda A f) X = nothing := by
   ext r; constructor
@@ -221,24 +222,24 @@ theorem app_lambda_disjoint {A X : Value α} (h : X ⊓ A = nothing) (f : Value 
     exact hu'
   · intro h; exact h.elim
 
-/-- A function whose parameter is `Any` gets nothing from a function. -/
+/-- A function whose parameter is `Any` gets nothing from a function [14.14]. -/
 theorem app_data_of_function (f : Value α → Value α) (A : Value α) (g : Value α → Value α) :
     app (lambda anything f) (lambda A g) = nothing :=
   app_lambda_disjoint (lambda_meet_anything A g) f
 
 /-- So a function cannot be given to itself through `Any`:
-`((x :: Any) => f x) ((x :: Any) => f x)` is `!`. -/
+`((x :: Any) => f x) ((x :: Any) => f x)` is `!` [14.14]. -/
 theorem self_application (f : Value α → Value α) :
     app (lambda anything f) (lambda anything f) = nothing :=
   app_data_of_function f anything f
 
-/-- A sum of functions has an arrow type exactly when each of them has it [11.10]. -/
+/-- A sum of functions has an arrow type exactly when each of them has it [14.15]. -/
 theorem sum_ofType_arrow {F G A B : Value α} :
     F ⊔ G ∷ arrow A B ↔ F ∷ arrow A B ∧ G ∷ arrow A B :=
   ofType_sum
 
 /-- `F :: A -> B` says `dom F :: A` and `cod F :: B`, for a strict function of single steps
-[11.5]. -/
+[14.16]. -/
 theorem arrow_iff_dom_cod {F A B : Value α} (hF : SingleSteps F) (sF : Strict F) :
     F ∷ arrow A B ↔ dom F ∷ A ∧ cod F ∷ B := by
   constructor
@@ -267,12 +268,12 @@ theorem arrow_iff_dom_cod {F A B : Value α} (hF : SingleSteps F) (sF : Strict F
 /-! ## The trivial type of a function -/
 
 /-- Every function has an arrow type: from what it takes to what it gives, each one level up.
-For `(x :: Num) => x * x` this is `Num -> Num`. -/
+For `(x :: Num) => x * x` this is `Num -> Num` [14.17]. -/
 theorem ofType_least_arrow {F : Value α} (hF : SingleSteps F) (sF : Strict F) :
     F ∷ arrow (lift (dom F)) (lift (cod F)) :=
   (arrow_iff_dom_cod hF sF).mpr ⟨within_refl _, within_refl _⟩
 
-/-- And that arrow is within every other arrow type of the function: it is the least one. -/
+/-- And that arrow is within every other arrow type of the function: it is the least one [14.17]. -/
 theorem least_arrow_within {F A B : Value α} (hF : SingleSteps F) (sF : Strict F)
     (h : F ∷ arrow A B) : arrow (lift (dom F)) (lift (cod F)) ⊑ arrow A B := by
   obtain ⟨hd, hc⟩ := (arrow_iff_dom_cod hF sF).mp h

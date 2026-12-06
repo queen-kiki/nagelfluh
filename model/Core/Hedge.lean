@@ -49,6 +49,8 @@ own and `μ` goes through a box.
 
 That `within` between hedge types can be decided is `Machine.lean`; between two arrows it is
 `within` side by side (`arrow_within_arrow`).
+
+SPEC section 17.
 -/
 
 namespace Nagelfluh
@@ -58,24 +60,26 @@ variable {α : Type u}
 
 /-! ## The kinds of single atom -/
 
-/-- Any one name at level `n`. -/
+/-- Any one name at level `n` [17.1]. -/
 def leafOn (n : Int) : Value α := fun w => ∃ x, w = [Atom.leaf x n]
 
-/-- Any one name. -/
+/-- Any one name [17.1]. -/
 def anyLeaf : Value α := fun w => ∃ x n, w = [Atom.leaf x n]
 
-/-- A box with any label, or none, around a tuple of `T`. -/
+/-- A box with any label, or none, around a tuple of `T` [17.2]. -/
 def anyBox (T : Value α) : Value α := fun w => ∃ l u, T u ∧ w = [Atom.box l u]
 
+/-- [17.2] -/
 theorem anyBox_mono {S T : Value α} (h : S ⊑ T) : anyBox S ⊑ anyBox T := by
   rintro _ ⟨l, u, hu, rfl⟩; exact ⟨l, u, h u hu, rfl⟩
 
+/-- [17.2] -/
 theorem box_within_anyBox (l : Option α) (T : Value α) : box l T ⊑ anyBox T := by
   rintro _ ⟨u, hu, rfl⟩; exact ⟨l, u, hu, rfl⟩
 
 /-! ## `Atom`, `Atom@n` and `T*`, written with the formers -/
 
-/-- `Atom`: a name, or a box of any data. -/
+/-- `Atom`: a name, or a box of any data [17.3]. -/
 theorem anyAtom_eq : (anyAtom : Value α) = anyLeaf ⊔ anyBox anything := by
   ext w; constructor
   · rintro ⟨a, rfl, ha⟩
@@ -87,13 +91,13 @@ theorem anyAtom_eq : (anyAtom : Value α) = anyLeaf ⊔ anyBox anything := by
     · exact ⟨_, rfl, trivial⟩
     · exact ⟨_, rfl, hu⟩
 
-/-- One layer of `Atom@n`: a name at `n`, or a box of a run of `A`. -/
+/-- One layer of `Atom@n`: a name at `n`, or a box of a run of `A` [17.4]. -/
 def atomLayer (n : Int) (A : Value α) : Value α := leafOn n ⊔ anyBox (star A)
 
 theorem atomLayer_mono (n : Int) {X Y : Value α} (h : X ⊑ Y) : atomLayer n X ⊑ atomLayer n Y :=
   sum_mono (within_refl _) (anyBox_mono (star_mono h))
 
-/-- `Atom@n` is one layer over itself. -/
+/-- `Atom@n` is one layer over itself [17.4]. -/
 theorem atomOn_unfold (n : Int) : (atomOn n : Value α) = atomLayer n (atomOn n) := by
   ext w; constructor
   · rintro ⟨a, rfl, ha⟩
@@ -131,14 +135,14 @@ mutual
       · exact star_lfp_atomLayer_of_onLevel n w h.2 x hx
 end
 
-/-- `Atom@n = μA. name at n | any box of A*` -/
+/-- `Atom@n = μA. name at n | any box of A*` [17.4] -/
 theorem atomOn_eq_lfp (n : Int) : (atomOn n : Value α) = lfp (atomLayer n) := by
   apply within_antisymm
   · rintro _ ⟨a, rfl, ha⟩; exact lfp_atomLayer_of_onLevel n a ha
   · refine lfp_induction ?_
     rw [← atomOn_unfold]; exact within_refl _
 
-/-- `T* = μX. () | T, X`, for a type `T` of single atoms. -/
+/-- `T* = μX. () | T, X`, for a type `T` of single atoms [17.5]. -/
 theorem star_eq_lfp {T : Value α} (hT : T ⊑ anyAtom) : star T = lfp (fun X => unit ⊔ T ⋅ X) := by
   have mono : ∀ {X Y : Value α}, X ⊑ Y → unit ⊔ T ⋅ X ⊑ unit ⊔ T ⋅ Y :=
     fun h => sum_mono (within_refl _) (tuple_mono (within_refl _) h)
@@ -160,23 +164,26 @@ theorem star_eq_lfp {T : Value α} (hT : T ⊑ anyAtom) : star T = lfp (fun X =>
 
 /-! ## `lift` -/
 
-/-- `lift P@n = P@(n+1)` -/
+/-- `lift P@n = P@(n+1)` [17.6] -/
 theorem lift_baseType (P : α → Prop) (n : Int) : lift (baseType P n) = baseType P (n + 1) := by
   ext w; constructor
   · rintro ⟨x, hx, e⟩; exact ⟨x, hx, by rw [lowerT_eq_iff.mp e, liftT_leaf]⟩
   · rintro ⟨x, hx, rfl⟩; exact ⟨x, hx, by rw [lowerT_eq_iff, liftT_leaf]⟩
 
+/-- [17.6] -/
 theorem lift_leafOn (n : Int) : lift (leafOn n : Value α) = leafOn (n + 1) := by
   ext w; constructor
   · rintro ⟨x, e⟩; exact ⟨x, by rw [lowerT_eq_iff.mp e, liftT_leaf]⟩
   · rintro ⟨x, rfl⟩; exact ⟨x, by rw [lowerT_eq_iff, liftT_leaf]⟩
 
+/-- [17.6] -/
 theorem lift_anyLeaf : lift (anyLeaf : Value α) = anyLeaf := by
   ext w; constructor
   · rintro ⟨x, n, e⟩; exact ⟨x, n + 1, by rw [lowerT_eq_iff.mp e, liftT_leaf]⟩
   · rintro ⟨x, n, rfl⟩
     exact ⟨x, n - 1, by rw [lowerT_eq_iff, liftT_leaf, Int.sub_add_cancel]⟩
 
+/-- [17.6] -/
 theorem lift_anyBox (T : Value α) : lift (anyBox T) = anyBox (lift T) := by
   ext w; constructor
   · rintro ⟨l, u, hu, e⟩
@@ -185,43 +192,46 @@ theorem lift_anyBox (T : Value α) : lift (anyBox T) = anyBox (lift T) := by
 
 /-! ## `unbox` -/
 
-/-- Opening a box with any label gives its content. -/
+/-- Opening a box with any label gives its content [17.7]. -/
 theorem unbox_anyBox (l : Option α) (T : Value α) : unbox l (anyBox T) = T := by
   ext w; constructor
   · rintro ⟨l', u, hu, e⟩; cases e; exact hu
   · intro h; exact ⟨l, w, h, rfl⟩
 
-/-- A name is not a box. -/
+/-- A name is not a box [17.8]. -/
 theorem unbox_leaf (l : Option α) (x : α) (n : Int) : unbox l (leaf x n) = nothing := by
   ext w; constructor
   · intro h; cases h
   · intro h; exact h.elim
 
+/-- [17.8] -/
 theorem unbox_baseType (l : Option α) (P : α → Prop) (n : Int) :
     unbox l (baseType P n) = nothing := by
   ext w; constructor
   · rintro ⟨_, _, e⟩; cases e
   · intro h; exact h.elim
 
+/-- [17.8] -/
 theorem unbox_anyLeaf (l : Option α) : unbox l (anyLeaf : Value α) = nothing := by
   ext w; constructor
   · rintro ⟨_, _, e⟩; cases e
   · intro h; exact h.elim
 
-/-- A function is not a box. -/
+/-- A function is not a box [17.8]. -/
 theorem unbox_lambda (l : Option α) (A : Value α) (f : Value α → Value α) :
     unbox l (lambda A f) = nothing := by
   ext w; constructor
   · rintro ⟨_, _, e, _⟩; cases e
   · intro h; exact h.elim
 
+/-- [17.8] -/
 theorem unbox_unit (l : Option α) : unbox l (unit : Value α) = nothing := by
   ext w; constructor
   · intro h; cases h
   · intro h; exact h.elim
 
 /-- A tuple `a, b` is one box when one side is that box and the other is `()`:
-`unbox (a, b) = (unbox a, b & ()) | (a & (), unbox b)`. -/
+`unbox (a, b) = (unbox a, b & ()) | (a & (), unbox b)` [17.9]. -/
 theorem unbox_tuple (l : Option α) (a b : Value α) :
     unbox l (a ⋅ b) = unbox l a ⋅ (b ⊓ unit) ⊔ (a ⊓ unit) ⋅ unbox l b := by
   ext w; constructor
@@ -238,14 +248,14 @@ theorem unbox_tuple (l : Option α) (a b : Value α) :
     · exact ⟨[Atom.box l u], [], hu, hv, by simp⟩
     · exact ⟨[], [Atom.box l w], hu, hv, by simp⟩
 
-/-- Opening a recursive type is opening its unfolding. -/
+/-- Opening a recursive type is opening its unfolding [17.10]. -/
 theorem unbox_lfp (l : Option α) {B : Value α → Value α} (hB : ∀ {X Y}, X ⊑ Y → B X ⊑ B Y) :
     unbox l (lfp B) = unbox l (B (lfp B)) := by
   rw [← lfp_eq hB]
 
 /-! ## `&` -/
 
-/-- Two run types share the runs of what their contents share. -/
+/-- Two run types share the runs of what their contents share [17.11]. -/
 theorem star_meet_star (S T : Value α) : star S ⊓ star T = star (S ⊓ T) := by
   ext w
   exact ⟨fun h a ha => ⟨h.1 a ha, h.2 a ha⟩,

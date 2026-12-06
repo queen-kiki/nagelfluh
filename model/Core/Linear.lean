@@ -19,7 +19,7 @@ typing goes through.
 
 A label is part of its box: `l: a` is not a box around a name `l`, and a label has no level.
 
-SPEC sections 6 and 8.
+SPEC sections 7 to 9.
 -/
 
 namespace Nagelfluh
@@ -29,14 +29,14 @@ variable {α : Type u}
 
 /-! ## What all linear formers share -/
 
-/-- A linear former. -/
+/-- A linear former [7.1]. -/
 structure Linear (α : Type u) where
   /-- What it makes of one tuple. -/
   on : Tuple α → Value α
   /-- One level up it does the same. -/
   lift_on : ∀ u, lift (on u) = on (liftT u)
 
-/-- A linear former on a value: on each of its tuples, summed. -/
+/-- A linear former on a value: on each of its tuples, summed [7.1]. -/
 def Linear.run (L : Linear α) (a : Value α) : Value α := fun w => ∃ u, a u ∧ L.on u w
 
 theorem Linear.run_single (L : Linear α) (u : Tuple α) : L.run (single u) = L.on u := by
@@ -44,11 +44,11 @@ theorem Linear.run_single (L : Linear α) (u : Tuple α) : L.run (single u) = L.
   · rintro ⟨v, hv, hw⟩; cases hv; exact hw
   · intro h; exact ⟨u, rfl, h⟩
 
-/-- Bigger in, bigger out. -/
+/-- Bigger in, bigger out [7.2]. -/
 theorem Linear.run_mono (L : Linear α) {a b : Value α} (h : a ⊑ b) : L.run a ⊑ L.run b := by
   rintro w ⟨u, hu, hw⟩; exact ⟨u, h u hu, hw⟩
 
-/-- Sums go through. -/
+/-- Sums go through [7.3]. -/
 theorem Linear.run_sum (L : Linear α) (a b : Value α) : L.run (a ⊔ b) = L.run a ⊔ L.run b := by
   ext w; constructor
   · rintro ⟨u, hu | hu, hw⟩
@@ -58,12 +58,13 @@ theorem Linear.run_sum (L : Linear α) (a b : Value α) : L.run (a ⊔ b) = L.ru
     · exact ⟨u, Or.inl hu, hw⟩
     · exact ⟨u, Or.inr hu, hw⟩
 
+/-- [7.3] -/
 theorem Linear.run_nothing (L : Linear α) : L.run nothing = nothing := by
   ext w; constructor
   · rintro ⟨_, h, _⟩; exact h
   · intro h; exact h.elim
 
-/-- `lift` goes through. -/
+/-- `lift` goes through [7.4]. -/
 theorem Linear.lift_run (L : Linear α) (a : Value α) : lift (L.run a) = L.run (lift a) := by
   ext w; constructor
   · rintro ⟨u, hu, hw⟩
@@ -76,28 +77,28 @@ theorem Linear.lift_run (L : Linear α) (a : Value α) : lift (L.run a) = L.run 
     show lift (L.on (lowerT u)) w
     rw [h]; exact hw
 
-/-- Typing goes through: `t :: T` gives `L t :: L T`. -/
+/-- Typing goes through: `t :: T` gives `L t :: L T` [7.5]. -/
 theorem Linear.ofType_run (L : Linear α) {t T : Value α} (h : t ∷ T) : L.run t ∷ L.run T := by
   unfold ofType; rw [L.lift_run]; exact L.run_mono h
 
 /-! ## Boxes and labels -/
 
-/-- `{a}`, or `l: a` with a label: each tuple of `a` in a box of its own. -/
+/-- `{a}`, or `l: a` with a label: each tuple of `a` in a box of its own [8.1]. -/
 def box (label : Option α) (a : Value α) : Value α :=
   fun w => ∃ u, a u ∧ w = [Atom.box label u]
 
-/-- `l: a` -/
+/-- `l: a` [8.1] -/
 abbrev field (l : α) (a : Value α) : Value α := box (some l) a
 
-/-- The content of each tuple of `a` that is one box with this label. -/
+/-- The content of each tuple of `a` that is one box with this label [8.2]. -/
 def unbox (label : Option α) (a : Value α) : Value α := fun w => a [Atom.box label w]
 
-/-- `box` as a linear former. -/
+/-- `box` as a linear former [7.6]. -/
 def Linear.boxing (label : Option α) : Linear α where
   on u := single [Atom.box label u]
   lift_on u := by rw [lift_single, liftT_box]
 
-/-- `unbox` as a linear former. -/
+/-- `unbox` as a linear former [7.6]. -/
 def Linear.unboxing (label : Option α) : Linear α where
   on u := fun w => u = [Atom.box label w]
   lift_on u := by
@@ -115,18 +116,19 @@ theorem Linear.run_unboxing (label : Option α) (a : Value α) :
   · rintro ⟨u, hu, rfl⟩; exact hu
   · intro h; exact ⟨_, h, rfl⟩
 
-/-- `{a | b} = {a} | {b}` [6.1], and `l: (a | b) = (l: a) | (l: b)` [6.4] -/
+/-- `{a | b} = {a} | {b}`, and `l: (a | b) = (l: a) | (l: b)` [8.3] -/
 theorem box_sum (l : Option α) (a b : Value α) : box l (a ⊔ b) = box l a ⊔ box l b :=
   (Linear.boxing l).run_sum a b
 
-/-- `{!} = !` [6.1] -/
+/-- `{!} = !` [8.4] -/
 theorem box_nothing (l : Option α) : box l (nothing : Value α) = nothing :=
   (Linear.boxing l).run_nothing
 
+/-- [8.5] -/
 theorem box_mono (l : Option α) {a b : Value α} (h : a ⊑ b) : box l a ⊑ box l b :=
   (Linear.boxing l).run_mono h
 
-/-- `{a} within {b}` exactly when `a within b` [6.2] -/
+/-- `{a} within {b}` exactly when `a within b` [8.5] -/
 theorem box_within {l : Option α} {a b : Value α} : box l a ⊑ box l b ↔ a ⊑ b := by
   constructor
   · intro h u hu
@@ -134,15 +136,15 @@ theorem box_within {l : Option α} {a b : Value α} : box l a ⊑ box l b ↔ a 
     cases e; exact hv
   · exact box_mono l
 
-/-- `lift {a} = {lift a}` [4.6] -/
+/-- `lift {a} = {lift a}` [8.6] -/
 theorem lift_box (l : Option α) (a : Value α) : lift (box l a) = box l (lift a) :=
   (Linear.boxing l).lift_run a
 
-/-- `{a} :: {A}` exactly when `a :: A` [6.3]; with a label, `(l: e) :: (l: T)` [6.5] -/
+/-- `{a} :: {A}` exactly when `a :: A`; with a label, `(l: e) :: (l: T)` [8.7] -/
 theorem ofType_box {l : Option α} {a A : Value α} : box l a ∷ box l A ↔ a ∷ A := by
   unfold ofType; rw [lift_box]; exact box_within
 
-/-- Two boxes with one label share the box of what their contents share. -/
+/-- Two boxes with one label share the box of what their contents share [8.8]. -/
 theorem box_meet_box (l : Option α) (a b : Value α) : box l a ⊓ box l b = box l (a ⊓ b) := by
   ext w; constructor
   · rintro ⟨⟨u, hu, rfl⟩, ⟨v, hv, e⟩⟩
@@ -150,7 +152,7 @@ theorem box_meet_box (l : Option α) (a b : Value α) : box l a ⊓ box l b = bo
     exact ⟨u, ⟨hu, hv⟩, rfl⟩
   · rintro ⟨u, ⟨ha, hb⟩, rfl⟩; exact ⟨⟨u, ha, rfl⟩, ⟨u, hb, rfl⟩⟩
 
-/-- Boxes with different labels share nothing. -/
+/-- Boxes with different labels share nothing [8.9]. -/
 theorem box_meet_box_ne {l l' : Option α} (h : l ≠ l') (a b : Value α) :
     box l a ⊓ box l' b = nothing := by
   ext w; constructor
@@ -158,40 +160,44 @@ theorem box_meet_box_ne {l l' : Option α} (h : l ≠ l') (a b : Value α) :
     simp at e; exact h e.1
   · intro h; exact h.elim
 
-/-- Opening a box gives what went in. -/
+/-- Opening a box gives what went in [8.10]. -/
 theorem unbox_box (l : Option α) (a : Value α) : unbox l (box l a) = a := by
   ext w; constructor
   · rintro ⟨u, hu, e⟩; cases e; exact hu
   · intro h; exact ⟨w, h, rfl⟩
 
-/-- A box with another label has nothing under this one. -/
+/-- A box with another label has nothing under this one [8.10]. -/
 theorem unbox_box_ne {l l' : Option α} (h : l ≠ l') (a : Value α) :
     unbox l (box l' a) = nothing := by
   ext w; constructor
   · rintro ⟨u, _, e⟩; cases e; exact h rfl
   · intro h; exact h.elim
 
-/-- Boxing what was opened gives back at most what was there. -/
+/-- Boxing what was opened gives back at most what was there [8.11]. -/
 theorem box_unbox_within (l : Option α) (a : Value α) : box l (unbox l a) ⊑ a := by
   rintro _ ⟨u, hu, rfl⟩; exact hu
 
+/-- [8.12] -/
 theorem unbox_mono (l : Option α) {a b : Value α} (h : a ⊑ b) : unbox l a ⊑ unbox l b :=
   fun _ hw => h _ hw
 
+/-- [8.12] -/
 theorem unbox_sum (l : Option α) (a b : Value α) : unbox l (a ⊔ b) = unbox l a ⊔ unbox l b := rfl
 
+/-- [8.13] -/
 theorem lift_unbox (l : Option α) (a : Value α) : lift (unbox l a) = unbox l (lift a) := by
   rw [← Linear.run_unboxing, ← Linear.run_unboxing]; exact (Linear.unboxing l).lift_run a
 
+/-- [8.14] -/
 theorem ofType_unbox (l : Option α) {t T : Value α} (h : t ∷ T) : unbox l t ∷ unbox l T := by
   rw [← Linear.run_unboxing, ← Linear.run_unboxing]; exact (Linear.unboxing l).ofType_run h
 
 /-! ## Label lookup -/
 
-/-- `t.l`: the content of every box labelled `l` in a tuple of `t`. -/
+/-- `t.l`: the content of every box labelled `l` in a tuple of `t` [9.1]. -/
 def get (l : α) (t : Value α) : Value α := fun w => ∃ u, t u ∧ Atom.box (some l) w ∈ u
 
-/-- `get` as a linear former. -/
+/-- `get` as a linear former [7.6]. -/
 def Linear.getting (l : α) : Linear α where
   on u := fun w => Atom.box (some l) w ∈ u
   lift_on u := by
@@ -201,30 +207,30 @@ def Linear.getting (l : α) : Linear α where
 
 theorem Linear.run_getting (l : α) (t : Value α) : (Linear.getting l).run t = get l t := rfl
 
-/-- `(a | b).l = a.l | b.l` [8.7] -/
+/-- `(a | b).l = a.l | b.l` [9.2] -/
 theorem get_sum (l : α) (a b : Value α) : get l (a ⊔ b) = get l a ⊔ get l b :=
   (Linear.getting l).run_sum a b
 
-/-- `a within b` gives `a.l within b.l` [8.12] -/
+/-- `a within b` gives `a.l within b.l` [9.7] -/
 theorem get_mono (l : α) {a b : Value α} (h : a ⊑ b) : get l a ⊑ get l b :=
   (Linear.getting l).run_mono h
 
-/-- `lift (t.l) = (lift t).l` [8.11] -/
+/-- `lift (t.l) = (lift t).l` [9.6] -/
 theorem lift_get (l : α) (t : Value α) : lift (get l t) = get l (lift t) :=
   (Linear.getting l).lift_run t
 
-/-- `t :: T` gives `t.l :: T.l` [8.13] -/
+/-- `t :: T` gives `t.l :: T.l` [9.8] -/
 theorem ofType_get (l : α) {t T : Value α} (h : t ∷ T) : get l t ∷ get l T :=
   (Linear.getting l).ofType_run h
 
-/-- `(l: e).l = e` [8.8] -/
+/-- `(l: e).l = e` [9.3] -/
 theorem get_field (l : α) (e : Value α) : get l (field l e) = e := by
   ext w; constructor
   · rintro ⟨_, ⟨u, hu, rfl⟩, hm⟩
     simp at hm; rw [hm]; exact hu
   · intro h; exact ⟨[Atom.box (some l) w], ⟨w, h, rfl⟩, by simp⟩
 
-/-- `(l: a, l: b).l = a | b`, when neither is `!` [8.9] -/
+/-- `(l: a, l: b).l = a | b`, when neither is `!` [9.4] -/
 theorem get_twice (l : α) (a b : Value α) (ha : Inhabited a) (hb : Inhabited b) :
     get l (field l a ⋅ field l b) = a ⊔ b := by
   obtain ⟨wa, hwa⟩ := ha
@@ -239,17 +245,17 @@ theorem get_twice (l : α) (a b : Value α) (ha : Inhabited a) (hb : Inhabited b
     · exact ⟨_, ⟨_, _, ⟨w, h, rfl⟩, ⟨wb, hwb, rfl⟩, rfl⟩, by simp⟩
     · exact ⟨_, ⟨_, _, ⟨wa, hwa, rfl⟩, ⟨w, h, rfl⟩, rfl⟩, by simp⟩
 
-/-- A label that no tuple has gives `!` [8.10]. -/
+/-- A label that no tuple has gives `!` [9.5]. -/
 theorem get_missing (l : α) (t : Value α) (h : ∀ u, t u → ∀ c, Atom.box (some l) c ∉ u) :
     get l t = nothing := by
   ext w; constructor
   · rintro ⟨u, hu, hm⟩; exact h u hu w hm
   · intro h; exact h.elim
 
-/-- Every atom of every tuple of `t`, each as a tuple of its own. -/
+/-- Every atom of every tuple of `t`, each as a tuple of its own [9.9]. -/
 def atoms (t : Value α) : Value α := fun w => ∃ u x, t u ∧ x ∈ u ∧ w = [x]
 
-/-- Looking up a label is opening the boxes among the atoms. -/
+/-- Looking up a label is opening the boxes among the atoms [9.9]. -/
 theorem get_eq_unbox_atoms (l : α) (t : Value α) : get l t = unbox (some l) (atoms t) := by
   ext w; constructor
   · rintro ⟨u, hu, hm⟩; exact ⟨u, _, hu, hm, rfl⟩
@@ -257,10 +263,10 @@ theorem get_eq_unbox_atoms (l : α) (t : Value α) : get l t = unbox (some l) (a
 
 /-! ## Projection -/
 
-/-- `t.i`: the atom at position `i`, counted from 0, of each tuple of `t` that has one. -/
+/-- `t.i`: the atom at position `i`, counted from 0, of each tuple of `t` that has one [9.10]. -/
 def proj (i : Nat) (t : Value α) : Value α := fun w => ∃ u, t u ∧ ∃ x, u[i]? = some x ∧ w = [x]
 
-/-- `proj` as a linear former. -/
+/-- `proj` as a linear former [7.6]. -/
 def Linear.projecting (i : Nat) : Linear α where
   on u := fun w => ∃ x, u[i]? = some x ∧ w = [x]
   lift_on u := by
@@ -277,21 +283,21 @@ def Linear.projecting (i : Nat) : Linear α where
 theorem Linear.run_projecting (i : Nat) (t : Value α) : (Linear.projecting i).run t = proj i t :=
   rfl
 
-/-- `(a | b).i = a.i | b.i` [8.1] -/
+/-- `(a | b).i = a.i | b.i` [9.11] -/
 theorem proj_sum (i : Nat) (a b : Value α) : proj i (a ⊔ b) = proj i a ⊔ proj i b :=
   (Linear.projecting i).run_sum a b
 
-/-- `!.i = !` [8.1] -/
+/-- `!.i = !` [9.12] -/
 theorem proj_nothing (i : Nat) : proj i (nothing : Value α) = nothing :=
   (Linear.projecting i).run_nothing
 
-/-- `().i = !`: past the end there is nothing [8.1]. -/
+/-- `().i = !`: past the end there is nothing [9.12]. -/
 theorem proj_unit (i : Nat) : proj i (unit : Value α) = nothing := by
   ext w; constructor
   · rintro ⟨u, hu, x, hx, _⟩; cases hu; simp at hx
   · intro h; exact h.elim
 
-/-- `(x@n, b).0 = x@n`, unless `b` is `!` [8.2] -/
+/-- `(x@n, b).0 = x@n`, unless `b` is `!` [9.13] -/
 theorem proj_head (x : α) (n : Int) (b : Value α) (hb : Inhabited b) :
     proj 0 (leaf x n ⋅ b) = leaf x n := by
   obtain ⟨v, hv⟩ := hb
@@ -301,7 +307,7 @@ theorem proj_head (x : α) (n : Int) (b : Value α) (hb : Inhabited b) :
   · intro h; cases h
     exact ⟨Atom.leaf x n :: v, ⟨[Atom.leaf x n], v, rfl, hv, rfl⟩, Atom.leaf x n, by simp, rfl⟩
 
-/-- `(x@n, b).(i+1) = b.i` [8.3] -/
+/-- `(x@n, b).(i+1) = b.i` [9.14] -/
 theorem proj_tail (x : α) (n : Int) (i : Nat) (b : Value α) :
     proj (i + 1) (leaf x n ⋅ b) = proj i b := by
   ext w; constructor
@@ -310,26 +316,26 @@ theorem proj_tail (x : α) (n : Int) (i : Nat) (b : Value α) :
   · rintro ⟨v, hv, y, hy, rfl⟩
     exact ⟨Atom.leaf x n :: v, ⟨[Atom.leaf x n], v, rfl, hv, rfl⟩, y, by simpa using hy, rfl⟩
 
-/-- `lift (t.i) = (lift t).i` [8.4] -/
+/-- `lift (t.i) = (lift t).i` [9.15] -/
 theorem lift_proj (i : Nat) (t : Value α) : lift (proj i t) = proj i (lift t) :=
   (Linear.projecting i).lift_run t
 
-/-- `a within b` gives `a.i within b.i` [8.5] -/
+/-- `a within b` gives `a.i within b.i` [9.16] -/
 theorem proj_mono (i : Nat) {a b : Value α} (h : a ⊑ b) : proj i a ⊑ proj i b :=
   (Linear.projecting i).run_mono h
 
-/-- `t :: T` gives `t.i :: T.i` [8.6] -/
+/-- `t :: T` gives `t.i :: T.i` [9.17] -/
 theorem ofType_proj (i : Nat) {t T : Value α} (h : t ∷ T) : proj i t ∷ proj i T :=
   (Linear.projecting i).ofType_run h
 
 /-! ## `lift` and `lower` are linear too -/
 
-/-- `lift` as a linear former. -/
+/-- `lift` as a linear former [7.6]. -/
 def Linear.lifting : Linear α where
   on u := single (liftT u)
   lift_on u := lift_single (liftT u)
 
-/-- `lower` as a linear former. -/
+/-- `lower` as a linear former [7.6]. -/
 def Linear.lowering : Linear α where
   on u := single (lowerT u)
   lift_on u := by rw [lift_single, liftT_lowerT, lowerT_liftT]

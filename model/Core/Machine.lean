@@ -20,6 +20,8 @@ The decision looks at every set of states, which is slow and simple. It shows th
 can be decided, not how a kernel should decide it.
 
 `Recognised.lean` shows that the formers of hedge types give recognised values.
+
+SPEC section 18.
 -/
 
 namespace Nagelfluh
@@ -30,7 +32,7 @@ variable {α : Type u}
 /-! ## Kinds of atom -/
 
 /-- A sorting of the atoms into kinds: a name by its name and level, a box by its label, a step
-as a whole. The lists say which kinds have an atom. -/
+as a whole. The lists say which kinds have an atom [18.1]. -/
 structure Alphabet (α : Type u) where
   Kind : Type
   ofLeaf : α → Int → Kind
@@ -53,7 +55,7 @@ variable {A : Alphabet α}
 
 /-! ## Machines -/
 
-/-- A hedge machine over an alphabet. -/
+/-- A hedge machine over an alphabet [18.1]. -/
 structure Machine (A : Alphabet α) where
   State : Type
   [decEq : DecidableEq State]
@@ -86,10 +88,10 @@ theorem Machine.run_nil (M : Machine A) : M.run ([] : Tuple α) = M.nil := rfl
 theorem Machine.run_cons (M : Machine A) (a : Atom α) (w : Tuple α) :
     M.run (a :: w) = M.cons (A.kind a) (M.content a) (M.run w) := rfl
 
-/-- The value a machine recognises: the tuples it accepts. -/
+/-- The value a machine recognises: the tuples it accepts [18.1]. -/
 def Machine.value (M : Machine A) : Value α := fun w => M.accept (M.run w) = true
 
-/-- A value some machine over `A` recognises. -/
+/-- A value some machine over `A` recognises [18.1]. -/
 def Recognised (A : Alphabet α) (T : Value α) : Prop := ∃ M : Machine A, M.value = T
 
 mutual
@@ -215,7 +217,7 @@ theorem Machine.value_pair (M N : Machine A) (f : Bool → Bool → Bool) (w : T
 /-- The tuples not in `T`. -/
 def compl (T : Value α) : Value α := fun w => ¬ T w
 
-/-- `S & T` is recognised when `S` and `T` are. -/
+/-- `S & T` is recognised when `S` and `T` are [18.2]. -/
 theorem Recognised.meet {S T : Value α} (hS : Recognised A S) (hT : Recognised A T) :
     Recognised A (S ⊓ T) := by
   obtain ⟨M, rfl⟩ := hS
@@ -224,7 +226,7 @@ theorem Recognised.meet {S T : Value α} (hS : Recognised A S) (hT : Recognised 
   ext w; rw [Machine.value_pair]
   exact Bool.and_eq_true_iff
 
-/-- `S | T` is recognised when `S` and `T` are. -/
+/-- `S | T` is recognised when `S` and `T` are [18.2]. -/
 theorem Recognised.sum {S T : Value α} (hS : Recognised A S) (hT : Recognised A T) :
     Recognised A (S ⊔ T) := by
   obtain ⟨M, rfl⟩ := hS
@@ -233,7 +235,7 @@ theorem Recognised.sum {S T : Value α} (hS : Recognised A S) (hT : Recognised A
   ext w; rw [Machine.value_pair]
   exact Bool.or_eq_true_iff
 
-/-- What is not in `T` is recognised when `T` is. -/
+/-- What is not in `T` is recognised when `T` is [18.2]. -/
 theorem Recognised.compl {T : Value α} (hT : Recognised A T) : Recognised A (compl T) := by
   obtain ⟨M, rfl⟩ := hT
   refine ⟨M.pair M (fun a _ => !a), ?_⟩
@@ -246,7 +248,7 @@ theorem Recognised.compl {T : Value α} (hT : Recognised A T) : Recognised A (co
 theorem not_or_eq_true_iff (a b : Bool) : (!a || b) = true ↔ (a = true → b = true) := by
   cases a <;> cases b <;> simp
 
-/-- Whether one recognised value is within another can be decided. -/
+/-- Whether one recognised value is within another can be decided [18.3]. -/
 instance Machine.decideWithin (M N : Machine A) : Decidable (M.value ⊑ N.value) :=
   let P : M.State × N.State → Bool := fun q => !M.accept q.1 || N.accept q.2
   letI : Decidable (∀ w : Tuple α, P ((M.pair N (· && ·)).run w) = true) :=
@@ -262,12 +264,12 @@ instance Machine.decideWithin (M N : Machine A) : Decidable (M.value ⊑ N.value
         rw [Machine.run_pair]
         exact (not_or_eq_true_iff _ _).mpr (h w))
 
-/-- Whether two recognised values are equal can be decided. -/
+/-- Whether two recognised values are equal can be decided [18.3]. -/
 instance Machine.decideEq (M N : Machine A) : Decidable (M.value = N.value) :=
   decidable_of_iff (M.value ⊑ N.value ∧ N.value ⊑ M.value)
     ⟨fun h => within_antisymm h.1 h.2, fun h => h ▸ ⟨within_refl _, within_refl _⟩⟩
 
-/-- Whether a recognised value has a tuple, that is, is not `!`, can be decided. -/
+/-- Whether a recognised value has a tuple, that is, is not `!`, can be decided [18.3]. -/
 instance Machine.decideInhabited (M : Machine A) : Decidable (Inhabited M.value) :=
   let P : M.State → Bool := fun q => !M.accept q
   letI : Decidable (∀ w : Tuple α, P (M.run w) = true) := Machine.decideForall M P

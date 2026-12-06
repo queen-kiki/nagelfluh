@@ -20,6 +20,8 @@ identity gives the value back (`fold_identity`; for data, with the identity on `
 A recursive type is a least fixed point: `lfp B` is the smallest `T` with `B T ⊑ T`, written
 `μX. B X`. To show that `fold F` of a recursive type stays within `T`, show it for one layer
 (`fold_lfp_sound`).
+
+SPEC sections 15 and 16.
 -/
 
 namespace Nagelfluh
@@ -30,18 +32,18 @@ variable {α : Type u}
 /-! ## Folding -/
 
 mutual
-  /-- One atom, folded: a box is folded inside and then given to `F`. -/
+  /-- One atom, folded: a box is folded inside and then given to `F` [15.1]. -/
   def foldAtom (F : Value α) : Atom α → Value α
     | .leaf x n => single [Atom.leaf x n]
     | .step β b => single [Atom.step β b]
     | .box l w => app F (box l (foldTuple F w))
-  /-- One tuple, folded: its atoms folded, side by side. -/
+  /-- One tuple, folded: its atoms folded, side by side [15.1]. -/
   def foldTuple (F : Value α) : Tuple α → Value α
     | [] => unit
     | a :: w => foldAtom F a ⋅ foldTuple F w
 end
 
-/-- `fold F a`: every tuple of `a`, folded. -/
+/-- `fold F a`: every tuple of `a`, folded [15.1]. -/
 def fold (F a : Value α) : Value α := fun r => ∃ w, a w ∧ foldTuple F w r
 
 theorem foldTuple_append (F : Value α) :
@@ -57,13 +59,16 @@ theorem fold_single (F : Value α) (w : Tuple α) : fold F (single w) = foldTupl
   · rintro ⟨v, hv, hr⟩; cases hv; exact hr
   · intro h; exact ⟨w, rfl, h⟩
 
+/-- [15.2] -/
 theorem fold_nothing (F : Value α) : fold F nothing = nothing := by
   ext r; constructor
   · rintro ⟨_, h, _⟩; exact h
   · intro h; exact h.elim
 
+/-- [15.2] -/
 theorem fold_unit (F : Value α) : fold F unit = unit := fold_single F []
 
+/-- [15.3] -/
 theorem fold_sum (F a b : Value α) : fold F (a ⊔ b) = fold F a ⊔ fold F b := by
   ext r; constructor
   · rintro ⟨w, hw | hw, hr⟩
@@ -73,6 +78,7 @@ theorem fold_sum (F a b : Value α) : fold F (a ⊔ b) = fold F a ⊔ fold F b :
     · exact ⟨w, Or.inl hw, hr⟩
     · exact ⟨w, Or.inr hw, hr⟩
 
+/-- [15.4] -/
 theorem fold_tuple (F a b : Value α) : fold F (a ⋅ b) = fold F a ⋅ fold F b := by
   ext r; constructor
   · rintro ⟨_, ⟨u, v, hu, hv, rfl⟩, hr⟩
@@ -83,11 +89,11 @@ theorem fold_tuple (F a b : Value α) : fold F (a ⋅ b) = fold F a ⋅ fold F b
     refine ⟨u ++ v, ⟨u, v, hu, hv, rfl⟩, ?_⟩
     rw [foldTuple_append]; exact ⟨r₁, r₂, hr₁, hr₂, rfl⟩
 
-/-- A name stays as it is. -/
+/-- A name stays as it is [15.5]. -/
 theorem fold_leaf (F : Value α) (x : α) (n : Int) : fold F (leaf x n) = leaf x n := by
   unfold leaf; rw [fold_single, foldTuple_one]; rfl
 
-/-- A box around one tuple: fold the content, box it again, give it to `F`. -/
+/-- A box around one tuple: fold the content, box it again, give it to `F` [15.6]. -/
 theorem fold_box_single (F : Value α) (l : Option α) (w : Tuple α) :
     fold F (box l (single w)) = app F (box l (foldTuple F w)) := by
   have h : box l (single w) = single [Atom.box l w] := by
@@ -96,7 +102,7 @@ theorem fold_box_single (F : Value α) (l : Option α) (w : Tuple α) :
     · intro hv; exact ⟨w, rfl, hv⟩
   rw [h, fold_single, foldTuple_one]; rfl
 
-/-- A box around any value: `F` gets at most the box of the folded content. -/
+/-- A box around any value: `F` gets at most the box of the folded content [15.7]. -/
 theorem fold_box_within (F : Value α) (l : Option α) (a : Value α) :
     fold F (box l a) ⊑ app F (box l (fold F a)) := by
   rintro r ⟨_, ⟨w, hw, rfl⟩, hr⟩
@@ -116,6 +122,7 @@ mutual
     | a :: w => tuple_mono (foldAtom_mono hF a) (foldTuple_mono hF w)
 end
 
+/-- [15.8] -/
 theorem fold_mono {F F' a a' : Value α} (hF : F ⊑ F') (ha : a ⊑ a') : fold F a ⊑ fold F' a' := by
   rintro r ⟨w, hw, hr⟩; exact ⟨w, ha w hw, foldTuple_mono hF w r hr⟩
 
@@ -131,6 +138,7 @@ mutual
     | a :: w => Cont_tuple (Cont_foldAtom hf a) (Cont_foldTuple hf w)
 end
 
+/-- [15.12] -/
 theorem Cont_fold {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
     Cont (fun X => fold (f X) (g X)) := by
   intro X r; constructor
@@ -159,7 +167,7 @@ mutual
       rw [lift_tuple, lift_foldAtom F a, lift_foldTuple F w]
 end
 
-/-- `lift (fold F a) = fold (lift F) (lift a)` -/
+/-- `lift (fold F a) = fold (lift F) (lift a)` [15.9] -/
 theorem lift_fold (F a : Value α) : lift (fold F a) = fold (lift F) (lift a) := by
   ext r; constructor
   · rintro ⟨w, hw, hr⟩
@@ -190,7 +198,7 @@ mutual
       simp only [foldTuple]; rw [foldAtom_identity a, foldTuple_identity w, single_tuple]; rfl
 end
 
-/-- Folding with the identity on every tuple changes nothing. -/
+/-- Folding with the identity on every tuple changes nothing [15.10]. -/
 theorem fold_identity (a : Value α) : fold (lambda everything fun x => x) a = a := by
   ext r; constructor
   · rintro ⟨w, hw, hr⟩; rw [foldTuple_identity] at hr; cases hr; exact hw
@@ -215,7 +223,7 @@ mutual
       rw [foldAtom_identity_data a h.1, foldTuple_identity_data w h.2, single_tuple]; rfl
 end
 
-/-- Folding data with the identity on `Any` changes nothing. -/
+/-- Folding data with the identity on `Any` changes nothing [15.10]. -/
 theorem fold_identity_data {a : Value α} (ha : a ⊑ anything) :
     fold (lambda anything fun x => x) a = a := by
   ext r; constructor
@@ -227,7 +235,7 @@ theorem fold_identity_data {a : Value α} (ha : a ⊑ anything) :
 /-! ## A value closed under folding -/
 
 /-- `T` is closed under what `fold F` does: it holds `()`, tuples of its tuples, and `F` of a
-box of its tuples. -/
+box of its tuples [15.11]. -/
 structure FoldClosed (F T : Value α) : Prop where
   unit_mem : unit ⊑ T
   tuple_closed : T ⋅ T ⊑ T
@@ -255,33 +263,35 @@ mutual
 end
 
 /-- Folding anything lands in a value that is closed under folding and holds every name and
-step. This is how `fold` of `Any` or of a universe gets a type. -/
+step. This is how `fold` of `Any` or of a universe gets a type [15.11]. -/
 theorem fold_within_closed {F T : Value α} (hT : FoldClosed F T)
     (hLeaves : ∀ a : Atom α, (∀ l w, a ≠ Atom.box l w) → T [a]) (a : Value α) : fold F a ⊑ T := by
   rintro r ⟨w, _, hr⟩; exact foldTuple_within_closed hT hLeaves w r hr
 
 /-! ## Recursive types -/
 
-/-- `μX. B X`: the smallest `T` with `B T ⊑ T`. -/
+/-- `μX. B X`: the smallest `T` with `B T ⊑ T` [16.1]. -/
 def lfp (B : Value α → Value α) : Value α := fun w => ∀ T : Value α, B T ⊑ T → T w
 
-/-- Induction: whatever `B` keeps within itself holds all of `μX. B X`. -/
+/-- Induction: whatever `B` keeps within itself holds all of `μX. B X` [16.2]. -/
 theorem lfp_induction {B : Value α → Value α} {T : Value α} (h : B T ⊑ T) : lfp B ⊑ T :=
   fun _ hw => hw T h
 
+/-- [16.3] -/
 theorem lfp_unfold {B : Value α → Value α} (hB : ∀ {X Y}, X ⊑ Y → B X ⊑ B Y) :
     B (lfp B) ⊑ lfp B :=
   fun w hw _ hT => hT w (hB (lfp_induction hT) w hw)
 
+/-- [16.3] -/
 theorem lfp_fold {B : Value α → Value α} (hB : ∀ {X Y}, X ⊑ Y → B X ⊑ B Y) :
     lfp B ⊑ B (lfp B) :=
   lfp_induction (hB (lfp_unfold hB))
 
-/-- A recursive type is its own unfolding. -/
+/-- A recursive type is its own unfolding [16.3]. -/
 theorem lfp_eq {B : Value α → Value α} (hB : ∀ {X Y}, X ⊑ Y → B X ⊑ B Y) : lfp B = B (lfp B) :=
   within_antisymm (lfp_fold hB) (lfp_unfold hB)
 
-/-- The lift of a recursive type is the recursive type one level up. -/
+/-- The lift of a recursive type is the recursive type one level up [16.4]. -/
 theorem lift_lfp (B : Value α → Value α) : lift (lfp B) = lfp (fun X => lift (B (lower X))) := by
   ext w; constructor
   · intro h T hT
@@ -291,7 +301,7 @@ theorem lift_lfp (B : Value α → Value α) : lift (lfp B) = lfp (fun X => lift
     have hS' : lift (B (lower (lift S))) ⊑ lift S := by rw [lower_lift]; exact lift_mono hS
     exact h (lift S) hS'
 
-/-- Folding a recursive type stays within `T` when folding one more layer does. -/
+/-- Folding a recursive type stays within `T` when folding one more layer does [16.5]. -/
 theorem fold_lfp_sound {F T : Value α} {B : Value α → Value α}
     (hStep : ∀ X : Value α, fold F X ⊑ T → fold F (B X) ⊑ T) : fold F (lfp B) ⊑ T := by
   let P : Value α := fun w => foldTuple F w ⊑ T

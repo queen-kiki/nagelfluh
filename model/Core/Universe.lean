@@ -26,7 +26,7 @@ Because levels have no bottom, `lift Any = Any` and `lift (Univ n) = Univ (n+1)`
 Opening a box of one of these types gives a type of the same kind (`unbox_anyAtom`,
 `unbox_atomOn`, `unbox_univ`).
 
-SPEC section 7.
+SPEC section 10.
 -/
 
 namespace Nagelfluh
@@ -37,24 +37,24 @@ variable {α : Type u}
 /-! ## On a level -/
 
 mutual
-  /-- The atom holds no function: a name, or a box of data. -/
+  /-- The atom holds no function: a name, or a box of data [10.1]. -/
   def Atom.isData : Atom α → Prop
     | .leaf _ _ => True
     | .box _ w => isData w
     | .step _ _ => False
-  /-- Every atom of the tuple is data. -/
+  /-- Every atom of the tuple is data [10.1]. -/
   def isData : Tuple α → Prop
     | [] => True
     | a :: w => a.isData ∧ isData w
 end
 
 mutual
-  /-- The atom is data and every name in it, at any depth, has level `n`. -/
+  /-- The atom is data and every name in it, at any depth, has level `n` [10.1]. -/
   def Atom.onLevel (n : Int) : Atom α → Prop
     | .leaf _ m => m = n
     | .box _ w => onLevel n w
     | .step _ _ => False
-  /-- Every atom of the tuple is on level `n`. -/
+  /-- Every atom of the tuple is on level `n` [10.1]. -/
   def onLevel (n : Int) : Tuple α → Prop
     | [] => True
     | a :: w => a.onLevel n ∧ onLevel n w
@@ -124,37 +124,38 @@ theorem onLevel_lowerT {n : Int} {w : Tuple α} : onLevel n (lowerT w) ↔ onLev
 
 /-! ## The types -/
 
-/-- `Atom`: any one atom of data. -/
+/-- `Atom`: any one atom of data [10.2]. -/
 def anyAtom : Value α := fun w => ∃ a, w = [a] ∧ a.isData
 
-/-- `Atom@n`: any one atom on level `n`. -/
+/-- `Atom@n`: any one atom on level `n` [10.3]. -/
 def atomOn (n : Int) : Value α := fun w => ∃ a, w = [a] ∧ a.onLevel n
 
-/-- `T*`: every tuple whose atoms are each in `T`. -/
+/-- `T*`: every tuple whose atoms are each in `T` [10.4]. -/
 def star (T : Value α) : Value α := fun w => ∀ a ∈ w, T [a]
 
-/-- Every tuple, functions included: the top of `⊑`. Not a type of the language. -/
+/-- Every tuple, functions included: the top of `⊑`. Not a type of the language [10.7]. -/
 def everything : Value α := fun _ => True
 
-/-- `Any`: every tuple of data. -/
+/-- `Any`: every tuple of data [10.5]. -/
 def anything : Value α := fun w => isData w
 
-/-- `Univ n`: every tuple on level `n + 1`, the type of the values on level `n`. -/
+/-- `Univ n`: every tuple on level `n + 1`, the type of the values on level `n` [10.6]. -/
 def univ (n : Int) : Value α := fun w => onLevel (n + 1) w
 
-/-- `Any = Atom*` -/
+/-- `Any = Atom*` [10.8] -/
 theorem star_anyAtom : star (anyAtom : Value α) = anything := by
   ext w; rw [anything, isData_iff]; constructor
   · intro h a ha; obtain ⟨b, e, hb⟩ := h a ha; cases e; exact hb
   · intro h a ha; exact ⟨a, rfl, h a ha⟩
 
-/-- Every universe is within `Any`. -/
+/-- Every universe is within `Any` [10.10]. -/
 theorem univ_within_anything (n : Int) : (univ n : Value α) ⊑ anything :=
   fun w hw => isData_of_onLevel (n + 1) w hw
 
+/-- [10.7] -/
 theorem within_everything (a : Value α) : a ⊑ everything := fun _ _ => trivial
 
-/-- `Univ n = Atom@(n+1)*` -/
+/-- `Univ n = Atom@(n+1)*` [10.9] -/
 theorem star_atomOn (n : Int) : star (atomOn (n + 1) : Value α) = univ n := by
   ext w; rw [univ, onLevel_iff]; constructor
   · intro h a ha; obtain ⟨b, e, hb⟩ := h a ha; cases e; exact hb
@@ -166,14 +167,15 @@ theorem star_atomOn_iff {n : Int} {w : Tuple α} : star (atomOn n) w ↔ onLevel
   · intro h a ha; obtain ⟨b, e, hb⟩ := h a ha; cases e; exact hb
   · intro h a ha; exact ⟨a, rfl, h a ha⟩
 
+/-- [10.11] -/
 theorem star_mono {S T : Value α} (h : S ⊑ T) : star S ⊑ star T :=
   fun _ hw a ha => h _ (hw a ha)
 
-/-- A run type holds the empty tuple. -/
+/-- A run type holds the empty tuple [10.12]. -/
 theorem unit_within_star (T : Value α) : unit ⊑ star T := by
   intro w hw a ha; cases hw; simp at ha
 
-/-- Two runs side by side are one run: `T*, T* = T*`. -/
+/-- Two runs side by side are one run: `T*, T* = T*` [10.13]. -/
 theorem star_tuple (T : Value α) : star T ⋅ star T = star T := by
   ext w; constructor
   · rintro ⟨u, v, hu, hv, rfl⟩ a ha
@@ -184,11 +186,11 @@ theorem star_tuple (T : Value α) : star T ⋅ star T = star T := by
 
 theorem lift_everything : lift (everything : Value α) = everything := rfl
 
-/-- `lift Any = Any` -/
+/-- `lift Any = Any` [10.14] -/
 theorem lift_anything : lift (anything : Value α) = anything := by
   ext w; exact isData_lowerT
 
-/-- `lift Atom = Atom` -/
+/-- `lift Atom = Atom` [10.14] -/
 theorem lift_anyAtom : lift (anyAtom : Value α) = anyAtom := by
   ext w; constructor
   · rintro ⟨a, h, ha⟩
@@ -196,7 +198,7 @@ theorem lift_anyAtom : lift (anyAtom : Value α) = anyAtom := by
   · rintro ⟨a, rfl, ha⟩
     exact ⟨a.shift (-1), by simp [lowerT, shiftT], (Atom.isData_shift (-1) a).mpr ha⟩
 
-/-- `lift Atom@n = Atom@(n+1)` -/
+/-- `lift Atom@n = Atom@(n+1)` [10.15] -/
 theorem lift_atomOn (n : Int) : lift (atomOn n : Value α) = atomOn (n + 1) := by
   ext w; constructor
   · rintro ⟨a, h, ha⟩
@@ -208,11 +210,11 @@ theorem lift_atomOn (n : Int) : lift (atomOn n : Value α) = atomOn (n + 1) := b
     rw [Int.add_neg_cancel_right] at h
     exact h.mpr ha
 
-/-- `lift (T*) = (lift T)*` -/
+/-- `lift (T*) = (lift T)*` [10.16] -/
 theorem lift_star (T : Value α) : lift (star T) = star (lift T) := by
   ext w; simp [lift, star, lowerT, shiftT_eq_map]
 
-/-- `lift (Univ n) = Univ (n+1)` -/
+/-- `lift (Univ n) = Univ (n+1)` [10.17] -/
 theorem lift_univ (n : Int) : lift (univ n : Value α) = univ (n + 1) := by
   ext w; exact onLevel_lowerT
 
@@ -220,56 +222,56 @@ theorem lift_univ (n : Int) : lift (univ n : Value α) = univ (n + 1) := by
 
 theorem unbox_everything (l : Option α) : unbox l (everything : Value α) = everything := rfl
 
-/-- `unbox Any = Any` -/
+/-- `unbox Any = Any` [10.18] -/
 theorem unbox_anything (l : Option α) : unbox l (anything : Value α) = anything := by
   ext w
   show isData [Atom.box l w] ↔ isData w
   simp [isData, Atom.isData]
 
-/-- `unbox Atom = Any` -/
+/-- `unbox Atom = Any` [10.18] -/
 theorem unbox_anyAtom (l : Option α) : unbox l (anyAtom : Value α) = anything := by
   ext w; constructor
   · rintro ⟨a, e, ha⟩; cases e; exact ha
   · intro h; exact ⟨_, rfl, h⟩
 
-/-- `unbox Atom@(n+1) = Univ n` -/
+/-- `unbox Atom@(n+1) = Univ n` [10.19] -/
 theorem unbox_atomOn (l : Option α) (n : Int) : unbox l (atomOn (n + 1) : Value α) = univ n := by
   ext w; constructor
   · rintro ⟨a, e, ha⟩; cases e; exact ha
   · intro h; exact ⟨_, rfl, h⟩
 
-/-- A run type holds a box exactly when its content type does. -/
+/-- A run type holds a box exactly when its content type does [10.20]. -/
 theorem unbox_star (l : Option α) (T : Value α) : unbox l (star T) = unbox l T := by
   ext w; simp [unbox, star]
 
-/-- `unbox (Univ n) = Univ n` -/
+/-- `unbox (Univ n) = Univ n` [10.19] -/
 theorem unbox_univ (l : Option α) (n : Int) : unbox l (univ n : Value α) = univ n := by
   rw [← star_atomOn, unbox_star, unbox_atomOn, star_atomOn]
 
 /-! ## Typing in a universe -/
 
-/-- `e :: Univ n` exactly when every tuple of `e` is on level `n` [7.1] -/
+/-- `e :: Univ n` exactly when every tuple of `e` is on level `n` [10.21] -/
 theorem ofType_univ {e : Value α} {n : Int} : e ∷ univ n ↔ ∀ w, e w → onLevel n w := by
   rw [ofType_iff_within_lower]
   exact ⟨fun h w hw => onLevel_liftT.mp (h w hw), fun h w hw => onLevel_liftT.mpr (h w hw)⟩
 
-/-- `x@n :: Univ n` [7.2] -/
+/-- `x@n :: Univ n` [10.22] -/
 theorem leaf_ofType_univ (x : α) (n : Int) : leaf x n ∷ univ n :=
   ofType_univ.mpr fun w hw => by cases hw; simp [onLevel, Atom.onLevel]
 
-/-- `P@n within Univ n` [7.3] -/
+/-- `P@n within Univ n` [10.23] -/
 theorem baseType_within_univ (P : α → Prop) (n : Int) : baseType P n ⊑ univ n := by
   rintro w ⟨x, _, rfl⟩; simp [univ, onLevel, Atom.onLevel]
 
-/-- `P@n :: Univ (n+1)` [7.3] -/
+/-- `P@n :: Univ (n+1)` [10.23] -/
 theorem baseType_ofType_univ (P : α → Prop) (n : Int) : baseType P n ∷ univ (n + 1) :=
   ofType_univ.mpr (baseType_within_univ P n)
 
-/-- `Univ n :: Univ (n+1)` [7.4] -/
+/-- `Univ n :: Univ (n+1)` [10.24] -/
 theorem univ_ofType_univ (n : Int) : (univ n : Value α) ∷ univ (n + 1) :=
   ofType_univ.mpr fun _ h => h
 
-/-- `Univ n :: Univ n` does not hold, as soon as there is one name [7.5]. -/
+/-- `Univ n :: Univ n` does not hold, as soon as there is one name [10.25]. -/
 theorem univ_not_ofType_self (x : α) (n : Int) : ¬ (univ n : Value α) ∷ univ n := by
   intro h
   have h1 : (univ n : Value α) [Atom.leaf x (n + 1)] := by simp [univ, onLevel, Atom.onLevel]
@@ -277,18 +279,18 @@ theorem univ_not_ofType_self (x : α) (n : Int) : ¬ (univ n : Value α) ∷ uni
   simp [onLevel, Atom.onLevel] at h2
   omega
 
-/-- `() :: Univ n` for every `n` [7.6] -/
+/-- `() :: Univ n` for every `n` [10.26] -/
 theorem unit_ofType_univ (n : Int) : (unit : Value α) ∷ univ n :=
   ofType_univ.mpr fun w hw => by cases hw; simp [onLevel]
 
-/-- [7.7] -/
+/-- [10.27] -/
 theorem tuple_ofType_univ {a b : Value α} {n : Int} (ha : a ∷ univ n) (hb : b ∷ univ n) :
     a ⋅ b ∷ univ n := by
   refine ofType_univ.mpr ?_
   rintro _ ⟨u, v, hu, hv, rfl⟩
   exact (onLevel_append n u v).mpr ⟨ofType_univ.mp ha u hu, ofType_univ.mp hb v hv⟩
 
-/-- A box, labelled or not, is in the universe of what it holds [7.8], [7.9]. -/
+/-- A box, labelled or not, is in the universe of what it holds [10.28]. -/
 theorem box_ofType_univ {e : Value α} {n : Int} (l : Option α) (h : e ∷ univ n) :
     box l e ∷ univ n := by
   refine ofType_univ.mpr ?_

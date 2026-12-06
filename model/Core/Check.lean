@@ -21,6 +21,8 @@ Then, for environments `ρ` and `Γ` with `Below ρ Γ`:
 
 The reason is `lost_below`: a fit that loses something in the run loses something in the check,
 because a check counts a fit as lost unless its type is known exactly.
+
+SPEC section 28.
 -/
 
 namespace Nagelfluh.Evaluator
@@ -46,7 +48,7 @@ theorem bot_sup_bot : sup (bot : D) bot = bot :=
 
 /-! ## Bounds -/
 
-/-- `Below v V`: `V` bounds `v`. -/
+/-- `Below v V`: `V` bounds `v` [28.1]. -/
 inductive Below : Val D → Val D → Prop
   | data {a A : D} {ka kA : Bool} : le a A → (kA = true → a = A ∧ ka = true) →
       Below (.data a ka) (.data A kA)
@@ -68,7 +70,7 @@ theorem absent_nothing : (Val.nothing : Val D).absent := rfl
 theorem below_nothing : Below (Val.nothing : Val D) .nothing :=
   Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩)
 
-/-- A value within a type is bounded by "some value within that type". -/
+/-- A value within a type is bounded by "some value within that type" [28.2]. -/
 theorem below_type {d T : D} (h : le d T) (k : Bool) : Below (.data d k) (.data T false) :=
   Below.data h (fun hk => Bool.noConfusion hk)
 
@@ -336,6 +338,20 @@ theorem unbox_below {v V : Val D} (h : Below v V) : Below v.unbox V.unbox := by
   | maybe_none hv => exact below_absent_opt (absent_unbox hv) _
   | maybe_some _ ih => exact below_opt ih
 
+/-- What bounds a value that is something bounds it as what it is when it is something. -/
+theorem below_sure {v V : Val D} (h : Below v V) : ¬ v.absent → Below v.sure V.sure := by
+  induction h with
+  | data h₁ h₂ => exact fun _ => Below.data h₁ h₂
+  | pair ha hb _ _ => exact fun _ => Below.pair ha hb
+  | box ha _ => exact fun _ => Below.box ha
+  | alt ha hb _ _ => exact fun _ => Below.alt ha hb
+  | maybe _ ih => exact fun hn => ih hn
+  | clo hd hρ _ _ => exact fun _ => Below.clo hd hρ
+  | cast hg ht hT _ _ => exact fun _ => Below.cast hg ht hT
+  | arrow ha hb _ _ => exact fun _ => Below.arrow ha hb
+  | maybe_none hv => exact fun hn => (hn hv).elim
+  | maybe_some _ ih => exact fun hn => ih hn
+
 theorem dom_below {f F : Val D} (h : Below f F) : Below f.dom F.dom := by
   induction h with
   | data _ _ => exact below_nothing
@@ -498,7 +514,7 @@ theorem miss_mono {v V : Val D} (h : Below v V) : ∀ t : Val D, miss t v → mi
   | maybe_none hv => exact fun t hm => absurd hv (miss_absent hm)
   | maybe_some _ ih => exact ih
 
-/-- A fit that loses something in the run loses something in the check. -/
+/-- A fit that loses something in the run loses something in the check [28.4]. -/
 theorem lost_below {t T v V : Val D} (ht : Below t T) (hv : Below v V) (h : Lost t v) :
     Lost T V := by
   cases hk : T.known with
@@ -765,7 +781,7 @@ theorem needsV_below {av Av : Val D} {r R : D → Val D} (ha : Below av Av)
 /-! ## Bounded inputs give bounded results -/
 
 mutual
-  /-- In a bounding environment, the result bounds the result. -/
+  /-- In a bounding environment, the result bounds the result [28.3]. -/
   theorem Eval.bounded {e : Term D} {ρ Γ r R : Val D} (hρ : Below ρ Γ) (h : Eval e ρ r)
       (h' : Eval e Γ R) : Below r R :=
     match e, ρ, Γ, r, R, hρ, h, h' with
@@ -1066,7 +1082,7 @@ mutual
       obtain ⟨A, hA⟩ := terminates a' Γ
       have hf := Eval.bounded hρ h₁ hF
       exact Drops.app_arg hF hA (fun hFabs => hn (hf.absent hFabs))
-        (lost_below (dom_below hf) (Eval.bounded hρ h₂ hA) hl)
+        (lost_below (dom_below (below_sure hf hn)) (Eval.bounded hρ h₂ hA) hl)
     | _, _, .app_run (f := f') (a := a') h₁ h₂ h₃, hρ => by
       obtain ⟨F, hF⟩ := terminates f' Γ
       obtain ⟨A, hA⟩ := terminates a' Γ
@@ -1088,7 +1104,7 @@ mutual
         (apply_total F (all_good F) _ (all_good _)).1
       have hR := fun x => Classical.choose_spec (hall x)
       exact Drops.fold_needs hF hA hR (fun hFabs => hn (hf.absent hFabs))
-        (lost_below (dom_below hf)
+        (lost_below (dom_below (below_sure hf hn))
           (needsV_below (Eval.bounded hρ h₂ hA) fun x =>
             Apply.bounded hf (below_known x) (h₃ x) (hR x)) hl)
     | _, _, .fold_handler (f := f') (a := a') h₁ hx hd, hρ => by
@@ -1136,7 +1152,8 @@ mutual
     | _, _, .cast_arg hn hl, hf, hp => by
       cases hf with
       | cast hg ht hT =>
-        exact DropsRun.cast_arg (fun hG => hn (hg.absent hG)) (lost_below (dom_below hg) hp hl)
+        exact DropsRun.cast_arg (fun hG => hn (hg.absent hG))
+          (lost_below (dom_below (below_sure hg hn)) hp hl)
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
     | _, _, .cast_fun h₁, hf, hp => by
@@ -1172,35 +1189,35 @@ end
 /-! ## The theorem -/
 
 /-- A check without a drop means a run without a drop: if the program drops nothing in an
-environment, it drops nothing in any environment that one bounds. -/
+environment, it drops nothing in any environment that one bounds [28.5]. -/
 theorem check_sound {e : Term D} {ρ Γ : Val D} (hρ : Below ρ Γ) (h : ¬ Drops e Γ) :
     ¬ Drops e ρ :=
   fun h₀ => h (Drops.bounded hρ h₀)
 
-/-- And the result of the check bounds the result of the run. -/
+/-- And the result of the check bounds the result of the run [28.3]. -/
 theorem check_result {e : Term D} {ρ Γ r R : Val D} (hρ : Below ρ Γ) (h : Eval e ρ r)
     (h' : Eval e Γ R) : Below r R :=
   Eval.bounded hρ h h'
 
-/-- The data in the result of the run is within the data in the result of the check. -/
+/-- The data in the result of the run is within the data in the result of the check [28.3]. -/
 theorem check_result_within {e : Term D} {ρ Γ r R : Val D} (hρ : Below ρ Γ) (h : Eval e ρ r)
     (h' : Eval e Γ R) : le r.dpart R.dpart :=
   (Eval.bounded hρ h h').dpart.1
 
 /-- Checking one level up: the program one level up, in an environment that bounds the values
-one level up. If that drops nothing, the program drops nothing. -/
+one level up. If that drops nothing, the program drops nothing [28.6]. -/
 theorem check_one_level_up {e : Term D} {ρ Γ : Val D} (hρ : Below (shiftV 1 ρ) Γ)
     (h : ¬ Drops (e.shift 1) Γ) : ¬ Drops e ρ :=
   fun h₀ => check_sound hρ h ((drops_shift_iff 1 e ρ).mpr h₀)
 
-/-- And its result bounds the lift of the result. -/
+/-- And its result bounds the lift of the result [28.6]. -/
 theorem check_one_level_up_result {e : Term D} {ρ Γ r T : Val D} (hρ : Below (shiftV 1 ρ) Γ)
     (h : Eval e ρ r) (h' : Eval (e.shift 1) Γ T) : Below (shiftV 1 r) T :=
   Eval.bounded hρ (Eval.shift 1 h) h'
 
 /-! ## A check -/
 
-/-- The identity on `T`, given "some value within `T`", drops nothing. -/
+/-- The identity on `T`, given "some value within `T`", drops nothing [28.7]. -/
 theorem identity_checks (T : D) (ρ : Val D) :
     ¬ Drops (.app (.lam (.const T) (.var 0)) (.var 0)) (.pair (.data T false) ρ) := by
   intro h
@@ -1224,7 +1241,7 @@ theorem identity_checks (T : D) (ρ : Val D) :
       cases ha
       rcases hl with hl | ⟨_, hl⟩
       · exact hl (Data.le_refl T)
-      · simp [Val.dom, Val.known] at hl
+      · simp [Val.sure, Val.dom, Val.known] at hl
   | app_run hf ha h₃ =>
     cases hf with
     | lam hd =>
@@ -1235,7 +1252,7 @@ theorem identity_checks (T : D) (ρ : Val D) :
         cases hr with
         | clo _ hb => exact not_drops_var _ _ hb
 
-/-- So it drops nothing on any value within `T`: checked once, true for every input. -/
+/-- So it drops nothing on any value within `T`: checked once, true for every input [28.7]. -/
 theorem identity_runs {d T : D} (h : le d T) :
     ¬ Drops (.app (.lam (.const T) (.var 0)) (.var 0)) (.pair (.data d true) (.nothing : Val D)) :=
   check_sound (Below.pair (below_type h true) below_nothing) (identity_checks T .nothing)

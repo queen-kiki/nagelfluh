@@ -19,7 +19,7 @@ A type is a value one level up:
 `e ∷ T` says the same as `e ⊑ lower T`: the values of type `T` are `lower T`. The part of an
 argument `X` that fits a domain `D` is therefore `X ⊓ lower D`.
 
-SPEC sections 4 and 5.
+SPEC sections 5 and 6.
 -/
 
 namespace Nagelfluh
@@ -31,12 +31,12 @@ variable {α : Type u}
 
 mutual
   /-- The atom with every level in it moved by `k`: in boxes, in the inputs and outputs of
-  steps. -/
+  steps [5.2]. -/
   def Atom.shift (k : Int) : Atom α → Atom α
     | .leaf x n => .leaf x (n + k)
     | .box l w => .box l (shiftT k w)
     | .step β b => .step (shiftTs k β) (shiftT k b)
-  /-- `Atom.shift` on every atom of a tuple. -/
+  /-- `Atom.shift` on every atom of a tuple [5.2]. -/
   def shiftT (k : Int) : Tuple α → Tuple α
     | [] => []
     | a :: w => a.shift k :: shiftT k w
@@ -58,7 +58,7 @@ theorem shiftT_append (k : Int) (u v : Tuple α) : shiftT k (u ++ v) = shiftT k 
   simp [shiftT_eq_map]
 
 mutual
-  /-- Moving by `j` and then by `k` is moving by `j + k`. -/
+  /-- Moving by `j` and then by `k` is moving by `j + k` [5.3]. -/
   theorem Atom.shift_shift (j k : Int) : ∀ a : Atom α, (a.shift j).shift k = a.shift (j + k)
     | .leaf x n => by simp [Atom.shift, Int.add_assoc]
     | .box l w => by simp [Atom.shift, shiftT_shiftT j k w]
@@ -73,7 +73,7 @@ mutual
 end
 
 mutual
-  /-- Moving by nothing changes nothing. -/
+  /-- Moving by nothing changes nothing [5.3]. -/
   theorem Atom.shift_zero : ∀ a : Atom α, a.shift 0 = a
     | .leaf x n => by simp [Atom.shift]
     | .box l w => by simp [Atom.shift, shiftT_zero w]
@@ -113,7 +113,7 @@ theorem liftT_eq_iff {u v : Tuple α} : liftT u = v ↔ u = lowerT v :=
 theorem lowerT_eq_iff {u v : Tuple α} : lowerT u = v ↔ u = liftT v :=
   ⟨fun h => by rw [← h, liftT_lowerT], fun h => by rw [h, lowerT_liftT]⟩
 
-/-- Lifting a tuple loses nothing [4.1]. -/
+/-- Lifting a tuple loses nothing [5.7]. -/
 theorem liftT_inj {u v : Tuple α} (h : liftT u = liftT v) : u = v := by
   rw [liftT_eq_iff.mp h, lowerT_liftT]
 
@@ -159,10 +159,10 @@ theorem getElem?_liftT (u : Tuple α) (i : Nat) : (liftT u)[i]? = u[i]?.map (Ato
 
 /-! ## `lift` and `lower` on values -/
 
-/-- `lift a`: `w` is in it when `w` one level down is in `a`. -/
+/-- `lift a`: `w` is in it when `w` one level down is in `a` [5.4]. -/
 def lift (a : Value α) : Value α := fun w => a (lowerT w)
 
-/-- `lower a`: `w` is in it when `w` one level up is in `a`. -/
+/-- `lower a`: `w` is in it when `w` one level up is in `a` [5.5]. -/
 def lower (a : Value α) : Value α := fun w => a (liftT w)
 
 /-- The tuples of `lift a` are the tuples of `a`, lifted. -/
@@ -175,15 +175,15 @@ theorem lift_iff {a : Value α} {w : Tuple α} : lift a w ↔ ∃ u, a u ∧ w =
 @[simp] theorem lower_lowerT {a : Value α} {u : Tuple α} : lower a (lowerT u) ↔ a u := by
   simp [lower]
 
-/-- `lower` undoes `lift`. -/
+/-- `lower` undoes `lift` [5.6]. -/
 @[simp] theorem lower_lift (a : Value α) : lower (lift a) = a := by
   ext w; simp [lift, lower]
 
-/-- `lift` undoes `lower`: every value is the lift of a value. -/
+/-- `lift` undoes `lower`: every value is the lift of a value [5.6]. -/
 @[simp] theorem lift_lower (a : Value α) : lift (lower a) = a := by
   ext w; simp [lift, lower]
 
-/-- `lift a ⊑ b` says the same as `a ⊑ lower b`. -/
+/-- `lift a ⊑ b` says the same as `a ⊑ lower b` [5.8]. -/
 theorem lift_within_iff {a b : Value α} : lift a ⊑ b ↔ a ⊑ lower b := by
   constructor
   · intro h w hw; exact h (liftT w) (lift_liftT.mpr hw)
@@ -195,27 +195,27 @@ theorem lift_mono {a b : Value α} (h : a ⊑ b) : lift a ⊑ lift b := fun w hw
 
 theorem lower_mono {a b : Value α} (h : a ⊑ b) : lower a ⊑ lower b := fun w hw => h (liftT w) hw
 
-/-- `lift a within lift b` exactly when `a within b` [4.7] -/
+/-- `lift a within lift b` exactly when `a within b` [5.9] -/
 theorem lift_within {a b : Value α} : lift a ⊑ lift b ↔ a ⊑ b := by
   rw [lift_within_iff, lower_lift]
 
-/-- `lift (a | b) = lift a | lift b` [4.2] -/
+/-- `lift (a | b) = lift a | lift b` [5.10] -/
 theorem lift_sum (a b : Value α) : lift (a ⊔ b) = lift a ⊔ lift b := rfl
 
-/-- `lift (a & b) = lift a & lift b` -/
+/-- `lift (a & b) = lift a & lift b` [5.11] -/
 theorem lift_meet (a b : Value α) : lift (a ⊓ b) = lift a ⊓ lift b := rfl
 
-/-- `lift ! = !` [4.4] -/
+/-- `lift ! = !` [5.13] -/
 theorem lift_nothing : lift (nothing : Value α) = nothing := rfl
 
 /-- The lift of one tuple. -/
 theorem lift_single (w : Tuple α) : lift (single w) = single (liftT w) := by
   ext v; exact lowerT_eq_iff
 
-/-- `lift () = ()` [4.4] -/
+/-- `lift () = ()` [5.13] -/
 theorem lift_unit : lift (unit : Value α) = unit := lift_single []
 
-/-- `lift (a, b) = lift a, lift b` [4.3] -/
+/-- `lift (a, b) = lift a, lift b` [5.12] -/
 theorem lift_tuple (a b : Value α) : lift (a ⋅ b) = lift a ⋅ lift b := by
   ext w; constructor
   · rintro ⟨u, v, hu, hv, h⟩
@@ -238,73 +238,76 @@ theorem lower_ofList (β : List (Tuple α)) : lower (ofList β) = ofList (β.map
     obtain ⟨u, hu, rfl⟩ := List.mem_map.mp h
     exact lower_lowerT.mpr hu
 
+/-- [5.15] -/
 theorem lower_sum (a b : Value α) : lower (a ⊔ b) = lower a ⊔ lower b := rfl
 
+/-- [5.15] -/
 theorem lower_meet (a b : Value α) : lower (a ⊓ b) = lower a ⊓ lower b := rfl
 
+/-- [5.15] -/
 theorem lower_tuple (a b : Value α) : lower (a ⋅ b) = lower a ⋅ lower b := by
   rw [← lower_lift (lower a ⋅ lower b), lift_tuple, lift_lower, lift_lower]
 
-/-- `x@n` -/
+/-- `x@n` [5.1] -/
 def leaf (x : α) (n : Int) : Value α := single [Atom.leaf x n]
 
-/-- `lift x@n = x@(n+1)` [4.5] -/
+/-- `lift x@n = x@(n+1)` [5.14] -/
 theorem lift_leaf (x : α) (n : Int) : lift (leaf x n) = leaf x (n + 1) := by
   unfold leaf; rw [lift_single, liftT_leaf]
 
 /-! ## Typing -/
 
-/-- `e :: T` [5.1] -/
+/-- `e :: T` [6.1] -/
 def ofType (e T : Value α) : Prop := lift e ⊑ T
 
 @[inherit_doc] infix:50 " ∷ " => ofType
 
-/-- The values of type `T` are `lower T`. -/
+/-- The values of type `T` are `lower T` [6.2]. -/
 theorem ofType_iff_within_lower {e T : Value α} : e ∷ T ↔ e ⊑ lower T := lift_within_iff
 
-/-- `e :: T` exactly when all of `e` fits `T`: `e & lower T = e`. -/
+/-- `e :: T` exactly when all of `e` fits `T`: `e & lower T = e` [6.3]. -/
 theorem ofType_iff_fits {e T : Value α} : e ∷ T ↔ e ⊓ lower T = e := by
   rw [ofType_iff_within_lower, within_iff_meet]
 
-/-- [5.2] -/
+/-- [6.4] -/
 theorem ofType_tuple {a b A B : Value α} (ha : a ∷ A) (hb : b ∷ B) : a ⋅ b ∷ A ⋅ B := by
   unfold ofType; rw [lift_tuple]; exact tuple_mono ha hb
 
-/-- [5.3] -/
+/-- [6.5] -/
 theorem ofType_sum {a b T : Value α} : a ⊔ b ∷ T ↔ a ∷ T ∧ b ∷ T := sum_within
 
-/-- `() :: ()` [5.4] -/
+/-- `() :: ()` [6.6] -/
 theorem ofType_unit : (unit : Value α) ∷ unit := by
   unfold ofType; rw [lift_unit]; exact within_refl _
 
-/-- `! :: T` for every `T` [5.5] -/
+/-- `! :: T` for every `T` [6.7] -/
 theorem ofType_nothing (T : Value α) : nothing ∷ T := nothing_within T
 
-/-- `x :: lift A` exactly when `x within A` [5.6] -/
+/-- `x :: lift A` exactly when `x within A` [6.8] -/
 theorem ofType_lift {x A : Value α} : x ∷ lift A ↔ x ⊑ A := lift_within
 
-/-- A type may grow [5.7]. -/
+/-- A type may grow [6.9]. -/
 theorem ofType_mono {e T T' : Value α} (h : e ∷ T) (hT : T ⊑ T') : e ∷ T' := within_trans h hT
 
-/-- A value may shrink [5.8]. -/
+/-- A value may shrink [6.10]. -/
 theorem ofType_anti {e e' T : Value α} (h : e ∷ T) (he : e' ⊑ e) : e' ∷ T :=
   within_trans (lift_mono he) h
 
-/-- `x@n :: x@(n+1)` [5.9] -/
+/-- `x@n :: x@(n+1)` [6.11] -/
 theorem leaf_ofType (x : α) (n : Int) : leaf x n ∷ leaf x (n + 1) := by
   unfold ofType; rw [lift_leaf]; exact within_refl _
 
-/-- `x@n :: x@n` does not hold [5.10]. -/
+/-- `x@n :: x@n` does not hold [6.12]. -/
 theorem leaf_not_ofType_self (x : α) (n : Int) : ¬ leaf x n ∷ leaf x n := by
   intro h
   have : leaf x n [Atom.leaf x (n + 1)] := h _ (by rw [lift_leaf]; rfl)
   simp [leaf, single] at this
   omega
 
-/-- The base type `P@n`: every name that passes `P`, at level `n + 1`. `Num` is one of these. -/
+/-- The base type `P@n`: every name that passes `P`, at level `n + 1`. `Num` is one of these [6.13]. -/
 def baseType (P : α → Prop) (n : Int) : Value α := fun w => ∃ x, P x ∧ w = [Atom.leaf x (n + 1)]
 
-/-- `x@n :: P@n` exactly when `P x` [5.11] -/
+/-- `x@n :: P@n` exactly when `P x` [6.14] -/
 theorem leaf_ofType_baseType {P : α → Prop} {x : α} {n : Int} :
     leaf x n ∷ baseType P n ↔ P x := by
   unfold ofType; rw [lift_leaf]
@@ -314,11 +317,11 @@ theorem leaf_ofType_baseType {P : α → Prop} {x : α} {n : Int} :
     cases e; exact hy
   · intro h w hw; cases hw; exact ⟨x, h, rfl⟩
 
-/-- `lift (t@0 | f@0) = t@1 | f@1` [5.12] -/
+/-- `lift (t@0 | f@0) = t@1 | f@1` [6.15] -/
 theorem bool_is_lift (t f : α) : lift (leaf t 0 ⊔ leaf f 0) = leaf t 1 ⊔ leaf f 1 := by
   rw [lift_sum, lift_leaf, lift_leaf]; rfl
 
-/-- The values `t@0 | f@0` are not their type [5.12]. -/
+/-- The values `t@0 | f@0` are not their type [6.15]. -/
 theorem values_ne_type (t f : α) : leaf t 0 ⊔ leaf f 0 ≠ leaf t 1 ⊔ leaf f 1 := by
   intro h
   have : (leaf t 0 ⊔ leaf f 0) [Atom.leaf t 0] := Or.inl rfl

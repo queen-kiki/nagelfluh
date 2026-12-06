@@ -1,427 +1,700 @@
-# Nagelfluh: language specification
+# nagelfluh: the core
 
-Rule numbers in brackets refer to the appendix.
+A term of nagelfluh means a set of flat tuples of atoms. Part I says what each former means and
+which laws hold. Part II says how a term is run, what a type error is, and why a check tells the
+truth about every run.
 
-## 1. Terms and their meaning
+Every rule is a definition or a theorem of the Lean core in `model/Core`. A rule ends with the
+Lean names it is taken from, after a `·`; the Lean doc comment of each carries the rule's
+number. Each section names its files. Where this text and the Lean differ, the Lean is right.
+Build it with `lake build` in `model/`.
 
-An **atom** is one of:
+In the laws, `x@n` is the name `x` on level `n`, `a b c` are values, `S T A B D` are values
+used as types, `F G` are functions, `l` is a label and `i` a position.
 
-- a name at a level, `x@n` (`n` a natural number),
-- a box `{w}` around a tuple `w`,
-- a step `[u1 .. uk] => b`: a finite list of input tuples and one output tuple.
+## How a term is written
 
-A **tuple** is a finite sequence of atoms. A **term** denotes a set of tuples. Two terms are equal exactly when they denote the same set [1.1].
+This section is not from Lean. It fixes the spelling of the formers.
 
-| term | its tuples |
+| written | former |
 |---|---|
-| `!` | none |
-| `()` | the empty tuple only |
-| `x@n` | the one-atom tuple `x@n` |
-| `a \| b` | the tuples of `a` and the tuples of `b` |
-| `a, b` | every `u v` (concatenation) with `u` from `a` and `v` from `b` |
-| `{a}` | the one-atom tuple `{u}` for each tuple `u` of `a` |
-| `l: e` | the same as `{l@n, e}`; the label is a name at a level |
-| `lift a` | section 4 |
-| `t.i`, `t.l` | section 8 |
-| `F X`, `(x :: D) => e` | section 9 |
-| `Univ n` | section 7 |
-
-Tuples are flat: `a, b` adds no atom of its own.
-
-## 2. Algebra of tuples and sums
-
-```
-(a, b), c = a, (b, c)          [2.1]
-a, () = a        (), a = a     [2.2]
-a, ! = !         !, a = !      [2.3]
-(a | b) | c = a | (b | c)      [2.4]
-a | b = b | a                  [2.5]
-a | ! = a        a | a = a     [2.6]
-a, (b | c) = (a, b) | (a, c)   [2.7]
-(a | b), c = (a, c) | (b, c)   [2.8]
-```
-
-## 3. The order "within"
-
-`a within b` holds when every tuple of `a` is a tuple of `b`.
-
-```
-a within b   iff   a | b = b                            [3.1]
-a within a                                              [3.2]
-a within b, b within c   =>   a within c                [3.3]
-a within b, b within a   =>   a = b                     [3.4]
-! within a                                              [3.5]
-a within a | b        b within a | b                    [3.6]
-a | b within c   iff   a within c and b within c        [3.7]
-a within A, b within B   =>   a, b within A, B          [3.8]
-a within A, b within B   =>   a | b within A | B        [3.9]
-```
-
-## 4. Levels and `lift`
-
-`lift a` raises the level of every name in every tuple of `a` by one, at any depth (inside boxes, inside the inputs and outputs of steps). Lifting a tuple is injective [4.1].
-
-```
-lift (a | b) = lift a | lift b        [4.2]
-lift (a, b)  = lift a, lift b         [4.3]
-lift () = ()       lift ! = !         [4.4]
-lift x@n = x@(n+1)                    [4.5]
-lift {a} = {lift a}                   [4.6]
-lift a within lift b  iff  a within b [4.7]
-```
-
-## 5. Typing
-
-```
-e :: T    means    lift e within T                      [5.1]
-```
-
-```
-a :: A, b :: B   =>   a, b :: A, B                      [5.2]
-a | b :: T   iff   a :: T and b :: T                    [5.3]
-() :: ()                                                [5.4]
-! :: T                    for every T                   [5.5]
-x :: lift A   iff   x within A                          [5.6]
-e :: T, T within T'   =>   e :: T'                      [5.7]
-e :: T, e' within e   =>   e' :: T                      [5.8]
-x@n :: x@(n+1)                                          [5.9]
-x@n :: x@n                does not hold                 [5.10]
-```
-
-A **base type** `P@n`, for a property `P` of names, is the set of atoms `x@(n+1)` with `P x`.
-
-```
-x@n :: P@n   iff   P x                                  [5.11]
-```
-
-Example: with names `t`, `f`, the type `lift (t@0 | f@0)` equals `t@1 | f@1`, and it is not equal to `t@0 | f@0` [5.12].
-
-## 6. Boxes and labels
-
-```
-{a | b} = {a} | {b}         {!} = !                     [6.1]
-{a} within {b}   iff   a within b                       [6.2]
-{a} :: {A}       iff   a :: A                           [6.3]
-l@n: (a | b) = (l@n: a) | (l@n: b)                      [6.4]
-e :: T   =>   (l@n: e) :: (l@(n+1): T)                  [6.5]
-```
-
-## 7. Universes
-
-An atom is **on level n** when every name in it, at any depth, has level `n`. `Univ n` is the set of all tuples whose atoms are all on level `n+1`.
-
-```
-e :: Univ n   iff   every atom of every tuple of e
-                    is on level n                       [7.1]
-x@n :: Univ n                                           [7.2]
-P@n within Univ n          P@n :: Univ (n+1)            [7.3]
-Univ n :: Univ (n+1)                                    [7.4]
-Univ n :: Univ n           does not hold, provided
-                           at least one name exists     [7.5]
-() :: Univ n               for every n                  [7.6]
-a :: Univ n, b :: Univ n   =>   a, b :: Univ n          [7.7]
-e :: Univ n   =>   {e} :: Univ n                        [7.8]
-e :: Univ n   =>   (l@n: e) :: Univ n                   [7.9]
-```
-
-## 8. Projection
-
-`t.i` (position, counted from 0): for each tuple of `t` that has an atom at position `i`, the one-atom tuple made of that atom.
-
-`t.l` (label): for each tuple `u` of `t` and each atom of `u` of the form `{l@n, w}`, at any level `n`, the tuple `w`.
-
-```
-(a | b).i = a.i | b.i       !.i = !      ().i = !       [8.1]
-(x@n, b).0 = x@n            when b has a tuple          [8.2]
-(x@n, b).(i+1) = b.i                                    [8.3]
-lift (t.i) = (lift t).i                                 [8.4]
-a within b   =>   a.i within b.i                        [8.5]
-t :: T       =>   t.i :: T.i                            [8.6]
-(a | b).l = a.l | b.l                                   [8.7]
-(l@n: e).l = e                                          [8.8]
-(l@n: a, l@m: b).l = a | b     when a and b each
-                               have a tuple             [8.9]
-t.l = !      when no tuple of t has an atom {l@n, w}    [8.10]
-lift (t.l) = (lift t).l                                 [8.11]
-a within b   =>   a.l within b.l                        [8.12]
-t :: T       =>   t.l :: T.l                            [8.13]
-```
-
-## 9. Functions
-
-A function is a value: a set of steps.
-
-### 9.1 Lambda and application
-
-`(x :: D) => e` is the set of one-atom tuples `[u1 .. uk] => b` such that `k >= 1`, the lift of every `ui` is in `D`, and `b` is a tuple of `e` with `x` standing for the set `{u1, .., uk}` [9.1].
-
-`F X` has two readings. They agree whenever every tuple of `F` is a single step [9.4]. Programs (section 13) use the general one.
-
-- Single-step: all `b` such that `F` has a step `[u1 .. uk] => b` with every `ui` in `X` [9.2].
-- General: take a tuple of `F` that consists only of steps `B1 => b1, .., Bm => bm`. If every concatenation `u1 .. um` with `ui` from `Bi` is in `X`, the result has the tuple `b1 .. bm`. Tuples of `F` containing a name or a box contribute nothing [9.3].
-
-A body `f` (a map from terms to terms) is **continuous** when a tuple is in `f X` exactly when it is in `f B` for some finite list `B` of tuples of `X`. Continuous bodies are monotone [9.5]. Write `X/D` for the tuples `u` of `X` whose lift is in `D`.
-
-```
-(F | G) X = F X | G X          ! X = !                  [9.6]
-x@n X = !                      (single-step reading)    [9.7]
-F within F', X within X'   =>   F X within F' X'        [9.8]
-((x :: D) => f x) X = f (X/D)  if X/D has a tuple,
-                    = !        otherwise
-                               (f continuous)           [9.9]
-((x :: D) => f x) ! = !                                 [9.10]
-f X within g X for all X   =>
-    (x :: D) => f x  within  (x :: D) => g x            [9.11]
-(l@n: F).l X = F X                                      [9.12]
-() () = ()                                              [9.13]
-lift (F X) = (lift F) (lift X)                          [9.14]
-```
-
-[9.14] holds in the general reading without condition, and in the single-step reading when every tuple of `F` is a single step.
-
-Application filters the argument by the domain: alternatives outside `D` are dropped, and if none remain the result is `!`.
-
-### 9.2 Lifting a lambda
-
-`D` is **liftable** when every tuple of `D` is the lift of some tuple.
-
-```
-lift ((x :: D) => f x)  within  (x :: lift D) => g x
-    when lift (f X) within g (lift X) for all X                 [9.15]
-lift ((x :: D) => f x)  =  (x :: lift D) => g x
-    when D is liftable and g (lift X) = lift (f X) for all X    [9.16]
-```
-
-### 9.3 Tuples of functions
-
-Let every tuple of `F` and of `G` be a single step.
-
-```
-r in (F, G) X   iff   F has a step B => b, G has a step C => c,
-                      r = b c, and u v is in X
-                      for all u in B, v in C                    [9.17]
-```
-
-```
-((x :: D) => f x, (y :: E) => g y) (a, b) = f a, g b            [9.18]
-    when f, g are continuous,
-         all tuples u with lift u in D have one common length,
-         lift u in D for every tuple u of a,
-         lift v in E for every tuple v of b,
-         a and b each have a tuple
-```
-
-If in addition every step of `F` and `G` has at least one input, then for a single tuple `w`: `r` is in `(F, G) w` iff `w = u v`, `r = b c`, `b` in `F u`, `c` in `G v` for some split [9.19].
-
-`((x :: D) => x, (y :: E) => y) X` is the set of tuples `u v` of `X` with lift `u` in `D` and lift `v` in `E` [9.20].
-
-### 9.4 Domain and codomain
-
-Take every tuple of `F` that consists only of steps `B1 => b1, .., Bm => bm`. `dom F` is the set of lifts of all concatenations `u1 .. um` with `ui` from `Bi`. `cod F` is the set of lifts of all `b1 .. bm` [9.21].
-
-```
-dom (F | G) = dom F | dom G      cod (F | G) = cod F | cod G    [9.22]
-dom (F, G) = dom F, dom G        cod (F, G) = cod F, cod G
-    when every tuple of F and of G is a single step             [9.23]
-dom ((x :: D) => f x)  within  D                                [9.24]
-F X :: cod F                     for every F and X              [9.25]
-X :: T   =>   F X :: (lift F) T                                 [9.26]
-```
-
-[9.25] and [9.26] are in the general reading.
-
-## 10. Fit
-
-Fit is stated at the call `((x :: D) => e) a`, against the written domain `D`. An alternative `u` of `a` **fits** when `lift u` is in `D`.
-
-```
-a :: T, T within D   =>   every alternative of a fits            [10.1]
-
-every alternative of a fits:
-    ((x :: D) => e) a  =  e with x standing for all of a,
-                          when a has an alternative; else !      [10.2]
-
-no alternative of a fits:
-    ((x :: D) => e) a  =  !                                      [10.3]
-```
-
-Between the two, the alternatives that do not fit are dropped [13.3].
-
-## 11. Function types
-
-```
-(x :: A) -> B x    is    (x :: lift A) => B x                   [11.1]
-A -> B             is    (x :: A) -> B     with B constant      [11.2]
-```
-
-```
-F :: (x :: A) -> B x   iff   every tuple of F is a single step
-    [u1 .. uk] => b with k >= 1, every lift ui in A,
-    and lift b in B (lift {u1, .., uk})                         [11.3]
-F :: A -> B   iff   the same with  lift b in B                  [11.4]
-F :: A -> B   iff   dom F within A and cod F within B,
-    when every tuple of F is a single step
-    with at least one input                                     [11.5]
-```
-
-```
-F :: (x :: A) -> B x   =>   F X :: B (lift X)   for every X,
-    when B is monotone                                          [11.6]
-F :: A -> B   =>   F X :: B                     for every X     [11.7]
-D within A, and f B0 :: B (lift B0) for every nonempty finite
-    B0 whose tuples have their lifts in D
-    =>   (x :: D) => f x  ::  (x :: A) -> B x                   [11.8]
-A within A', B within B'   =>   A -> B within A' -> B'          [11.9]
-F | G :: A -> B   iff   F :: A -> B and G :: A -> B             [11.10]
-```
-
-`F X` in [11.6] and [11.7] is the single-step reading. The arrow is covariant in both positions: `A` bounds the inputs of `F` from above.
-
-## 12. Functions generic over levels
-
-`F` is **level-generic** when `lift F within F`.
-
-```
-F level-generic, X :: T   =>   F X :: F T                       [12.1]
-```
-
-A program (section 13) is **generic** when every constant `c` in it has `lift c within c` and every lambda domain `D` in it has `lift D within D`.
-
-```
-e generic, lift env(v) within env'(v) for every variable v
-    =>   lift (e[env]) within e[env']                           [12.2]
-e generic   =>   e with every free variable set to !
-                 is level-generic                               [12.3]
-```
-
-The identity on the set of all tuples, `(x :: all) => x`, is level-generic [12.4].
-
-## 13. Whole programs
-
-A program is built from variables, constant terms, `,`, `|`, `{}`, `.i`, `.l`, `lift`, application (general reading) and `(x :: D) => e` with `D` a constant term. An environment gives a term to every free variable.
-
-`up e` is `e` with every constant `c` replaced by `lift c` and every lambda domain `D` replaced by `lift D`. Nothing else changes.
-
-```
-env within env' at every variable   =>   e[env] within e[env']          [13.1]
-e is continuous in each free variable                                   [13.2]
-((x :: D) => e) a  =  e[x := a/D]   if a/D has a tuple,  else  !        [13.3]
-((x :: D) => x, x) a  =  a/D, a/D                                       [13.4]
-((x :: D) => (y :: E) => x, y) a b  =  a/D, b/E                         [13.5]
-lift (e[env])  within  (up e)[lift env]                                 [13.6]
-all lambda domains in e liftable   =>
-    (up e)[lift env] = lift (e[env])                                    [13.7]
-v :: G(v) for every variable v with value v and type G(v)
-    =>   e[env] :: (up e)[G]                                            [13.8]
-```
-
-Checking a program is running its `up` on the types of its free variables: the result is a type of the program's value. [13.8] holds for every program.
-
-By [13.4] a function sees its whole argument: `((x :: D) => x, x) (a | b)` contains the cross term `a/D, b/D`.
-
-## Not specified
-
-- Concrete syntax beyond the notation used here: precedence, how levels of names and labels are written or inferred.
-- Any evaluation procedure. Terms have meanings as sets; nothing is said about computing or deciding `within` or `::`.
-- A notion of rejected program, and which results are reported. An application where nothing fits yields `!`, and `! :: T` for every `T` [10.3, 13.8].
-- Fit for a function that is not written as a lambda at the call, such as a variable, a sum of functions or a tuple of functions.
-- Totality. `F :: A -> B` bounds `dom F` by `A`; it does not state `A within dom F`.
-- Equality of `dom ((x :: D) => e)` with `D`.
-- A characterisation of `(x :: A) -> B x` through `dom` and `cod`.
-- Projection past a box or a step: [8.2] and [8.3] cover a leading name only.
-- A rule for `F (a | b)` in terms of `F a` and `F b`, other than monotonicity and [13.4].
-- Which universe, if any, contains function values and function types.
-- A relation between `Univ n` and `lift`, and between `Univ n` and `Univ (n+1)` under `within`.
-- Converses of [5.2], [7.7], [7.8].
-- Recursion, an eta rule, substitution, equality of names.
-
-## Appendix: rule to Lean name
-
-| rule | Lean |
-|---|---|
-| 1.1 | `Letter`, `Word`, `Lang`, `Lang.ext`, `zero`, `one`, `sum`, `tup`, `atom`, `single`, `box`, `field` |
-| 2.1 | `tup_assoc` |
-| 2.2 | `tup_one`, `one_tup` |
-| 2.3 | `tup_zero`, `zero_tup` |
-| 2.4, 2.5 | `sum_assoc`, `sum_comm` |
-| 2.6 | `sum_zero`, `sum_idem` |
-| 2.7, 2.8 | `tup_sum`, `sum_tup` |
-| 3.1 | `within`, `within_iff_sum` |
-| 3.2, 3.3, 3.4 | `within_refl`, `within_trans`, `within_antisymm` |
-| 3.5 | `zero_within` |
-| 3.6 | `within_sum_left`, `within_sum_right` |
-| 3.7 | `sum_within` |
-| 3.8, 3.9 | `tup_within`, `sum_mono` |
-| 4.1 | `Letter.lift`, `liftW`, `Lift`, `Letter.lower_lift`, `liftW_inj`, `Lift_liftW` |
-| 4.2, 4.3 | `Lift_sum`, `Lift_tup` |
-| 4.4 | `Lift_one`, `Lift_zero` |
-| 4.5, 4.6 | `Lift_atom`, `Lift_box` |
-| 4.7 | `Lift_within`, `Lift_mono` |
-| 5.1 | `ofType` |
-| 5.2, 5.3 | `ofType_tup`, `ofType_sum` |
-| 5.4, 5.5 | `ofType_one`, `ofType_zero` |
-| 5.6 | `ofType_Lift` |
-| 5.7, 5.8 | `ofType_mono`, `ofType_anti` |
-| 5.9, 5.10 | `atom_ofType`, `atom_not_ofType_self` |
-| 5.11 | `big`, `atom_ofType_big` |
-| 5.12 | `Bool_is_lift`, `values_ne_type` |
-| 6.1 | `box_sum`, `box_zero` |
-| 6.2 | `box_within`, `box_mono` |
-| 6.3 | `ofType_box` |
-| 6.4, 6.5 | `field_sum`, `field_ofType` |
-| 7.1 | `Letter.isLevel`, `Letter.isLevel_lift`, `allLevel`, `allLevel_liftW`, `Univ`, `ofType_Univ` |
-| 7.2 | `atom_ofType_Univ` |
-| 7.3 | `big_within_Univ`, `big_ofType_Univ` |
-| 7.4, 7.5 | `Univ_ofType_Univ`, `Univ_not_ofType_self` |
-| 7.6, 7.7 | `one_ofType_Univ`, `tup_ofType_Univ` |
-| 7.8, 7.9 | `box_ofType_Univ`, `field_ofType_Univ` |
-| 8.1 | `proj`, `proj_sum`, `proj_zero`, `proj_one` |
-| 8.2, 8.3 | `proj_head`, `proj_tail` |
-| 8.4, 8.5, 8.6 | `Lift_proj`, `proj_mono`, `ofType_proj` |
-| 8.7 | `get`, `get_sum` |
-| 8.8, 8.9, 8.10 | `get_field`, `get_twice`, `get_missing` |
-| 8.11, 8.12, 8.13 | `Lift_get`, `get_mono`, `ofType_get` |
-| 9.1 | `graph`, `graph_step`, `graph_single`, `graph_strict`, `Term.eval` (case `lam`) |
-| 9.2 | `App` |
-| 9.3 | `Apply`, `steps`, `prodList` |
-| 9.4 | `Apply_one` |
-| 9.5 | `Cont`, `Cont.mono` |
-| 9.6 | `App_sum`, `App_zero`, `Apply_sum`, `Apply_zero` |
-| 9.7 | `App_atom` |
-| 9.8 | `App_mono`, `Apply_mono` |
-| 9.9 | `App_graph` |
-| 9.10 | `App_graph_zero` |
-| 9.11 | `graph_mono` |
-| 9.12 | `fn_in_record` |
-| 9.13 | `Apply_unit` |
-| 9.14 | `Lift_Apply`, `Lift_App` |
-| 9.15 | `Lift_graph_within` |
-| 9.16 | `Liftable`, `Lift_graph` |
-| 9.17 | `Apply_tup` |
-| 9.18 | `zip_pair`, `unlift` |
-| 9.19 | `StrictF`, `zip_single` |
-| 9.20 | `zip_id` |
-| 9.21 | `dom`, `cod` |
-| 9.22 | `dom_sum`, `cod_sum` |
-| 9.23 | `dom_tup`, `cod_tup` |
-| 9.24 | `dom_graph_within` |
-| 9.25, 9.26 | `Apply_ofType_cod`, `Apply_check` |
-| 10.1 | `fits_of_type` |
-| 10.2, 10.3 | `Term.beta_fits`, `Term.beta_none` |
-| 11.1, 11.2 | `piV`, `arrowV` |
-| 11.3, 11.4 | `ofType_piV`, `ofType_arrowV` |
-| 11.5 | `arrow_iff_dom_cod` |
-| 11.6, 11.7 | `pi_sound`, `arrowV_sound` |
-| 11.8 | `graph_ofType_piV` |
-| 11.9, 11.10 | `arrowV_mono`, `sum_ofType_arrowV` |
-| 12.1 | `LevelGeneric`, `generic_check` |
-| 12.2 | `Term.Generic`, `Term.generic_within` |
-| 12.3 | `Term.levelGeneric` |
-| 12.4 | `everything`, `id_generic` |
-| 13.1 | `Term`, `Env`, `Env.cons`, `Term.eval`, `Term.mono` |
-| 13.2 | `Term.cont`, `Term.cont_body`, `Cont_id`, `Cont_const`, `Cont_tup`, `Cont_sum`, `Cont_lin`, `Lin`, `Cont_apply`, `Cont_graph` |
-| 13.3 | `Term.beta` |
-| 13.4, 13.5 | `dup_eval`, `curry_example` |
-| 13.6 | `Term.up`, `Env.up`, `Term.up_within` |
-| 13.7 | `Term.Typed`, `Term.eval_up` |
-| 13.8 | `Term.check` |
+| `!`   `()` | nothing; the empty tuple |
+| `#x`   `#x@n`   `1.5`   `"a"` | a name, a number, a text on level 0, or on level `n`; `n` may be negative |
+| `a \| b`   `a & b`   `a, b` | sum, meet, tuple |
+| `{a}`   `l: a` | a box; a box labelled `l` |
+| `unbox a`   `a.l`   `a.i` | what an unlabelled box holds; what the boxes labelled `l` hold; the atom at position `i` |
+| `lift a`   `lower a` | `a` one level up; one level down |
+| `T*` | every run of atoms of `T` |
+| `Atom`   `Atom@n`   `Any` | any atom of data; any on level `n`; any data |
+| `e :: T` | the part of `e` that has the type `T` |
+| `x = v; e` | `e` with `v` for `x` |
+| `(x :: D) => e`   `x => e` | a function; without a type its domain is `Any` |
+| `A -> B`   `(x :: A) -> B` | a function type |
+| `f a` | application |
+| `fold f a` | fold |
+| `μ T. d`   `mu T. d` | a recursive type |
+
+From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, application, `.l` and `.i`. So
+`a, b & c, d | e` is `((a, b) & (c, d)) | e`. A lambda and a `μ` reach as far to the right as
+they can.
+
+# Part I: what a term means
+
+## 1. Values
+
+Lean: `Value.lean`
+
+- **[1.1]** An atom is a leaf `x@n`, a name on an integer level; or a box `{w}` or `l: w`, a
+  tuple with an optional label, where the label belongs to the box and has no level; or a step
+  `[u₁ .. uₖ] => b`, which says: given all the tuples `u₁ .. uₖ`, the tuple `b` is an answer.
+  · `Atom`
+- **[1.2]** A tuple is a flat sequence of atoms. · `Tuple`
+- **[1.3]** A value is a set of tuples. A term means a value. · `Value`
+- **[1.4]** Two values with the same tuples are equal. · `Value.ext`
+- **[1.5]** `!` has no tuple. · `nothing`
+- **[1.6]** `()` has the empty tuple only. · `unit`
+- **[1.7]** `a | b` has the tuples of `a` and those of `b`. · `sum`
+- **[1.8]** `a & b` has the tuples in both. · `meet`
+- **[1.9]** `a, b` has every `u ++ v` with `u` from `a` and `v` from `b`. · `tuple`
+- **[1.10]** `a within b` holds when every tuple of `a` is one of `b`. It is a judgment, not a
+  value. · `within`
+- **[1.11]** A finite value is the set of the tuples of a list; `a` is something when it has a
+  tuple. · `ofList`, `single`, `Inhabited`
+
+## 2. Tuples and sums
+
+Lean: `Value.lean`
+
+- **[2.1]** `(a, b), c = a, (b, c)` · `tuple_assoc`
+- **[2.2]** `a, () = a` and `(), a = a` · `tuple_unit`, `unit_tuple`
+- **[2.3]** `a, ! = !` and `!, a = !` · `tuple_nothing`, `nothing_tuple`
+- **[2.4]** `(a | b) | c = a | (b | c)` · `sum_assoc`
+- **[2.5]** `a | b = b | a` · `sum_comm`
+- **[2.6]** `a | ! = a` and `a | a = a` · `sum_nothing`, `sum_idem`
+- **[2.7]** `a, (b | c) = (a, b) | (a, c)` · `tuple_sum`
+- **[2.8]** `(a | b), c = (a, c) | (b, c)` · `sum_tuple`
+
+## 3. Within
+
+Lean: `Value.lean`
+
+- **[3.1]** `a within b` exactly when `a | b = b`. · `within_iff_sum`
+- **[3.2]** `a within a` · `within_refl`
+- **[3.3]** `a within b` and `b within c` give `a within c`. · `within_trans`
+- **[3.4]** `a within b` and `b within a` give `a = b`. · `within_antisymm`
+- **[3.5]** `! within a` · `nothing_within`
+- **[3.6]** `a within a | b` and `b within a | b` · `within_sum_left`, `within_sum_right`
+- **[3.7]** `a | b within c` exactly when `a within c` and `b within c`. · `sum_within`
+- **[3.8]** `a within A` and `b within B` give `a, b within A, B`. · `tuple_mono`
+- **[3.9]** `a within A` and `b within B` give `a | b within A | B`. · `sum_mono`
+
+## 4. Meet
+
+Lean: `Value.lean`
+
+- **[4.1]** `a & b = b & a` · `meet_comm`
+- **[4.2]** `(a & b) & c = a & (b & c)` · `meet_assoc`
+- **[4.3]** `a & a = a` · `meet_idem`
+- **[4.4]** `a & ! = !` · `meet_nothing`
+- **[4.5]** `a & (b | c) = (a & b) | (a & c)` · `meet_sum`
+- **[4.6]** `a & b within a` and `a & b within b` · `meet_within_left`, `meet_within_right`
+- **[4.7]** `c within a & b` exactly when `c within a` and `c within b`: the meet is the largest
+  value within both. · `within_meet`
+- **[4.8]** `a within b` exactly when `a & b = a`. · `within_iff_meet`
+- **[4.9]** `a within A` and `b within B` give `a & b within A & B`. · `meet_mono`
+
+## 5. Levels
+
+Lean: `Level.lean`
+
+Every name is on a level, an integer. Moving the levels is a symmetry of everything: no value
+is special for being on level 0.
+
+- **[5.1]** `x@n` is the value with the one tuple of the one leaf `x@n`. · `leaf`
+- **[5.2]** An atom moved by `k` levels has every name in it `k` levels higher, at any depth:
+  in boxes, in the inputs and the outputs of steps. A label does not move. · `Atom.shift`,
+  `shiftT`
+- **[5.3]** Moving by `j` and then by `k` is moving by `j + k`; moving by 0 changes nothing.
+  · `Atom.shift_shift`, `Atom.shift_zero`
+- **[5.4]** `lift a` has every tuple of `a`, one level up. · `lift`
+- **[5.5]** `lower a` has every tuple of `a`, one level down. · `lower`
+- **[5.6]** `lower (lift a) = a` and `lift (lower a) = a`: every value is the lift of a value.
+  · `lower_lift`, `lift_lower`
+- **[5.7]** Lifting a tuple loses nothing: two tuples with the same lift are equal.
+  · `liftT_inj`
+- **[5.8]** `lift a within b` exactly when `a within lower b`. · `lift_within_iff`
+- **[5.9]** `lift a within lift b` exactly when `a within b`. · `lift_within`
+- **[5.10]** `lift (a | b) = lift a | lift b` · `lift_sum`
+- **[5.11]** `lift (a & b) = lift a & lift b` · `lift_meet`
+- **[5.12]** `lift (a, b) = lift a, lift b` · `lift_tuple`
+- **[5.13]** `lift ! = !` and `lift () = ()` · `lift_nothing`, `lift_unit`
+- **[5.14]** `lift x@n = x@(n+1)` · `lift_leaf`
+- **[5.15]** `lower` goes through `|`, `&` and `,` as `lift` does. · `lower_sum`, `lower_meet`,
+  `lower_tuple`
+
+## 6. Types
+
+Lean: `Level.lean`
+
+A type is a value one level up.
+
+- **[6.1]** `e :: T` holds when `lift e within T`. · `ofType`
+- **[6.2]** `e :: T` exactly when `e within lower T`: the values of type `T` are `lower T`.
+  · `ofType_iff_within_lower`
+- **[6.3]** `e :: T` exactly when `e & lower T = e`: all of `e` fits. · `ofType_iff_fits`
+- **[6.4]** `a :: A` and `b :: B` give `a, b :: A, B`. · `ofType_tuple`
+- **[6.5]** `a | b :: T` exactly when `a :: T` and `b :: T`. · `ofType_sum`
+- **[6.6]** `() :: ()` · `ofType_unit`
+- **[6.7]** `! :: T` for every `T`. · `ofType_nothing`
+- **[6.8]** `x :: lift A` exactly when `x within A`. · `ofType_lift`
+- **[6.9]** A type may grow: `e :: T` and `T within T'` give `e :: T'`. · `ofType_mono`
+- **[6.10]** A value may shrink: `e :: T` and `e' within e` give `e' :: T`. · `ofType_anti`
+- **[6.11]** `x@n :: x@(n+1)` · `leaf_ofType`
+- **[6.12]** `x@n :: x@n` does not hold. · `leaf_not_ofType_self`
+- **[6.13]** A base type `P@n` has every name that passes `P`, on level `n + 1`. `Num` is one.
+  · `baseType`
+- **[6.14]** `x@n :: P@n` exactly when `x` passes `P`. · `leaf_ofType_baseType`
+- **[6.15]** `lift (t@0 | f@0) = t@1 | f@1`, and the values `t@0 | f@0` are not their type.
+  · `bool_is_lift`, `values_ne_type`
+
+## 7. Formers that work tuple by tuple
+
+Lean: `Linear.lean`
+
+- **[7.1]** A former is linear when it is given by what it makes of one tuple, and makes the
+  same one level up. On a value it is that, on each tuple, summed. · `Linear`, `Linear.run`
+- **[7.2]** Bigger in, bigger out. · `Linear.run_mono`
+- **[7.3]** Sums go through, and `!` gives `!`. · `Linear.run_sum`, `Linear.run_nothing`
+- **[7.4]** `lift` goes through. · `Linear.lift_run`
+- **[7.5]** Typing goes through: `t :: T` gives `L t :: L T`. · `Linear.ofType_run`
+- **[7.6]** The linear formers are `{a}` and `l: a`, `unbox a`, `a.l`, `a.i`, `lift a` and
+  `lower a`. · `Linear.boxing`, `Linear.unboxing`, `Linear.getting`, `Linear.projecting`,
+  `Linear.lifting`, `Linear.lowering`
+
+## 8. Boxes
+
+Lean: `Linear.lean`
+
+- **[8.1]** `{a}` has one box `{u}` for each tuple `u` of `a`; `l: a` one box labelled `l`.
+  `l: a` is not a box around a name `l`. · `box`, `field`
+- **[8.2]** `unbox a` has what each tuple of `a` that is one box with the label holds.
+  · `unbox`
+- **[8.3]** `{a | b} = {a} | {b}`, with or without a label. · `box_sum`
+- **[8.4]** `{!} = !` · `box_nothing`
+- **[8.5]** `{a} within {b}` exactly when `a within b`. · `box_within`, `box_mono`
+- **[8.6]** `lift {a} = {lift a}` · `lift_box`
+- **[8.7]** `{a} :: {A}` exactly when `a :: A`, with or without a label. · `ofType_box`
+- **[8.8]** `{a} & {b} = {a & b}` under one label. · `box_meet_box`
+- **[8.9]** Boxes with different labels share nothing. · `box_meet_box_ne`
+- **[8.10]** `unbox {a} = a`; under another label it is `!`. · `unbox_box`, `unbox_box_ne`
+- **[8.11]** `{unbox a} within a` · `box_unbox_within`
+- **[8.12]** `unbox (a | b) = unbox a | unbox b`, and `a within b` gives
+  `unbox a within unbox b`. · `unbox_sum`, `unbox_mono`
+- **[8.13]** `lift (unbox a) = unbox (lift a)` · `lift_unbox`
+- **[8.14]** `t :: T` gives `unbox t :: unbox T`. · `ofType_unbox`
+
+## 9. Labels and positions
+
+Lean: `Linear.lean`
+
+- **[9.1]** `t.l` has what every box labelled `l` in a tuple of `t` holds. · `get`
+- **[9.2]** `(a | b).l = a.l | b.l` · `get_sum`
+- **[9.3]** `(l: e).l = e` · `get_field`
+- **[9.4]** `(l: a, l: b).l = a | b`, when neither is `!`. · `get_twice`
+- **[9.5]** A label that no tuple has gives `!`. · `get_missing`
+- **[9.6]** `lift (t.l) = (lift t).l` · `lift_get`
+- **[9.7]** `a within b` gives `a.l within b.l`. · `get_mono`
+- **[9.8]** `t :: T` gives `t.l :: T.l`. · `ofType_get`
+- **[9.9]** Looking up a label is opening the boxes among the atoms. · `get_eq_unbox_atoms`,
+  `atoms`
+- **[9.10]** `t.i` has the atom at position `i`, counted from 0, of each tuple of `t` that has
+  one. · `proj`
+- **[9.11]** `(a | b).i = a.i | b.i` · `proj_sum`
+- **[9.12]** `!.i = !` and `().i = !`: past the end there is nothing. · `proj_nothing`,
+  `proj_unit`
+- **[9.13]** `(x@n, b).0 = x@n`, unless `b` is `!`. · `proj_head`
+- **[9.14]** `(x@n, b).(i+1) = b.i` · `proj_tail`
+- **[9.15]** `lift (t.i) = (lift t).i` · `lift_proj`
+- **[9.16]** `a within b` gives `a.i within b.i`. · `proj_mono`
+- **[9.17]** `t :: T` gives `t.i :: T.i`. · `ofType_proj`
+
+## 10. Universes and run types
+
+Lean: `Universe.lean`
+
+- **[10.1]** Data is what holds no function: a name, or a box of data. An atom is on level `n`
+  when it is data and every name in it, at any depth, is on level `n`. A step is on no level.
+  · `Atom.isData`, `isData`, `Atom.onLevel`, `onLevel`
+- **[10.2]** `Atom` has every tuple of one atom of data. · `anyAtom`
+- **[10.3]** `Atom@n` has every tuple of one atom on level `n`. · `atomOn`
+- **[10.4]** `T*` has every tuple whose atoms are each in `T`. · `star`
+- **[10.5]** `Any` has every tuple of data. · `anything`
+- **[10.6]** `Univ n` has every tuple on level `n + 1`: it is the type of the values on level
+  `n`. · `univ`
+- **[10.7]** Every tuple, functions included, is the top of `within`. It is not a type the
+  language can write. · `everything`, `within_everything`
+- **[10.8]** `Any = Atom*` · `star_anyAtom`
+- **[10.9]** `Univ n = Atom@(n+1)*` · `star_atomOn`
+- **[10.10]** `Univ n within Any` · `univ_within_anything`
+- **[10.11]** `S within T` gives `S* within T*`. · `star_mono`
+- **[10.12]** `() within T*` · `unit_within_star`
+- **[10.13]** `T*, T* = T*` · `star_tuple`
+- **[10.14]** `lift Any = Any` and `lift Atom = Atom` · `lift_anything`, `lift_anyAtom`
+- **[10.15]** `lift Atom@n = Atom@(n+1)` · `lift_atomOn`
+- **[10.16]** `lift (T*) = (lift T)*` · `lift_star`
+- **[10.17]** `lift (Univ n) = Univ (n+1)` · `lift_univ`
+- **[10.18]** `unbox Any = Any` and `unbox Atom = Any` · `unbox_anything`, `unbox_anyAtom`
+- **[10.19]** `unbox Atom@(n+1) = Univ n` and `unbox (Univ n) = Univ n` · `unbox_atomOn`,
+  `unbox_univ`
+- **[10.20]** `unbox (T*) = unbox T` · `unbox_star`
+- **[10.21]** `e :: Univ n` exactly when every tuple of `e` is on level `n`. · `ofType_univ`
+- **[10.22]** `x@n :: Univ n` · `leaf_ofType_univ`
+- **[10.23]** `P@n within Univ n` and `P@n :: Univ (n+1)` · `baseType_within_univ`,
+  `baseType_ofType_univ`
+- **[10.24]** `Univ n :: Univ (n+1)` · `univ_ofType_univ`
+- **[10.25]** `Univ n :: Univ n` does not hold, as soon as there is one name.
+  · `univ_not_ofType_self`
+- **[10.26]** `() :: Univ n` for every `n`. · `unit_ofType_univ`
+- **[10.27]** `a :: Univ n` and `b :: Univ n` give `a, b :: Univ n`. · `tuple_ofType_univ`
+- **[10.28]** `e :: Univ n` gives `{e} :: Univ n`, with or without a label. · `box_ofType_univ`
+
+## 11. Continuity
+
+Lean: `Continuous.lean`
+
+- **[11.1]** A former `f` is continuous when a tuple is in `f X` exactly when it is in `f B`
+  for some finite part `B` of `X`. · `Cont`
+- **[11.2]** A continuous former is monotone: bigger in, bigger out. · `Cont.mono`
+- **[11.3]** The identity, a constant, `|`, `&`, `,`, a linear former after a continuous one,
+  and a former continuous in each of two arguments are continuous. · `Cont_id`, `Cont_const`,
+  `Cont_sum`, `Cont_meet`, `Cont_tuple`, `Linear.cont`, `Cont_comp`
+
+## 12. Functions
+
+Lean: `Function.lean`
+
+A function is a value like any other: a set of steps.
+
+- **[12.1]** The function with domain `A` and body `f` has every step that asks for something,
+  all of it in `A`, and answers with a tuple of `f` of what it asked for. `(x :: D) => e` is
+  this with `A = lower D`: the surface writes the domain one level up, as a type. · `lambda`
+- **[12.2]** `F X` has the output of every step of `F` whose inputs are all in `X`. · `app`
+- **[12.3]** A wider domain and a bigger body make a bigger function. · `lambda_mono`
+- **[12.4]** The lift of a function is the function one level up: its domain lifted, its body
+  lifted. · `lift_lambda`
+- **[12.5]** Bigger function, bigger argument, bigger result. · `app_mono`
+- **[12.6]** `(F | G) X = F X | G X` and `! X = !` · `app_sum`, `nothing_app`
+- **[12.7]** A name, a box and `()` are not functions: applied, they give `!`. · `leaf_app`,
+  `box_app`, `unit_app`
+- **[12.8]** A tuple of two functions is not a function: it applies to nothing. · `tuple_app`
+- **[12.9]** `lift (F X) = (lift F) (lift X)` · `lift_app`
+- **[12.10]** Applying a function runs its body on the part of the argument in its domain, as
+  one whole value; when nothing of the argument is in the domain the result is `!`.
+  · `app_lambda`, `guarded`
+- **[12.11]** The identity on `A` keeps the part of the argument in `A`. · `app_identity`
+- **[12.12]** A function is strict when every step asks for something, and nothing but a
+  function when it holds single steps only. A lambda is both. · `Strict`, `SingleSteps`,
+  `lambda_strict`, `lambda_singleSteps`
+- **[12.13]** A strict function given `!` gives `!`. · `app_nothing`, `app_lambda_nothing`
+- **[12.14]** A function in a record comes out as it went in: `(l: F).l X = F X`.
+  · `fn_in_record`
+- **[12.15]** Two functions given the same argument are written with a lambda,
+  `x => (F x, G x)`; the pair `(F, G)` is not a function. · `pairing`, `app_pairing`
+- **[12.16]** A lambda and an application are continuous in what they depend on.
+  · `Cont_lambda`, `Cont_app`
+
+## 13. What a function takes and gives
+
+Lean: `Arrow.lean`
+
+- **[13.1]** `dom F` has every tuple that `F` asks for; `cod F` every tuple it can answer.
+  Both are on the level of `F`. · `dom`, `cod`
+- **[13.2]** `dom (F | G) = dom F | dom G`, and the same for `cod`. · `dom_sum`, `cod_sum`
+- **[13.3]** A lambda asks only for what is in its domain. · `dom_lambda_within`
+- **[13.4]** `F X within cod F` · `app_within_cod`
+- **[13.5]** Checking a call is making it one level up: `X :: T` gives `F X :: (lift F) T`.
+  · `app_check`
+- **[13.6]** When the type of an argument is within a domain written as a type, all of the
+  argument fits. · `fits_of_type`
+
+## 14. Function types
+
+Lean: `Arrow.lean`
+
+A function type is a function: it takes any type within its domain and gives the type of the
+result. It bounds from above: `F :: A -> B` says `F` asks only for values of type `A` and
+answers only with values of type `B`, not that it answers all of `A`.
+
+- **[14.1]** `(x :: A) -> B x` is the function with domain `A` and body `B` [12.1]. `A -> B`
+  is the one whose body does not depend on the argument. · `arrow`
+- **[14.2]** `F :: (x :: A) -> B x` exactly when every tuple of `F` is one step that asks for
+  something, only for values of type `A`, and answers with a value of type `B` of what it
+  asked. · `ofType_lambda`, `ofType_arrow`
+- **[14.3]** A function of type `(x :: A) -> B x`, given `X`, answers with values of type
+  `B (lift X)`. · `pi_sound`
+- **[14.4]** A function of type `A -> B` answers with values of type `B`, whatever it is
+  given. · `arrow_sound`
+- **[14.5]** A lambda has a function type when its domain has the type's domain and its body,
+  on every finite part of the domain, the type's result. · `lambda_ofType_lambda`
+- **[14.6]** `A within A'` and `B within B'` give `A -> B within A' -> B'`. · `arrow_mono`
+- **[14.7]** An arrow from `!` or to `!` holds no function. · `arrow_nothing_left`,
+  `arrow_nothing_right`
+- **[14.8]** `A -> B within A' -> B'` exactly when `A within A'` and `B within B'`, unless a
+  side of the first is `!`. So `within` between function types looks at no function.
+  · `arrow_within_arrow`
+- **[14.9]** `lift (A -> B) = lift A -> lift B` · `lift_arrow`
+- **[14.10]** `(A -> B) & (A' -> B') = (A & A') -> (B & B')` · `arrow_meet_arrow`
+- **[14.11]** Two functions share a function: it takes what both take and gives what both
+  give. · `lambda_meet_lambda`
+- **[14.12]** A function met with an arrow is the function restricted: its domain narrowed to
+  the arrow's left side, its results kept to the right side. · `lambda_meet_arrow`
+- **[14.13]** A function shares nothing with `Any`. · `lambda_meet_anything`
+- **[14.14]** A function given an argument that shares nothing with its domain gives `!`. So a
+  function whose parameter is `Any` gets nothing from a function, and cannot be given to
+  itself. · `app_lambda_disjoint`, `app_data_of_function`, `self_application`
+- **[14.15]** `F | G :: A -> B` exactly when `F :: A -> B` and `G :: A -> B`.
+  · `sum_ofType_arrow`
+- **[14.16]** For a strict function of single steps, `F :: A -> B` exactly when `dom F :: A`
+  and `cod F :: B`. · `arrow_iff_dom_cod`
+- **[14.17]** Every such function has the type `lift (dom F) -> lift (cod F)`, and that type
+  is within every other arrow type of it. · `ofType_least_arrow`, `least_arrow_within`
+
+## 15. Fold
+
+Lean: `Fold.lean`
+
+- **[15.1]** `fold F a` rebuilds every tuple of `a` from the inside out. A name and a step stay
+  as they are; a tuple is folded atom by atom; a box is folded inside and then given to `F`,
+  label included: with `h = fold F`, `h {u} = F {h u}` and `h (l: u) = F (l: h u)`.
+  · `fold`, `foldAtom`, `foldTuple`
+- **[15.2]** `fold F ! = !` and `fold F () = ()` · `fold_nothing`, `fold_unit`
+- **[15.3]** `fold F (a | b) = fold F a | fold F b` · `fold_sum`
+- **[15.4]** `fold F (a, b) = fold F a, fold F b` · `fold_tuple`
+- **[15.5]** `fold F x@n = x@n` · `fold_leaf`
+- **[15.6]** A box around one tuple `w` folds to `F {fold F w}`. · `fold_box_single`
+- **[15.7]** `fold F {a} within F {fold F a}`, with or without a label. · `fold_box_within`
+- **[15.8]** Bigger function, bigger value, bigger fold. · `fold_mono`
+- **[15.9]** `lift (fold F a) = fold (lift F) (lift a)` · `lift_fold`
+- **[15.10]** Folding with the identity changes nothing; for data, the identity on `Any` does.
+  · `fold_identity`, `fold_identity_data`
+- **[15.11]** `T` is closed under `fold F` when it holds `()`, tuples of its tuples, and `F` of
+  a box of its tuples. Folding anything lands in such a `T` that holds every name and step.
+  · `FoldClosed`, `fold_within_closed`
+- **[15.12]** `fold` is continuous in what it depends on. · `Cont_fold`
+
+## 16. Recursive types
+
+Lean: `Fold.lean`
+
+- **[16.1]** `μX. B X` is the smallest `T` with `B T within T`. · `lfp`
+- **[16.2]** Induction: `B T within T` gives `μX. B X within T`. · `lfp_induction`
+- **[16.3]** For a monotone `B`, a recursive type is its own unfolding:
+  `μX. B X = B (μX. B X)`. · `lfp_eq`, `lfp_unfold`, `lfp_fold`
+- **[16.4]** The lift of a recursive type is the recursive type one level up. · `lift_lfp`
+- **[16.5]** Folding a recursive type stays within `T` when folding one more layer does.
+  · `fold_lfp_sound`
+
+## 17. Hedge types
+
+Lean: `Hedge.lean`
+
+A hedge type is a value written with a closed list of formers: `!`, `()`, a name, a base type,
+any name on a level, any name, a box of a type with one label or with any, `,`, `|`, `T*`,
+`μ` with its variable only inside a box, and `A -> B`. Only the arrow holds functions. The
+laws of sections 5 to 16 and of this one say what `lift`, `unbox`, `&`, `within` and `fold` do
+to each former.
+
+- **[17.1]** Any one name on level `n`; any one name. · `leafOn`, `anyLeaf`
+- **[17.2]** A box with any label, or none, around a tuple of `T`. Every `{T}` and `l: T` is
+  within it. · `anyBox`, `box_within_anyBox`, `anyBox_mono`
+- **[17.3]** `Atom` is any name or any box of `Any`. · `anyAtom_eq`
+- **[17.4]** `Atom@n = μA. (any name on n) | (any box of A*)` · `atomOn_eq_lfp`,
+  `atomOn_unfold`, `atomLayer`
+- **[17.5]** `T* = μX. () | T, X` for a type `T` of single atoms. Here `X` stands outside a
+  box, so `T*` is a former of its own and `μ` goes through a box. · `star_eq_lfp`
+- **[17.6]** `lift P@n = P@(n+1)`; any name on `n` lifts to any name on `n + 1`; any name to
+  any name; any box of `T` to any box of `lift T`. · `lift_baseType`, `lift_leafOn`,
+  `lift_anyLeaf`, `lift_anyBox`
+- **[17.7]** Opening a box with any label gives its content. · `unbox_anyBox`
+- **[17.8]** A name, a base type, a function and `()` are not boxes: opened, they give `!`.
+  · `unbox_leaf`, `unbox_baseType`, `unbox_anyLeaf`, `unbox_lambda`, `unbox_unit`
+- **[17.9]** `unbox (a, b) = (unbox a, b & ()) | (a & (), unbox b)` · `unbox_tuple`
+- **[17.10]** Opening a recursive type is opening its unfolding. · `unbox_lfp`
+- **[17.11]** `S* & T* = (S & T)*` · `star_meet_star`
+
+## 18. Deciding `within`
+
+Lean: `Machine.lean`, `Recognised.lean`
+
+- **[18.1]** An alphabet sorts the names, the labels and the steps into finitely many kinds. A
+  hedge machine has finitely many states, reads a tuple from its end to its start, and before
+  a box has read what the box holds. A value is recognised when it is the tuples a machine
+  accepts. · `Alphabet`, `Machine`, `Machine.value`, `Recognised`
+- **[18.2]** `S & T`, `S | T` and what is not in `T` are recognised when `S` and `T` are.
+  · `Recognised.meet`, `Recognised.sum`, `Recognised.compl`
+- **[18.3]** Between recognised values, `within` and equality can be decided, and so can
+  whether one is `!`. · `Machine.decideWithin`, `Machine.decideEq`,
+  `Machine.decideInhabited`
+- **[18.4]** Recognised are `!`, `()`, every tuple, one atom of given kinds, a box of given
+  labels around a recognised type, `T*` and `S, T` of recognised types, and `Univ n` and `Any`
+  over an alphabet that tells the levels and the steps apart.
+  · `recognised_nothing`, `recognised_unit`, `recognised_everything`, `recognised_atomsOf`,
+  `Recognised.boxesOf`, `Recognised.star`, `Recognised.tuple`, `recognised_deep`,
+  `recognised_univ`, `recognised_anything`
+
+## 19. Counting with fold
+
+Lean: `Peano.lean`
+
+- **[19.1]** The number `k` is `z: ()` under `k` boxes labelled `s`. `NatTree` is
+  `μX. z: () | s: X`. A number is its own lift, so it has the type `NatTree`. · `numeral`,
+  `NatTree`, `numeral_within_NatTree`, `numeral_ofType_NatTree`
+- **[19.2]** The counting handler is `((_ :: z: ()) => Z) | ((x :: s: D) => F x.s)`, for two
+  different labels `z` and `s`.
+  · `counter`, `counter_zero`, `counter_succ`
+- **[19.3]** Folding the number `k` with it applies a strict `F` to `Z`, `k` times, when the
+  results stay in `D`. · `fold_numeral`, `iterate`, `iterate_within`
+- **[19.4]** Folding all of `NatTree` with it stays within any `T` that holds `Z`, is closed
+  under `F` and is within `D`. · `fold_NatTree_sound`
+- **[19.5]** A loop checks when its start has the type and one step keeps the type: `Z :: T`
+  and `(lift F) T within T` give `F^k Z :: T` for every `k`. · `iterate_check`, `lift_iterate`
+
+## 20. Terms
+
+Lean: `Term.lean`
+
+- **[20.1]** A term is a variable, a constant value, `a, b`, `a | b`, `a & b`, a linear former
+  of a term [7.6], `x = v; e`, a lambda with its domain on the level of the argument, `f a`,
+  or `fold f a`. An environment gives a value to every free variable, and the value of a term
+  is the meaning of its former on the values of its parts. · `Term`, `Env`, `Term.eval`
+- **[20.2]** `e :: T` as a term is `e & lower T`; `(x :: D) => e` is the lambda with the
+  domain `lower D`. · `Term.ascribe`, `Term.fn`, `Term.eval_ascribe`
+- **[20.3]** Bigger environment, bigger value. · `Term.mono`
+- **[20.4]** A term is continuous in each of its variables. · `Term.cont`
+- **[20.5]** Beta: applying a lambda is running its body with the parameter standing for the
+  part of the argument in the domain, as one whole value; `!` when no part is. · `Term.beta`
+- **[20.6]** When all of the argument is in the domain, the body runs on all of it; when none
+  is, the result is `!`. · `Term.beta_fits`, `Term.beta_none`
+- **[20.7]** A definition is not an application: `x = !; ()` is `()`, where
+  `((x :: D) => ()) !` is `!`. · `Term.define_not_strict`, `Term.app_lam_strict`
+- **[20.8]** `up e` is `e` with every constant lifted. In the environment one level up it has
+  the lifted value: an equality, for every term. · `Term.up`, `Term.eval_up`,
+  `Term.up_within`
+- **[20.9]** Checking a term is running it one level up on the types of its variables: the
+  result is a type of its value. · `Term.check`
+- **[20.10]** Checking at level `k`: run the term `k` levels up, each variable either `k`
+  levels up, which keeps it known, or any larger value on that level, which forgets it. The
+  result holds the value of the term `k` levels up. · `Term.check_level`, `Term.upN`, `liftN`,
+  `Term.eval_upN`
+- **[20.11]** A function is level-generic when it holds its own lift. It can be called with a
+  type, and that checks the call: `X :: T` gives `F X :: F T`. · `LevelGeneric`,
+  `generic_check`
+- **[20.12]** A term whose constants each hold their own lift is generic: run on lifted
+  variables it holds the lift of its value, and closed it is level-generic. The identity on
+  `Any` is. · `Term.Generic`, `Term.generic_within`, `Term.levelGeneric`, `identity_generic`,
+  `id_generic`
+- **[20.13]** A function sees its whole argument: `((x :: D) => x, x) a` is `a/D, a/D`, cross
+  terms included, where `a/D` is the part of `a` in the domain. · `Term.dup_eval`
+- **[20.14]** A function of two arguments takes them one at a time:
+  `((x :: D) => (y :: E) => x, y) a b` is `a/D, b/E`. · `Term.curry_example`
+
+# Part II: how a term is run
+
+Lean: `Evaluator.lean` for sections 21 to 24.
+
+## 21. Data and operations
+
+Lean: `Evaluator.lean`
+
+- **[21.1]** The evaluator takes any data with an order (within), a least element (`!`), `&`,
+  `|`, a way to move levels, least fixed points, and `fold` on data together with what a fold
+  hands to its function; each grows with its arguments and commutes with moving levels.
+  · `Data`
+- **[21.2]** An operation on data is anything that grows with its two arguments. `,`, `&`,
+  `|`, boxing and opening are operations. · `Op`
+- **[21.3]** `μ x. o x y` is an operation: a recursive type is data, and is what its
+  description gives for it. · `Op.mu`, `Op.mu_fix`
+- **[21.4]** An operation moved `k` levels moves its arguments back, operates, and moves the
+  result. · `Op.moved`
+
+## 22. Values
+
+Lean: `Evaluator.lean`
+
+- **[22.1]** A term of the evaluator is a variable, a constant, a pair and its two sides, a box
+  and its opening, an operation on data, `a | b`, `e :: T` with `T` on the level of `e`,
+  `x = v; e`, `(x :: T) => e` with `T` on the level of `x`, `A -> B`, `f a`, `fold f a`, or a
+  term moved `k` levels. · `Term`
+- **[22.2]** A value is data, marked known when it is exactly that data and otherwise some
+  value within it; a pair or a box that holds a function; alternatives `a | b`; a value "or
+  nothing"; the value of a lambda, with its domain, body and environment; a function
+  restricted to a type; or a type `A -> B`. An environment is pairs nested to the right.
+  · `Val`
+- **[22.3]** Every value can be used as a type. A function is a function type: it takes what
+  its domain takes, and the type of the result is what it gives. · `Val.isFun`, `Val.dom`
+- **[22.4]** A value is known when every part of it is known exactly. "Or nothing" never is.
+  · `Val.known`
+- **[22.5]** A value is absent when it is nothing, and present when it is certainly
+  something. · `Val.absent`, `Val.present`, `Val.nothing`
+- **[22.6]** The data in a value is all its alternatives that are data, and is known when each
+  of them is. · `Val.dpart`, `Val.dknown`
+- **[22.7]** `v` or nothing; of a value that is already "or nothing" it is the value. · `opt`
+- **[22.8]** A side of a pair, the content of a box and a variable of an environment are read
+  through alternatives and through "or nothing"; where the value has no such part they are
+  nothing. · `Val.fst`, `Val.snd`, `Val.unbox`, `lookup`
+- **[22.9]** An operation works on the data in its arguments; the result is known when both
+  are. · `primV`
+- **[22.10]** A term and a value moved `k` levels have every constant and every operation in
+  them moved. · `Term.shift`, `shiftV`
+
+## 23. Fitting
+
+Lean: `Evaluator.lean`
+
+- **[23.1]** `fit t v` is the part of the value `v` that fits the type `t`. Data meets the
+  data in `t`, known when both are. A pair meets a pair type side by side, a box a box type. A
+  function `g` meets a function type `t` as `g` restricted to `t`. Alternatives and "or
+  nothing" are fitted part by part. Anything else gives nothing. · `fit`, `fitPair`,
+  `fitBox`, `fitFn`
+- **[23.2]** `t` misses `v` when some part of `v` is not taken by `t`: data not within the
+  data in `t`, a pair no pair type in `t` takes, a box no box type takes, a function where `t`
+  has no function type. · `miss`, `missPair`, `missBox`, `missFn`
+- **[23.3]** Fitting `v` at `t` loses something when `t` misses `v`, or when `v` is something
+  and `t` is not known exactly. A fit against a type that is only bounded proves nothing.
+  · `Lost`
+
+## 24. The rules
+
+Lean: `Evaluator.lean`
+
+`e` in the environment `ρ` has a result:
+
+- **[24.1]** A variable has what the environment holds for it. · `Eval.var`
+- **[24.2]** A constant has itself, known. · `Eval.const`
+- **[24.3]** A pair has the pair of the results; a box the box of the result. · `Eval.pair`,
+  `Eval.box`
+- **[24.4]** A side of a pair and the opening of a box read the result [22.8]. · `Eval.fst`,
+  `Eval.snd`, `Eval.unbox`
+- **[24.5]** An operation works on the data in the results [22.9]. · `Eval.prim`
+- **[24.6]** `a | b` has the alternatives of the results. · `Eval.sum`
+- **[24.7]** `e :: T` has the result of `e` fitted at the result of `T`. · `Eval.ascribe`
+- **[24.8]** `x = v; e` has the result of `e` with the result of `v` in front of the
+  environment. · `Eval.define`
+- **[24.9]** A lambda has its domain's result, its body and the environment. · `Eval.lam`
+- **[24.10]** `A -> B` has the arrow of the results. · `Eval.arrow`
+- **[24.11]** `f a` has what the result of `f` gives applied to the result of `a`.
+  · `Eval.app`
+- **[24.12]** `fold f a`: the function is asked about every piece of data, and the fold of
+  the data in `a` is computed from the answers. It is known when `a` and every answer are.
+  · `Eval.fold`, `foldV`, `allKnown`
+- **[24.13]** A term moved `k` levels has its result moved `k` levels. · `Eval.moved`
+
+`f` applied to `a`:
+
+- **[24.14]** A function runs on the part of the argument that fits its domain. · `Apply.fn`
+- **[24.15]** Alternatives are each applied; a function "or nothing" gives its result or
+  nothing. · `Apply.alt`, `Apply.maybe`
+- **[24.16]** Data, a pair and a box are not functions: applied, they give nothing.
+  · `Apply.data`, `Apply.pair`, `Apply.box`
+
+A function on a parameter that fits its domain:
+
+- **[24.17]** Given nothing, a function gives nothing. · `Run.clo_none`, `Run.arrow_none`
+- **[24.18]** The value of a lambda runs its body with the parameter in front of its
+  environment. · `Run.clo`
+- **[24.19]** `A -> B` gives `B` whatever it is given. · `Run.arrow`
+- **[24.20]** Given a parameter that may be nothing, the result may be nothing.
+  · `Run.clo_maybe`, `Run.arrow_maybe`
+- **[24.21]** A restricted function is applied, its type is asked for the type of the result,
+  and the result is fitted to that. · `Run.cast`
+- **[24.22]** What is not a function gives nothing. · `Run.other`
+- **[24.23]** A function type gives the type of the result for a parameter: `A -> B` gives
+  `B`, also for a parameter that may be nothing; any other function gives what it gives.
+  · `Res.arrow`, `Res.other`
+
+## 25. A type error
+
+Lean: `Evaluator.lean`
+
+A type error is a drop: the run meets a value where it does not fit, and drops the part.
+
+- **[25.1]** A part of a term that runs in the term's environment drops something.
+  · `Drops.part`, `Term.parts`
+- **[25.2]** A side is taken of something that is not a pair; something that is not a box is
+  opened. · `Drops.fst`, `Drops.snd`, `Drops.unbox`, `Val.lostPair`, `Val.lostBox`
+- **[25.3]** An operation on data is given something that is not data. · `Drops.prim_left`,
+  `Drops.prim_right`, `Val.lostData`
+- **[25.4]** In `e :: T` the fit loses something. · `Drops.ascribe`
+- **[25.5]** The body of a definition drops something. · `Drops.define`
+- **[25.6]** Something that is not a function is applied to something. · `Drops.app_fun`,
+  `Val.lostFun`
+- **[25.7]** The argument does not fit the domain. Alternatives of functions take what any of
+  them takes. Applying nothing drops nothing, so a function that may be nothing is asked as
+  the function it may be. · `Drops.app_arg`, `Val.sure`
+- **[25.8]** Something is dropped while the function is applied. · `Drops.app_run`,
+  `DropsApply.fn`, `DropsApply.alt_left`, `DropsApply.alt_right`, `DropsApply.maybe`
+- **[25.9]** The body of a function drops something on a parameter that is not nothing.
+  · `DropsRun.clo`
+- **[25.10]** A restricted function does not take all that its type lets through; or the
+  function, or its type as a function, drops something. · `DropsRun.cast_arg`,
+  `DropsRun.cast_fun`, `DropsRun.cast_type`
+- **[25.11]** The result of a restricted function does not fit the result type.
+  · `DropsRun.cast_result`
+- **[25.12]** Something that is not data is folded, or the fold is given something that is not
+  a function. · `Drops.fold_value`, `Drops.fold_fun`
+- **[25.13]** What the function is given during the fold does not fit its domain.
+  · `Drops.fold_needs`, `needsV`
+- **[25.14]** The function of a fold drops something on data of its own domain, or gives
+  something that is not data for it. · `Drops.fold_handler`, `Drops.fold_result`
+- **[25.15]** Data given to a function that wants other data is dropped; the identity on a
+  type, given data of that type, drops nothing. · `wrong_data_drops`, `identity_keeps`
+
+## 26. Levels in a run
+
+Lean: `EvaluatorLevel.lean`
+
+- **[26.1]** A term moved `k` levels, in the environment moved `k` levels, has the result
+  moved `k` levels. · `Eval.shift`
+- **[26.2]** It drops something exactly when the term does. · `drops_shift_iff`
+
+## 27. Every run ends with one result
+
+Lean: `EvaluatorEnds.lean`
+
+- **[27.1]** Every term, in every environment, has a result. · `terminates`
+- **[27.2]** And only one. · `one_result`
+
+What makes every run end is [23.1]: a function meets a function type as the function restricted
+to it, and is never passed on whole.
+
+## 28. Checking
+
+Lean: `Check.lean`
+
+A check is a run in which some inputs are not known exactly: an input of type `T` is "some
+value within `T`".
+
+- **[28.1]** `V` bounds `v`: data is bounded by bigger data, and by data marked known only by
+  itself; pairs, boxes, alternatives and functions part by part, the value of a lambda by the
+  same body in a bounding environment; nothing by anything that may be nothing. · `Below`
+- **[28.2]** A value within a type is bounded by "some value within that type".
+  · `below_type`
+- **[28.3]** In a bounding environment, the result bounds the result. · `Eval.bounded`,
+  `check_result`, `check_result_within`
+- **[28.4]** A fit that loses something in the run loses something in the check.
+  · `lost_below`
+- **[28.5]** A check without a drop means a run without a drop: a term that drops nothing in
+  an environment drops nothing in any environment that one bounds. · `check_sound`
+- **[28.6]** Checking one level up: if the term one level up, in an environment that bounds
+  the values one level up, drops nothing, the term drops nothing; and its result bounds the
+  lift of the result. · `check_one_level_up`, `check_one_level_up_result`
+- **[28.7]** The identity on `T`, given "some value within `T`", drops nothing; so it drops
+  nothing on any value within `T`. · `identity_checks`, `identity_runs`
+
+## Not shown
+
+- That the sets of Part I, with their `&`, `|`, `lift`, `μ` and `fold`, are data in the sense
+  of [21.1].
+- That the result of a run [24] is the meaning of the term [20.1].
+- That a recursive type is recognised by a machine [18].
+- [28.5] for an input that is a function known only by its type.

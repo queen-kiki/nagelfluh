@@ -32,6 +32,7 @@ Then:
 7. `terminates`: so every term has a result in every environment.
 8. `one_result`: and only one.
 
+SPEC section 27.
 -/
 
 namespace Nagelfluh.Evaluator
@@ -953,7 +954,7 @@ theorem all_good : ∀ v : Val D, IsGood v
   | .cast g t => isGood_cast (all_good g) (all_good t)
   | .arrow a b => isGood_arrow (all_good a) (all_good b)
 
-/-- Every term, in every environment, has a result: evaluation terminates. -/
+/-- Every term, in every environment, has a result: evaluation terminates [27.1]. -/
 theorem terminates (e : Term D) (ρ : Val D) : ∃ r, Eval e ρ r :=
   (eval_total e ρ (all_good ρ)).1
 
@@ -1061,7 +1062,7 @@ mutual
   termination_by structural h
 end
 
-/-- Every term, in every environment, has exactly one result. -/
+/-- Every term, in every environment, has exactly one result [27.2]. -/
 theorem one_result (e : Term D) (ρ : Val D) : ∃ r, Eval e ρ r ∧ ∀ r', Eval e ρ r' → r' = r := by
   obtain ⟨r, hr⟩ := terminates e ρ
   exact ⟨r, hr, fun r' hr' => Eval.det hr' hr⟩

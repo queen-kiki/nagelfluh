@@ -11,7 +11,7 @@ monotone, and applying a function to an argument is running its body on the argu
 Every former of the language is continuous; the lemmas here are the building blocks of that
 proof (`Term.cont`).
 
-SPEC [9.5] and [13.2].
+SPEC section 11.
 -/
 
 namespace Nagelfluh
@@ -19,11 +19,11 @@ namespace Nagelfluh
 universe u
 variable {α : Type u}
 
-/-- `f` is continuous [9.5]. -/
+/-- `f` is continuous [11.1]. -/
 def Cont (f : Value α → Value α) : Prop :=
   ∀ X w, f X w ↔ ∃ β : List (Tuple α), ofList β ⊑ X ∧ f (ofList β) w
 
-/-- Continuous formers are monotone: bigger in, bigger out [9.5]. -/
+/-- Continuous formers are monotone: bigger in, bigger out [11.2]. -/
 theorem Cont.mono {f : Value α → Value α} (hf : Cont f) {X Y : Value α} (h : X ⊑ Y) :
     f X ⊑ f Y := by
   intro w hw
@@ -43,16 +43,19 @@ theorem Cont.finite_all {g : Value α → Value α} (hg : Cont g) (X : Value α)
     · exact hg.mono (ofList_append_left β₁ β₂) _ hu
     · exact hg.mono (ofList_append_right β₁ β₂) _ (hγ v hv)
 
+/-- [11.3] -/
 theorem Cont_id : Cont (fun X : Value α => X) := by
   intro X w; constructor
   · intro hw; exact ⟨[w], by rw [ofList_singleton]; exact single_within.mpr hw, by simp [ofList]⟩
   · rintro ⟨β, hβ, hw⟩; exact hβ w hw
 
+/-- [11.3] -/
 theorem Cont_const (c : Value α) : Cont (fun _ : Value α => c) := by
   intro X w; constructor
   · intro hw; exact ⟨[], ofList_nil_within X, hw⟩
   · rintro ⟨_, _, hw⟩; exact hw
 
+/-- [11.3] -/
 theorem Cont_sum {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
     Cont (fun X => f X ⊔ g X) := by
   intro X w; constructor
@@ -63,6 +66,7 @@ theorem Cont_sum {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
     · exact Or.inl (hf.mono hβ w h)
     · exact Or.inr (hg.mono hβ w h)
 
+/-- [11.3] -/
 theorem Cont_meet {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
     Cont (fun X => f X ⊓ g X) := by
   intro X w; constructor
@@ -74,6 +78,7 @@ theorem Cont_meet {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
   · rintro ⟨β, hβ, h₁, h₂⟩
     exact ⟨hf.mono hβ w h₁, hg.mono hβ w h₂⟩
 
+/-- [11.3] -/
 theorem Cont_tuple {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
     Cont (fun X => f X ⋅ g X) := by
   intro X w; constructor
@@ -85,7 +90,7 @@ theorem Cont_tuple {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
   · rintro ⟨β, hβ, u, v, hfu, hgv, rfl⟩
     exact ⟨u, v, hf.mono hβ u hfu, hg.mono hβ v hgv, rfl⟩
 
-/-- A linear former after a continuous one is continuous. -/
+/-- A linear former after a continuous one is continuous [11.3]. -/
 theorem Linear.cont (L : Linear α) {f : Value α → Value α} (hf : Cont f) :
     Cont (fun X => L.run (f X)) := by
   intro X w; constructor
@@ -104,7 +109,7 @@ theorem Cont_unbox (l : Option α) {f : Value α → Value α} (hf : Cont f) :
   have h := (Linear.unboxing l).cont hf
   simpa only [Linear.run_unboxing] using h
 
-/-- A former continuous in each of two arguments, the second fed by a continuous former. -/
+/-- A former continuous in each of two arguments, the second fed by a continuous former [11.3]. -/
 theorem Cont_comp {F : Value α → Value α → Value α} {g : Value α → Value α}
     (hF₁ : ∀ Y, Cont (fun X => F X Y)) (hF₂ : ∀ X, Cont (fun Y => F X Y)) (hg : Cont g) :
     Cont (fun X => F X (g X)) := by

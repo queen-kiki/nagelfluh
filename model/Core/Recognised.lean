@@ -23,6 +23,8 @@ a type that refers to itself inside a box needs nothing more.
 Not proved: that every `μX. B X` written with the formers, `X` inside a box, is recognised. The
 machine for it is the machine for `B` that, at a box, asks its own accepting states about the
 content; only the cases above are carried out.
+
+SPEC section 18.
 -/
 
 namespace Nagelfluh
@@ -41,9 +43,11 @@ def Machine.const (A : Alphabet α) (b : Bool) : Machine A where
   cons _ _ _ := ()
   accept _ := b
 
+/-- [18.4] -/
 theorem recognised_everything : Recognised A (everything : Value α) :=
   ⟨Machine.const A true, by ext w; exact ⟨fun _ => trivial, fun _ => rfl⟩⟩
 
+/-- [18.4] -/
 theorem recognised_nothing : Recognised A (nothing : Value α) :=
   ⟨Machine.const A false, by ext w; exact ⟨fun h => Bool.noConfusion h, fun h => h.elim⟩⟩
 
@@ -56,6 +60,7 @@ def Machine.empty (A : Alphabet α) : Machine A where
   cons _ _ _ := false
   accept q := q
 
+/-- [18.4] -/
 theorem recognised_unit : Recognised A (unit : Value α) := by
   refine ⟨Machine.empty A, ?_⟩
   ext w
@@ -103,6 +108,7 @@ def Machine.oneOf (K : A.Kind → Bool) : Machine A where
   cons k _ r := bump (K k) r
   accept q := isGood q
 
+/-- [18.4] -/
 theorem recognised_atomsOf (K : A.Kind → Bool) : Recognised A (atomsOf A K) := by
   refine ⟨Machine.oneOf K, ?_⟩
   ext w
@@ -135,7 +141,7 @@ def Machine.boxOf (K : A.Kind → Bool) (N : Machine A) : Machine A where
   cons k c r := (N.cons k c.1 r.1, bump (K k && N.accept c.1) r.2)
   accept q := isGood q.2
 
-/-- A box of a recognised content is recognised, for kinds that only labels have. -/
+/-- A box of a recognised content is recognised, for kinds that only labels have [18.4]. -/
 theorem Recognised.boxesOf {T : Value α} (K : A.Kind → Bool)
     (hK : ∀ k, K k = true → k ∉ A.leafKinds ∧ k ∉ A.stepKinds) (hT : Recognised A T) :
     Recognised A (boxesOf A K T) := by
@@ -189,7 +195,7 @@ def Machine.starOf (N : Machine A) : Machine A where
   cons k c r := (N.cons k c.1 r.1, r.2 && N.accept (N.cons k c.1 N.nil))
   accept q := q.2
 
-/-- `T*` is recognised when `T` is. -/
+/-- `T*` is recognised when `T` is [18.4]. -/
 theorem Recognised.star {T : Value α} (hT : Recognised A T) : Recognised A (star T) := by
   obtain ⟨N, rfl⟩ := hT
   refine ⟨Machine.starOf N, ?_⟩
@@ -246,7 +252,7 @@ def Machine.join (M N : Machine A) : Machine A where
         M.states.any fun x => r.2.2 x && decide (M.cons k c.1 x = q))
   accept q := M.states.any fun x => q.2.2 x && M.accept x
 
-/-- `S, T` is recognised when `S` and `T` are. -/
+/-- `S, T` is recognised when `S` and `T` are [18.4]. -/
 theorem Recognised.tuple {S T : Value α} (hS : Recognised A S) (hT : Recognised A T) :
     Recognised A (S ⋅ T) := by
   obtain ⟨M, rfl⟩ := hS
@@ -354,7 +360,7 @@ mutual
         (and_congr (Machine.content_deepOf K a) (Machine.run_deepOf K w))
 end
 
-/-- The tuples whose atoms, at any depth, are of given kinds are recognised. -/
+/-- The tuples whose atoms, at any depth, are of given kinds are recognised [18.4]. -/
 theorem recognised_deep (K : A.Kind → Bool) : Recognised A (deep A K) :=
   ⟨Machine.deepOf K, by ext w; exact Machine.run_deepOf K w⟩
 
@@ -382,7 +388,7 @@ mutual
 end
 
 /-- `Univ n` is recognised over an alphabet that tells the names on level `n + 1` and the
-labels from everything else. -/
+labels from everything else [18.4]. -/
 theorem recognised_univ {K : A.Kind → Bool} {n : Int}
     (hleaf : ∀ x m, K (A.ofLeaf x m) = true ↔ m = n + 1) (hbox : ∀ l, K (A.ofBox l) = true)
     (hstep : ∀ β b, K (A.ofStep β b) = false) : Recognised A (univ n : Value α) := by
@@ -411,7 +417,7 @@ mutual
       rw [Atom.deep_iff_isData hleaf hbox hstep a, deep_iff_isData hleaf hbox hstep w]
 end
 
-/-- `Any` is recognised over an alphabet that tells the steps from the names and labels. -/
+/-- `Any` is recognised over an alphabet that tells the steps from the names and labels [18.4]. -/
 theorem recognised_anything {K : A.Kind → Bool} (hleaf : ∀ x m, K (A.ofLeaf x m) = true)
     (hbox : ∀ l, K (A.ofBox l) = true) (hstep : ∀ β b, K (A.ofStep β b) = false) :
     Recognised A (anything : Value α) := by

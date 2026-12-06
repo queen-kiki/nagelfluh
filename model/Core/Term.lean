@@ -19,19 +19,19 @@ value to every free variable; `e.eval ρ` is the value of `e` in `ρ`.
 
 Four facts hold for every term, each proved by going through the formers once:
 
-1. `Term.mono`: bigger environment, bigger value [13.1].
-2. `Term.cont`: the value needs only a finite part of each variable [13.2]. This gives
+1. `Term.mono`: bigger environment, bigger value [20.3].
+2. `Term.cont`: the value needs only a finite part of each variable [20.4]. This gives
    `Term.beta`: applying a lambda is running its body on the part of the argument in its
-   domain [13.3].
+   domain [20.5].
 3. `Term.eval_up`: the lift of the value is the value of the term one level up, in the
-   environment one level up. An equality, for every term [13.6], [13.7].
+   environment one level up. An equality, for every term [20.8].
 4. `Term.check`: so running `up e` on the types of its variables gives a type of its value
-   [13.8].
+   [20.9].
 
 `e :: T` as a term is `meet e (lowered T)`. `x = v; e` means `e` with `v` for `x`; it is a
 former here only so that a term can say it.
 
-SPEC sections 12 and 13.
+SPEC section 20.
 -/
 
 namespace Nagelfluh
@@ -41,7 +41,7 @@ variable {α : Type u}
 
 /-! ## Terms and their values -/
 
-/-- A term. -/
+/-- A term [20.1]. -/
 inductive Term (α : Type u) : Type u where
   | var (index : Nat)
   | const (value : Value α)
@@ -54,7 +54,7 @@ inductive Term (α : Type u) : Type u where
   | app (function argument : Term α)
   | fold (handler a : Term α)
 
-/-- A value for every variable. -/
+/-- A value for every variable [20.1]. -/
 abbrev Env (α : Type u) := Nat → Value α
 
 /-- The environment inside a binder: the bound value first. -/
@@ -80,7 +80,7 @@ theorem Env.up_cons (X : Value α) (ρ : Env α) :
     Env.up (Env.cons X ρ) = Env.cons (lift X) (Env.up ρ) := by
   funext j; cases j <;> rfl
 
-/-- The value of a term. -/
+/-- The value of a term [20.1]. -/
 def Term.eval : Term α → Env α → Value α
   | .var i, ρ => ρ i
   | .const c, _ => c
@@ -107,9 +107,9 @@ abbrev Term.project (i : Nat) (a : Term α) : Term α := .linear (.projecting i)
 abbrev Term.lifted (a : Term α) : Term α := .linear .lifting a
 /-- `a` one level down. -/
 abbrev Term.lowered (a : Term α) : Term α := .linear .lowering a
-/-- `e :: T` as a term: the part of `e` that has type `T`. -/
+/-- `e :: T` as a term: the part of `e` that has type `T` [20.2]. -/
 abbrev Term.ascribe (e T : Term α) : Term α := .meet e (.lowered T)
-/-- `(x :: D) => e`, the domain written as a type. -/
+/-- `(x :: D) => e`, the domain written as a type [20.2]. -/
 abbrev Term.fn (D e : Term α) : Term α := .lam (.lowered D) e
 
 theorem Term.eval_lowered (a : Term α) (ρ : Env α) : a.lowered.eval ρ = lower (a.eval ρ) :=
@@ -118,7 +118,7 @@ theorem Term.eval_lowered (a : Term α) (ρ : Env α) : a.lowered.eval ρ = lowe
 theorem Term.eval_lifted (a : Term α) (ρ : Env α) : a.lifted.eval ρ = lift (a.eval ρ) :=
   Linear.run_lifting _
 
-/-- `e :: T` keeps the tuples of `e` whose lift is in `T`. -/
+/-- `e :: T` keeps the tuples of `e` whose lift is in `T` [20.2]. -/
 theorem Term.eval_ascribe (e T : Term α) (ρ : Env α) :
     (e.ascribe T).eval ρ = e.eval ρ ⊓ lower (T.eval ρ) := by
   show e.eval ρ ⊓ T.lowered.eval ρ = _
@@ -126,7 +126,7 @@ theorem Term.eval_ascribe (e T : Term α) (ρ : Env α) :
 
 /-! ## 1. Bigger environment, bigger value -/
 
-/-- [13.1] -/
+/-- [20.3] -/
 theorem Term.mono : ∀ (e : Term α) {ρ ρ' : Env α}, (∀ j, ρ j ⊑ ρ' j) → e.eval ρ ⊑ e.eval ρ'
   | .var j, _, _, h => h j
   | .const _, _, _, _ => within_refl _
@@ -147,7 +147,7 @@ theorem Term.mono : ∀ (e : Term α) {ρ ρ' : Env α}, (∀ j, ρ j ⊑ ρ' j)
 
 /-! ## 2. Continuity and beta -/
 
-/-- A term is continuous in each of its variables [13.2]. -/
+/-- A term is continuous in each of its variables [20.4]. -/
 theorem Term.cont : ∀ (e : Term α) (ρ : Env α) (i : Nat), Cont (fun X => e.eval (ρ.set i X))
   | .var j, ρ, i => by
     by_cases h : j = i
@@ -191,35 +191,36 @@ theorem Term.cont_body (e : Term α) (ρ : Env α) : Cont (fun X => e.eval (Env.
   rw [this]; exact e.cont _ 0
 
 /-- Beta: applying a lambda is running its body with the parameter standing for the part of
-the argument in the domain, as one whole value; `!` when no part is [13.3]. -/
+the argument in the domain, as one whole value; `!` when no part is [20.5]. -/
 theorem Term.beta (A e a : Term α) (ρ : Env α) :
     (Term.app (.lam A e) a).eval ρ
       = guarded (a.eval ρ ⊓ A.eval ρ) (e.eval (Env.cons (a.eval ρ ⊓ A.eval ρ) ρ)) :=
   app_lambda (e.cont_body ρ) (A.eval ρ) (a.eval ρ)
 
-/-- When all of the argument is in the domain, the body runs on all of it [10.2]. -/
+/-- When all of the argument is in the domain, the body runs on all of it [20.6]. -/
 theorem Term.beta_fits (A e a : Term α) (ρ : Env α) (hfit : a.eval ρ ⊑ A.eval ρ)
     (hne : Inhabited (a.eval ρ)) :
     (Term.app (.lam A e) a).eval ρ = e.eval (Env.cons (a.eval ρ) ρ) := by
   rw [Term.beta, (within_iff_meet _ _).mp hfit, guarded_of_inhabited hne]
 
-/-- When none of the argument is in the domain, the result is `!` [10.3]. -/
+/-- When none of the argument is in the domain, the result is `!` [20.6]. -/
 theorem Term.beta_none (A e a : Term α) (ρ : Env α) (hnone : a.eval ρ ⊓ A.eval ρ = nothing) :
     (Term.app (.lam A e) a).eval ρ = nothing := by
   rw [Term.beta, hnone, guarded_nothing]
 
 /-- A definition is not an application: `x = !; ()` is `()`, where `((x :: D) => ()) !` is
-`!`. -/
+`!` [20.7]. -/
 theorem Term.define_not_strict (ρ : Env α) :
     (Term.define (.const nothing) (.const unit)).eval ρ = unit := rfl
 
+/-- [20.7] -/
 theorem Term.app_lam_strict (A : Term α) (ρ : Env α) :
     (Term.app (.lam A (.const unit)) (.const nothing)).eval ρ = nothing :=
   app_lambda_nothing _ _
 
 /-! ## 3. One level up -/
 
-/-- `up e`: `e` with every constant lifted, and nothing else changed. -/
+/-- `up e`: `e` with every constant lifted, and nothing else changed [20.8]. -/
 def Term.up : Term α → Term α
   | .var i => .var i
   | .const c => .const (lift c)
@@ -233,7 +234,7 @@ def Term.up : Term α → Term α
   | .fold f a => .fold f.up a.up
 
 /-- The term one level up, in the environment one level up, has the lifted value. For every
-term, with no condition [13.7]. -/
+term, with no condition [20.8]. -/
 theorem Term.eval_up : ∀ (e : Term α) (ρ : Env α), e.up.eval (Env.up ρ) = lift (e.eval ρ)
   | .var _, _ => rfl
   | .const _, _ => rfl
@@ -256,30 +257,30 @@ theorem Term.eval_up : ∀ (e : Term α) (ρ : Env α), e.up.eval (Env.up ρ) = 
   | .fold f a, ρ => by
     simp only [Term.up, Term.eval]; rw [f.eval_up ρ, a.eval_up ρ, lift_fold]
 
-/-- [13.6] -/
+/-- [20.8] -/
 theorem Term.up_within (e : Term α) (ρ : Env α) : lift (e.eval ρ) ⊑ e.up.eval (Env.up ρ) := by
   rw [e.eval_up]; exact within_refl _
 
 /-! ## 4. Checking -/
 
 /-- Checking a term is running it one level up on the types of its variables: the result is a
-type of its value [13.8]. -/
+type of its value [20.9]. -/
 theorem Term.check (e : Term α) {ρ Γ : Env α} (h : ∀ j, ρ j ∷ Γ j) : e.eval ρ ∷ e.up.eval Γ := by
   unfold ofType; rw [← e.eval_up]; exact e.up.mono h
 
 /-! ## Checking at any level -/
 
-/-- `k` levels up. -/
+/-- `k` levels up [20.10]. -/
 def liftN : Nat → Value α → Value α
   | 0, v => v
   | k + 1, v => lift (liftN k v)
 
-/-- The term `k` levels up. -/
+/-- The term `k` levels up [20.10]. -/
 def Term.upN : Nat → Term α → Term α
   | 0, e => e
   | k + 1, e => (Term.upN k e).up
 
-/-- The term `k` levels up, on its variables `k` levels up, has its value `k` levels up. -/
+/-- The term `k` levels up, on its variables `k` levels up, has its value `k` levels up [20.10]. -/
 theorem Term.eval_upN (k : Nat) (e : Term α) (ρ : Env α) :
     (e.upN k).eval (fun j => liftN k (ρ j)) = liftN k (e.eval ρ) := by
   induction k with
@@ -294,31 +295,31 @@ result holds the value of the term `k` levels up.
 
 Level 0 is running. Level 1 with the values forgotten is type checking. Level 2 with the types
 forgotten too is checking a function that takes a type, for every type it may take. Once every
-variable is forgotten the result no longer depends on any of them. -/
+variable is forgotten the result no longer depends on any of them [20.10]. -/
 theorem Term.check_level (k : Nat) (e : Term α) {ρ Γ : Env α}
     (h : ∀ j, liftN k (ρ j) ⊑ Γ j) : liftN k (e.eval ρ) ⊑ (e.upN k).eval Γ := by
   rw [← Term.eval_upN]; exact (e.upN k).mono h
 
 /-! ## Generic over levels -/
 
-/-- `F` holds the lift of each of its tuples: it does on types what it does on values. -/
+/-- `F` holds the lift of each of its tuples: it does on types what it does on values [20.11]. -/
 def LevelGeneric (F : Value α) : Prop := lift F ⊑ F
 
-/-- A level-generic function can be called with a type, and that checks the call [12.1]. -/
+/-- A level-generic function can be called with a type, and that checks the call [20.11]. -/
 theorem generic_check {F : Value α} (hF : LevelGeneric F) {X T : Value α} (h : X ∷ T) :
     app F X ∷ app F T := by
   unfold ofType; rw [lift_app]; exact app_mono hF h
 
-/-- The identity on a domain that holds its own lift is level-generic. -/
+/-- The identity on a domain that holds its own lift is level-generic [20.12]. -/
 theorem identity_generic {A : Value α} (hA : lift A ⊑ A) : LevelGeneric (lambda A fun x => x) := by
   unfold LevelGeneric; rw [lift_lambda]
   exact lambda_mono hA fun X => by rw [lift_lower]; exact within_refl _
 
-/-- The identity on `Any` is level-generic [12.4]. -/
+/-- The identity on `Any` is level-generic [20.12]. -/
 theorem id_generic : LevelGeneric (lambda (anything : Value α) fun x => x) :=
   identity_generic (by rw [lift_anything]; exact within_refl _)
 
-/-- Every constant of the term holds its own lift. -/
+/-- Every constant of the term holds its own lift [20.12]. -/
 def Term.Generic : Term α → Prop
   | .var _ => True
   | .const c => lift c ⊑ c
@@ -331,7 +332,7 @@ def Term.Generic : Term α → Prop
   | .app f a => f.Generic ∧ a.Generic
   | .fold f a => f.Generic ∧ a.Generic
 
-/-- A generic term run on lifted variables holds the lift of its value [12.2]. With types for
+/-- A generic term run on lifted variables holds the lift of its value [20.12]. With types for
 the variables: a generic term checks itself, `e[env] :: e[types]`. -/
 theorem Term.generic_within : ∀ (e : Term α), e.Generic → ∀ {ρ ρ' : Env α},
     (∀ j, lift (ρ j) ⊑ ρ' j) → lift (e.eval ρ) ⊑ e.eval ρ'
@@ -366,7 +367,7 @@ theorem Term.generic_within : ∀ (e : Term α), e.Generic → ∀ {ρ ρ' : Env
     simp only [Term.eval]; rw [lift_fold]
     exact fold_mono (f.generic_within g.1 h) (a.generic_within g.2 h)
 
-/-- A generic term with every free variable `!` is level-generic [12.3]. -/
+/-- A generic term with every free variable `!` is level-generic [20.12]. -/
 theorem Term.levelGeneric (e : Term α) (g : e.Generic) :
     LevelGeneric (e.eval fun _ => nothing) :=
   e.generic_within g fun _ => by rw [lift_nothing]; exact within_refl _
@@ -374,7 +375,7 @@ theorem Term.levelGeneric (e : Term α) (g : e.Generic) :
 /-! ## Two examples -/
 
 /-- A function sees its whole argument: `((x :: D) => x, x) a` is `a/D, a/D`, cross terms
-included [13.4]. -/
+included [20.13]. -/
 theorem Term.dup_eval (A a : Term α) (ρ : Env α) :
     (Term.app (.lam A (.tuple (.var 0) (.var 0))) a).eval ρ
       = (a.eval ρ ⊓ A.eval ρ) ⋅ (a.eval ρ ⊓ A.eval ρ) := by
@@ -391,7 +392,7 @@ theorem guarded_app (P F X : Value α) : app (guarded P F) X = guarded P (app F 
   · rintro ⟨hP, w, hw, h⟩; exact ⟨w, ⟨hP, hw⟩, h⟩
 
 /-- A function of two arguments, one at a time:
-`((x :: D) => (y :: E) => x, y) a b` is `a/D, b/E` [13.5]. -/
+`((x :: D) => (y :: E) => x, y) a b` is `a/D, b/E` [20.14]. -/
 theorem Term.curry_example (D E : Value α) (a b : Term α) (ρ : Env α) :
     (Term.app (.app (.lam (.const D) (.lam (.const E) (.tuple (.var 1) (.var 0)))) a) b).eval ρ
       = (a.eval ρ ⊓ D) ⋅ (b.eval ρ ⊓ E) := by

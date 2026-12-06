@@ -15,7 +15,7 @@ has the atoms, the sets, and the ways to build a set that need nothing else.
 
 For a value `a` and a tuple `w`, `a w` reads "`w` is in `a`".
 
-SPEC sections 1 to 3.
+SPEC sections 1 to 4.
 -/
 
 namespace Nagelfluh
@@ -25,7 +25,7 @@ variable {α : Type u}
 
 /-! ## Atoms, tuples, values -/
 
-/-- An atom, over names of type `α`. -/
+/-- An atom, over names of type `α` [1.1]. -/
 inductive Atom (α : Type u) : Type u where
   /-- `x@n`: a name at a level. Levels are integers, so every level has one below it. -/
   | leaf (name : α) (level : Int)
@@ -34,38 +34,38 @@ inductive Atom (α : Type u) : Type u where
   /-- `[u₁ .. uₖ] => b`, one step of a function: given all the inputs, `b` is an answer. -/
   | step (inputs : List (List (Atom α))) (output : List (Atom α))
 
-/-- A flat tuple of atoms. -/
+/-- A flat tuple of atoms [1.2]. -/
 abbrev Tuple (α : Type u) := List (Atom α)
 
-/-- What a term means: a set of tuples. -/
+/-- What a term means: a set of tuples [1.3]. -/
 def Value (α : Type u) := Tuple α → Prop
 
-/-- Two values with the same tuples are equal [1.1]. -/
+/-- Two values with the same tuples are equal [1.4]. -/
 @[ext] theorem Value.ext {a b : Value α} (h : ∀ w, a w ↔ b w) : a = b :=
   funext fun w => propext (h w)
 
-/-- `!` -/
+/-- `!` [1.5] -/
 def nothing : Value α := fun _ => False
 
-/-- `()` -/
+/-- `()` [1.6] -/
 def unit : Value α := fun w => w = []
 
-/-- `a | b` -/
+/-- `a | b` [1.7] -/
 def sum (a b : Value α) : Value α := fun w => a w ∨ b w
 
-/-- `a & b` -/
+/-- `a & b` [1.8] -/
 def meet (a b : Value α) : Value α := fun w => a w ∧ b w
 
-/-- `a, b` -/
+/-- `a, b` [1.9] -/
 def tuple (a b : Value α) : Value α := fun w => ∃ u v, a u ∧ b v ∧ w = u ++ v
 
-/-- The value with the one tuple `w`. -/
+/-- The value with the one tuple `w` [1.11]. -/
 def single (w : Tuple α) : Value α := fun v => v = w
 
-/-- The value with the tuples of a list: a finite value. -/
+/-- The value with the tuples of a list: a finite value [1.11]. -/
 def ofList (β : List (Tuple α)) : Value α := fun u => u ∈ β
 
-/-- `a within b` -/
+/-- `a within b` [1.10] -/
 def within (a b : Value α) : Prop := ∀ w, a w → b w
 
 @[inherit_doc] infixl:65 " ⊔ " => sum
@@ -73,7 +73,7 @@ def within (a b : Value α) : Prop := ∀ w, a w → b w
 @[inherit_doc] infixl:75 " ⋅ " => tuple
 @[inherit_doc] infix:50 " ⊑ " => within
 
-/-- `a` has a tuple: it is not `!`. -/
+/-- `a` has a tuple: it is not `!` [1.11]. -/
 def Inhabited (a : Value α) : Prop := ∃ w, a w
 
 /-! ## Tuples and sums: a semiring -/
@@ -189,37 +189,44 @@ theorem sum_mono {a b A B : Value α} (ha : a ⊑ A) (hb : b ⊑ B) : a ⊔ b �
 
 /-! ## Meet -/
 
+/-- [4.1] -/
 theorem meet_comm (a b : Value α) : a ⊓ b = b ⊓ a := by
   ext w; exact and_comm
 
+/-- [4.2] -/
 theorem meet_assoc (a b c : Value α) : (a ⊓ b) ⊓ c = a ⊓ (b ⊓ c) := by
   ext w; exact and_assoc
 
+/-- [4.3] -/
 theorem meet_idem (a : Value α) : a ⊓ a = a := by
   ext w; exact and_self_iff
 
+/-- [4.4] -/
 theorem meet_nothing (a : Value α) : a ⊓ nothing = nothing := by
   ext w; exact iff_of_eq (and_false _)
 
-/-- `a & (b | c) = (a & b) | (a & c)` -/
+/-- `a & (b | c) = (a & b) | (a & c)` [4.5] -/
 theorem meet_sum (a b c : Value α) : a ⊓ (b ⊔ c) = a ⊓ b ⊔ a ⊓ c := by
   ext w; exact and_or_left
 
+/-- [4.6] -/
 theorem meet_within_left (a b : Value α) : a ⊓ b ⊑ a := fun _ h => h.1
 
+/-- [4.6] -/
 theorem meet_within_right (a b : Value α) : a ⊓ b ⊑ b := fun _ h => h.2
 
-/-- `c within a & b` exactly when it is within both: the meet is the largest such value. -/
+/-- `c within a & b` exactly when it is within both: the meet is the largest such value [4.7]. -/
 theorem within_meet {a b c : Value α} : c ⊑ a ⊓ b ↔ c ⊑ a ∧ c ⊑ b :=
   ⟨fun h => ⟨fun w hw => (h w hw).1, fun w hw => (h w hw).2⟩,
     fun h w hw => ⟨h.1 w hw, h.2 w hw⟩⟩
 
-/-- `a within b` exactly when `a & b = a` -/
+/-- `a within b` exactly when `a & b = a` [4.8] -/
 theorem within_iff_meet (a b : Value α) : a ⊑ b ↔ a ⊓ b = a := by
   constructor
   · intro h; ext w; exact ⟨fun hw => hw.1, fun hw => ⟨hw, h w hw⟩⟩
   · intro h w hw; rw [← h] at hw; exact hw.2
 
+/-- [4.9] -/
 theorem meet_mono {a b A B : Value α} (ha : a ⊑ A) (hb : b ⊑ B) : a ⊓ b ⊑ A ⊓ B :=
   fun w hw => ⟨ha w hw.1, hb w hw.2⟩
 

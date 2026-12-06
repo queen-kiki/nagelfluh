@@ -20,7 +20,7 @@ a function applies. A name, a box and a tuple of functions apply to nothing: a t
 functions is a record, not a function. Giving two functions the same argument is written with a
 lambda (`pairing`).
 
-SPEC section 9.1 and 9.2.
+SPEC section 12.
 -/
 
 namespace Nagelfluh
@@ -31,7 +31,7 @@ variable {α : Type u}
 /-! ## Lambda -/
 
 /-- The function with domain `A` and body `f`: every step that asks for something, all of it in
-`A`, and answers with a tuple of `f` of what it asked for [9.1]. -/
+`A`, and answers with a tuple of `f` of what it asked for [12.1]. -/
 def lambda (A : Value α) (f : Value α → Value α) : Value α :=
   fun w => ∃ β b, w = [Atom.step β b] ∧ β ≠ [] ∧ ofList β ⊑ A ∧ f (ofList β) b
 
@@ -44,14 +44,14 @@ theorem lambda_step {A : Value α} {f : Value α → Value α} {β : List (Tuple
     exact h
   · intro h; exact ⟨β, b, rfl, h⟩
 
-/-- A wider domain and a bigger body make a bigger function [9.11]. -/
+/-- A wider domain and a bigger body make a bigger function [12.3]. -/
 theorem lambda_mono {A A' : Value α} {f f' : Value α → Value α} (hA : A ⊑ A')
     (hf : ∀ X, f X ⊑ f' X) : lambda A f ⊑ lambda A' f' := by
   rintro _ ⟨β, b, rfl, hne, hβ, hb⟩
   exact ⟨β, b, rfl, hne, within_trans hβ hA, hf _ b hb⟩
 
 /-- The lift of a function is the function one level up: its domain lifted, its body lifted.
-No condition on the domain [9.15], [9.16]. -/
+No condition on the domain [12.4]. -/
 theorem lift_lambda (A : Value α) (f : Value α → Value α) :
     lift (lambda A f) = lambda (lift A) (fun X => lift (f (lower X))) := by
   ext w; constructor
@@ -68,7 +68,7 @@ theorem lift_lambda (A : Value α) (f : Value α → Value α) :
       rwa [lower_lift] at h
     · rw [← lower_ofList]; exact hb
 
-/-- A lambda is continuous in whatever its domain and its body depend on. -/
+/-- A lambda is continuous in whatever its domain and its body depend on [12.16]. -/
 theorem Cont_lambda {A : Value α → Value α} {Φ : Value α → Value α → Value α}
     (hA : Cont A) (hΦ : ∀ Y, Cont (fun X => Φ X Y)) : Cont (fun X => lambda (A X) (Φ X)) := by
   intro X w; constructor
@@ -83,16 +83,16 @@ theorem Cont_lambda {A : Value α → Value α} {Φ : Value α → Value α → 
 
 /-! ## Application -/
 
-/-- `F X`: the output of every step of `F` whose inputs are all in `X` [9.3]. -/
+/-- `F X`: the output of every step of `F` whose inputs are all in `X` [12.2]. -/
 def app (F X : Value α) : Value α :=
   fun r => ∃ β, F [Atom.step β r] ∧ ofList β ⊑ X
 
-/-- Bigger function, bigger argument, bigger result [9.8]. -/
+/-- Bigger function, bigger argument, bigger result [12.5]. -/
 theorem app_mono {F F' X X' : Value α} (hF : F ⊑ F') (hX : X ⊑ X') : app F X ⊑ app F' X' := by
   rintro r ⟨β, hw, hin⟩
   exact ⟨β, hF _ hw, within_trans hin hX⟩
 
-/-- `(F | G) X = F X | G X` [9.6] -/
+/-- `(F | G) X = F X | G X` [12.6] -/
 theorem app_sum (F G X : Value α) : app (F ⊔ G) X = app F X ⊔ app G X := by
   ext r; constructor
   · rintro ⟨β, hw | hw, h⟩
@@ -102,31 +102,31 @@ theorem app_sum (F G X : Value α) : app (F ⊔ G) X = app F X ⊔ app G X := by
     · exact ⟨β, Or.inl hw, h⟩
     · exact ⟨β, Or.inr hw, h⟩
 
-/-- `! X = !` [9.6] -/
+/-- `! X = !` [12.6] -/
 theorem nothing_app (X : Value α) : app nothing X = nothing := by
   ext r; constructor
   · rintro ⟨_, h, _⟩; exact h
   · intro h; exact h.elim
 
-/-- A name is not a function: `x@n X = !` [9.7]. -/
+/-- A name is not a function: `x@n X = !` [12.7]. -/
 theorem leaf_app (x : α) (n : Int) (X : Value α) : app (leaf x n) X = nothing := by
   ext r; constructor
   · rintro ⟨β, hw, _⟩; cases hw
   · intro h; exact h.elim
 
-/-- A box is not a function. -/
+/-- A box is not a function [12.7]. -/
 theorem box_app (l : Option α) (a X : Value α) : app (box l a) X = nothing := by
   ext r; constructor
   · rintro ⟨β, ⟨u, _, e⟩, _⟩; cases e
   · intro h; exact h.elim
 
-/-- `()` is not a function. -/
+/-- `()` is not a function [12.7]. -/
 theorem unit_app (X : Value α) : app unit X = nothing := by
   ext r; constructor
   · rintro ⟨β, hw, _⟩; cases hw
   · intro h; exact h.elim
 
-/-- A tuple of two functions is not a function: it applies to nothing. -/
+/-- A tuple of two functions is not a function: it applies to nothing [12.8]. -/
 theorem tuple_app {F G : Value α} (hF : ∀ w, F w → w ≠ []) (hG : ∀ w, G w → w ≠ [])
     (X : Value α) : app (F ⋅ G) X = nothing := by
   ext r; constructor
@@ -138,7 +138,7 @@ theorem tuple_app {F G : Value α} (hF : ∀ w, F w → w ≠ []) (hG : ∀ w, G
     omega
   · intro h; exact h.elim
 
-/-- `lift (F X) = (lift F) (lift X)` [9.14] -/
+/-- `lift (F X) = (lift F) (lift X)` [12.9] -/
 theorem lift_app (F X : Value α) : lift (app F X) = app (lift F) (lift X) := by
   ext r; constructor
   · rintro ⟨β, hw, hin⟩
@@ -155,6 +155,7 @@ theorem lift_app (F X : Value α) : lift (app F X) = app (lift F) (lift X) := by
     have h := lower_mono hin
     rwa [lower_lift] at h
 
+/-- [12.16] -/
 theorem Cont_app {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
     Cont (fun X => app (f X) (g X)) := by
   intro X r; constructor
@@ -169,7 +170,7 @@ theorem Cont_app {f g : Value α → Value α} (hf : Cont f) (hg : Cont g) :
 
 /-! ## Applying a lambda -/
 
-/-- `b`, or `!` when `a` is `!`. -/
+/-- `b`, or `!` when `a` is `!` [12.10]. -/
 def guarded (a b : Value α) : Value α := fun w => Inhabited a ∧ b w
 
 theorem guarded_of_inhabited {a : Value α} (h : Inhabited a) (b : Value α) : guarded a b = b := by
@@ -181,7 +182,7 @@ theorem guarded_nothing (b : Value α) : guarded nothing b = nothing := by
   · intro h; exact h.elim
 
 /-- Applying a function runs its body on the part of the argument in its domain, as one whole
-value; when nothing of the argument is in the domain the result is `!` [9.9]. -/
+value; when nothing of the argument is in the domain the result is `!` [12.10]. -/
 theorem app_lambda {f : Value α → Value α} (hf : Cont f) (A X : Value α) :
     app (lambda A f) X = guarded (X ⊓ A) (f (X ⊓ A)) := by
   ext r; constructor
@@ -202,24 +203,26 @@ theorem app_lambda {f : Value α → Value α} (hf : Cont f) (A X : Value α) :
       · exact hXu
       · exact (hβ v hv).1
 
-/-- The identity on `A` keeps the part of the argument in `A`: `e :: T` as a term. -/
+/-- The identity on `A` keeps the part of the argument in `A`: `e :: T` as a term [12.11]. -/
 theorem app_identity (A X : Value α) : app (lambda A fun x => x) X = X ⊓ A := by
   rw [app_lambda Cont_id]
   ext w; exact ⟨fun h => h.2, fun h => ⟨⟨w, h⟩, h⟩⟩
 
-/-- Every step of `F` asks for something. -/
+/-- Every step of `F` asks for something [12.12]. -/
 def Strict (F : Value α) : Prop := ∀ β b, F [Atom.step β b] → β ≠ []
 
+/-- [12.12] -/
 theorem lambda_strict (A : Value α) (f : Value α → Value α) : Strict (lambda A f) :=
   fun _ _ h => (lambda_step.mp h).1
 
-/-- `F` holds nothing but single steps: it is a function and nothing else. -/
+/-- `F` holds nothing but single steps: it is a function and nothing else [12.12]. -/
 def SingleSteps (F : Value α) : Prop := ∀ w, F w → ∃ β b, w = [Atom.step β b]
 
+/-- [12.12] -/
 theorem lambda_singleSteps (A : Value α) (f : Value α → Value α) : SingleSteps (lambda A f) :=
   fun _ ⟨β, b, e, _⟩ => ⟨β, b, e⟩
 
-/-- A function that always asks for something answers nothing to `!`. -/
+/-- A function that always asks for something answers nothing to `!` [12.13]. -/
 theorem app_nothing {F : Value α} (hF : Strict F) : app F nothing = nothing := by
   ext r; constructor
   · rintro ⟨β, hw, hin⟩
@@ -227,22 +230,22 @@ theorem app_nothing {F : Value α} (hF : Strict F) : app F nothing = nothing := 
     exact hin u hu
   · intro h; exact h.elim
 
-/-- `((x :: D) => f x) ! = !` [9.10] -/
+/-- `((x :: D) => f x) ! = !` [12.13] -/
 theorem app_lambda_nothing (A : Value α) (f : Value α → Value α) :
     app (lambda A f) nothing = nothing :=
   app_nothing (lambda_strict A f)
 
-/-- A function in a record comes out as it went in [9.12]. -/
+/-- A function in a record comes out as it went in [12.14]. -/
 theorem fn_in_record (l : α) (F X : Value α) : app (get l (field l F)) X = app F X := by
   rw [get_field]
 
 /-! ## Pairing -/
 
 /-- Two functions given the same argument, `x => (F x, G x)` on the domain `A`. It is written
-with a lambda; the pair `(F, G)` itself is not a function. -/
+with a lambda; the pair `(F, G)` itself is not a function [12.15]. -/
 def pairing (A F G : Value α) : Value α := lambda A fun X => app F X ⋅ app G X
 
-/-- Pairing applies both: `(pairing A F G) X = (F X, G X)` on the part of `X` in `A`. -/
+/-- Pairing applies both: `(pairing A F G) X = (F X, G X)` on the part of `X` in `A` [12.15]. -/
 theorem app_pairing (A F G X : Value α) :
     app (pairing A F G) X = guarded (X ⊓ A) (app F (X ⊓ A) ⋅ app G (X ⊓ A)) :=
   app_lambda (Cont_tuple (Cont_app (Cont_const F) Cont_id) (Cont_app (Cont_const G) Cont_id)) A X

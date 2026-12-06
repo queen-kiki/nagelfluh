@@ -8,6 +8,8 @@ Moving a program and its values by the same number of levels changes nothing abo
 level up, gives the result one level up, and drops something exactly when the program does.
 
 Everything the rules use commutes with moving: fitting, what is lost, the data in a value.
+
+SPEC section 26.
 -/
 
 namespace Nagelfluh.Evaluator
@@ -192,6 +194,11 @@ theorem dpart_shiftV (k : Int) (v : Val D) : (shiftV k v).dpart = sh k v.dpart :
 
 theorem opt_shiftV (k : Int) (v : Val D) : opt (shiftV k v) = shiftV k (opt v) := by
   cases v <;> rfl
+
+theorem sure_shiftV (k : Int) (v : Val D) : (shiftV k v).sure = shiftV k v.sure := by
+  induction v with
+  | maybe a ih => exact ih
+  | _ => rfl
 
 theorem dom_shiftV (k : Int) (v : Val D) : (shiftV k v).dom = shiftV k v.dom := by
   induction v with
@@ -459,7 +466,7 @@ theorem apply_all_shift (k : Int) {fv : Val D} {r : D → Val D}
 
 mutual
   /-- A term moved `k` levels, in the environment moved `k` levels, has the result moved `k`
-  levels. With `k = 1`: running a program one level up gives the lift of its result. -/
+  levels. With `k = 1`: running a program one level up gives the lift of its result [26.1]. -/
   theorem Eval.shift (k : Int) {e : Term D} {ρ r : Val D} (h : Eval e ρ r) :
       Eval (e.shift k) (shiftV k ρ) (shiftV k r) :=
     match e, ρ, r, h with
@@ -570,7 +577,7 @@ mutual
     | _, _, .app_arg h₁ h₂ hn hl =>
       Drops.app_arg (Eval.shift k h₁) (Eval.shift k h₂)
         (fun h => hn ((absent_shiftV k _).mp h))
-        (by rw [dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+        (by rw [sure_shiftV, dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
     | _, _, .app_run h₁ h₂ h₃ =>
       Drops.app_run (Eval.shift k h₁) (Eval.shift k h₂) (DropsApply.shift k h₃)
     | _, _, .fold_value h₁ hl =>
@@ -582,7 +589,7 @@ mutual
       Drops.fold_needs (Eval.shift k h₁) (Eval.shift k h₂)
         (apply_all_shift k fun x => Apply.shift k (h₃ (sh (-k) x)))
         (fun h => hn ((absent_shiftV k _).mp h))
-        (by rw [dom_shiftV, ← needsV_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+        (by rw [sure_shiftV, dom_shiftV, ← needsV_shiftV]; exact (lost_shiftV k _ _).mpr hl)
     | _, _, .fold_handler h₁ hx hd =>
       Drops.fold_handler (Eval.shift k h₁)
         (by rw [dom_shiftV, dpart_shiftV]; exact sh_mono k hx) (DropsApply.shift k hd)
@@ -608,7 +615,7 @@ mutual
       DropsRun.clo (fun h => hn ((absent_shiftV k _).mp h)) (Drops.shift k h₁)
     | _, _, .cast_arg hn hl =>
       DropsRun.cast_arg (fun h => hn ((absent_shiftV k _).mp h))
-        (by rw [dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+        (by rw [sure_shiftV, dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
     | _, _, .cast_fun h₁ => DropsRun.cast_fun (DropsApply.shift k h₁)
     | _, _, .cast_type ht h₁ =>
       DropsRun.cast_type (by rw [isArrow_shiftV]; exact ht) (DropsRun.shift k h₁)
@@ -618,7 +625,7 @@ mutual
 end
 
 /-- A program moved `k` levels, on values moved `k` levels, drops something exactly when the
-program does. -/
+program does [26.2]. -/
 theorem drops_shift_iff (k : Int) (e : Term D) (ρ : Val D) :
     Drops (e.shift k) (shiftV k ρ) ↔ Drops e ρ := by
   constructor
