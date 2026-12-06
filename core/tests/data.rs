@@ -14,18 +14,21 @@ proptest! {
         prop_assert_eq!(model(&of_model(&tuples)), tuples);
     }
 
+    /// [1.7]
     #[test]
     fn sum_is_union(a in tuples(), b in tuples()) {
         let expected: BTreeSet<Tuple> = a.union(&b).cloned().collect();
         prop_assert_eq!(model(&of_model(&a).sum(&of_model(&b))), expected);
     }
 
+    /// [1.8]
     #[test]
     fn meet_is_intersection(a in tuples(), b in tuples()) {
         let expected: BTreeSet<Tuple> = a.intersection(&b).cloned().collect();
         prop_assert_eq!(model(&of_model(&a).meet(&of_model(&b)).unwrap()), expected);
     }
 
+    /// [1.9]
     #[test]
     fn tuple_is_every_concatenation(a in tuples(), b in tuples()) {
         let joined = a.iter().flat_map(|first| b.iter().map(move |second| [first.as_slice(), second].concat()));
@@ -33,16 +36,19 @@ proptest! {
         prop_assert_eq!(model(&of_model(&a).tuple(&of_model(&b)).unwrap()), expected);
     }
 
+    /// [1.10]
     #[test]
     fn within_is_subset(a in tuples(), b in tuples()) {
         prop_assert_eq!(of_model(&a).within(&of_model(&b)).unwrap(), a.is_subset(&b));
     }
 
+    /// [1.5]
     #[test]
     fn nothing_is_the_empty_set(a in tuples()) {
         prop_assert_eq!(of_model(&a).holds_nothing().unwrap(), a.is_empty());
     }
 
+    /// [8.1]
     #[test]
     fn a_box_is_one_box_around_each_tuple(a in tuples()) {
         let expected: BTreeSet<Tuple> = a.iter().map(|tuple| vec![Atom::Box(label("l"), tuple.clone().into())]).collect();
@@ -51,11 +57,13 @@ proptest! {
         prop_assert_eq!(model(&boxed.unboxed(&label("l")).unwrap()), a);
     }
 
+    /// [10.5]
     #[test]
     fn everything_is_within_any(a in tuples()) {
         prop_assert!(of_model(&a).within(&Data::anything().unwrap()).unwrap());
     }
 
+    /// [5.6]
     #[test]
     fn moving_levels_and_back_changes_nothing(a in tuples(), by in -2..3i64) {
         let data = of_model(&a);

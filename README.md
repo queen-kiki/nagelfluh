@@ -88,9 +88,6 @@ The core depends on nothing here. `modules` and `native` know the core's values 
 `host`, `language` on `editor`. Extension points: an `Operation`, and a module, native or a
 file, given to a `Host`.
 
-`model/` also holds an earlier Lean model, `Nagelfluh.lean` and `ReducedCore.lean`, which
-nothing here follows.
-
 ## The language
 
 The SPEC's "How a term is written" has every former and how they bind; `core/README.md` says

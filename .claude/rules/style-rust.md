@@ -20,61 +20,58 @@ reading the rest.
 A concept of the language (a former, a kind of finding, an operator, a module) has one file
 holding everything specific to it; its name appears elsewhere only where it is registered.
 
-Bad: `fitting.rs` taking run types apart itself.
+Bad: `resolve.rs` knowing what an operator computes.
 
 ```rust
-if let [run_type] = piece
-    && let Some((Repeated, content)) = run_type.get::<Repeated>()
-{
-    return each_atom_within(word, content);
+if name == "add" {
+    return Program::Operate { operator: addition(), level: 0, arguments };
 }
 ```
 
-Good: the atom answers through hooks in its own file: a run type its content and the level of
-a universe (`Symbol::run_content`, `universe_level`, in `repeated.rs`), a box whether it is
-level-pure (`level_pure`, `boxed.rs`), a closure the part of it within another
-(`part_within`, `closure.rs`); the operators' names, spellings and binding are one table,
-`grammar::BINARY`.
+Good: the operators' names, spellings and binding are one table, `grammar::BINARY`; what each
+computes is its entry in `arithmetic_table.rs`; the resolver applies the environment's function
+of that name. A kind of finding is a variant in `core/src/findings.rs` and its words in
+`render.rs`; the rule of a former is its arm in `Runner::former`.
 
 ### 2. Open sets are traits; closed sets are enums
 
-Open: the language will gain members. Each implements a trait in its own file (a kind of atom
-is a `Symbol`), or is a value collected by one registry (a host's modules, by name). Closed:
-members fixed by the spec, such as the formers of a program or the kinds of finding; an enum
-with exhaustive `match`es. Nothing selects behaviour by comparing names, and no trait wraps a
-closed set.
+Open: the language will gain members. Each implements a trait in its own file (an operation a
+host adds is an `Operation`), or is a value collected by one registry (a host's modules, by
+name). Closed: members fixed by the spec, such as the formers of a program or the kinds of
+finding; an enum with exhaustive `match`es. Nothing selects behaviour by comparing names, and
+no trait wraps a closed set.
 
 Bad:
 
 ```rust
-match primitive.name() {
-    "add" => fold_add(arguments),
-    "mul" => fold_mul(arguments),
-    _ => Err(PrimitiveError::Unknown),
+match operator.name() {
+    "add" => sum_of(arguments),
+    "mul" => product_of(arguments),
+    _ => Err(DataError::UnknownOperation),
 }
 ```
 
-Good: `Program` is an enum, because the formers are the spec's closed list; a new kind of atom
-states its own lift, what it holds, the runs it covers and its level (`Symbol::lift`, `holds`,
-`covers_run`, `on_level`).
+Good: `Program` is an enum, because the formers are the spec's closed list; an operation of a
+host states its own name, its result and whether it has one (`Operation::name`, `apply`,
+`takes_all`).
 
 ### 3. Trait objects at the seams, generics where the type is known
 
-`dyn` where members are chosen at run time and collected: a `Term` holds an `Arc<dyn AnyNode>`.
-Where the caller knows the type, a generic: `term.get::<Closure>()`. One or two type
-parameters, with bounds that say what they are for; no type parameters on types the rest of the
-code passes around.
+`dyn` where members are chosen at run time and collected: an `Operator` holds an
+`Arc<dyn Operation>`. Where the caller knows the type, a generic: `deep(|| ..)` takes the walk
+as `impl FnOnce() -> T`. One or two type parameters, with bounds that say what they are for; no
+type parameters on types the rest of the code passes around.
 
 ### 4. Compute, describe, act
 
-The kernel computes values from values; it does not print, read files or know about an editor.
+The core computes values from values; it does not print, read files or know about an editor.
 What it finds is data (`Finding`, `Misfit`). The edges act: `render_findings` writes text, the
 language server sends it, `nf` prints it.
 
 Bad: `eprintln!("nothing fits at {place:?}")` in `apply.rs`.
 
-Good: `record_misfit(FindingKind::NothingFits, Some(misfit(function, argument.clone())))` in
-the kernel, turned into text by `render_findings`.
+Good: `self.found(FindingKind::ArgumentDropped, Some(misfit))` in the core, turned into text
+by `render_findings`.
 
 ### 5. Files describe, commands act
 
@@ -95,19 +92,15 @@ functions.
 Bad: one helper, twice.
 
 ```rust
-// fitting.rs
-fn covers_runs(atom: &Term) -> bool {
-    atom.covers_run(&[])
-}
+// resolve.rs
+fn record_fields(type_of: &Value) -> Option<Vec<(String, Value)>> { .. }
 
-// side_by_side.rs
-fn covers_runs(atom: &Term) -> bool {
-    atom.covers_run(&[])
-}
+// host.rs
+fn labels(value: &Value) -> Vec<String> { .. }
 ```
 
-Good: one method beside the other questions an atom answers, `Term::covers_runs`, used by
-every caller.
+Good: one module for what both read out of a record, `parse/record.rs` (`fields`, `labels`,
+`record`), used by the resolver and the host.
 
 Signs a search was skipped: two functions with one name in different modules, a file called
 `*_simple` or `*2`, a fix made in two places.
@@ -116,18 +109,19 @@ Signs a search was skipped: two functions with one name in different modules, a 
 
 A type that only describes (a finding, a misfit, an outline) has public fields and is built in
 one expression. A type with an invariant has private fields and constructors that return it
-valid. A term is a normal form: only the formers (`sum`, `tuple`, `boxed`, ...) build one, and
+valid. Data is a normal form: only the formers (`sum`, `tuple`, `boxed`, ...) build it, and
 they normalise.
 
-Bad: `Term::new(Sum, vec![a.clone(), a])`, a sum with a repeat.
+Bad: `Data { alternatives: vec![a.clone(), a] }`, a sum with a repeat.
 
-Good: `sum(&[a.clone(), a])?`, which is `a`.
+Good: `a.sum(&a)`, which is `a`.
 
 ### 8. No flat module hierarchies
 
-Files that must be coupled share a module; a subsystem that can stand apart gets a directory:
-`kernel/algebra` (the formers of terms), `kernel/functions` (programs, closures, application,
-checking), `kernel/machinery` (terms, evaluation, printing), `parse/`.
+Files that must be coupled share a module; a subsystem that can stand apart gets a directory,
+or a crate when nothing else is needed to use it: `core/src/data` (sets of tuples and their
+formers), `core/src/value` (values and fitting), `core/src/run` (the rules, application,
+`fold`), `src/parse`.
 
 Bad: forty files directly in `src/`.
 
@@ -139,8 +133,8 @@ It reads as a short list of named steps, or it is one of them. Section comments 
 function mean the sections should be functions. A function over 60 lines or a file over 300
 says why in one sentence at its top.
 
-Good: `findings.rs` starts its module comment with what it is and ends it with "Over 300 lines:
-the kinds, what formers tell, the recorder and the reports are one vocabulary."
+Good: `resolve.rs` starts its module comment with what it is and ends it with "Over 300 lines:
+one walk over the syntax tree, a case per construct."
 
 ### 10. Errors are types that say what and where
 
@@ -148,13 +142,13 @@ Library code returns typed errors (`thiserror`); a binary may use a catch-all at
 `unwrap`, `expect` or `panic!` on a path input can reach, except where the code guarantees it
 and says so, and in tests.
 
-Bad: `Err(format!("too many alternatives"))` from a function returning `Result<Term, String>`.
+Bad: `Err(format!("too many alternatives"))` from a function returning `Result<Data, String>`.
 
 Good:
 
 ```rust
-#[error("{at} has more than {limit} alternatives")]
-TooManyAlternatives { at: Former, limit: usize },
+#[error("more than {limit} alternatives")]
+TooManyAlternatives { limit: usize },
 ```
 
 and, where the code guarantees it:
@@ -165,24 +159,24 @@ and, where the code guarantees it:
 A literal in the middle of code is a decision nobody can find. A limit is a named constant with
 a comment saying what it bounds.
 
-Bad: `if words.len() == 1024 {`.
+Bad: `if shared.len() > 4096 {`.
 
 Good:
 
 ```rust
-/// The most alternatives a normal form may have. Distribution multiplies their number, so this
-/// bounds the work and memory of building one term.
-pub const MAX_ALTERNATIVES: usize = 1024;
+/// The most alternatives one piece of data may have. `,` and `&` multiply their number, so this
+/// bounds the work and memory of building one piece.
+pub const MAX_ALTERNATIVES: usize = 4096;
 ```
 
 ### 12. Names say what a thing is, in the language's words
 
-Whole words, taken from the spec and the README: `alternatives`, `within`, `covers`, `part`,
-`lift`, `closed`. A source's symbols only inside the function that implements its formula.
+Whole words, taken from the spec and the README: `alternatives`, `within`, `fit`, `lost`,
+`lift`, `known`. A source's symbols only inside the function that implements its formula.
 
-Bad: `RECORDER.with_borrow_mut(|r| { let r = r.as_mut().filter(|r| r.quiet == 0)?; .. })`.
+Bad: `parsed.givens.iter().map(|g| CheckGiven::Type(g.type_of.clone()))`.
 
-Good: `RECORDER.with_borrow_mut(|recorder| ..)`.
+Good: `givens.map(|given| CheckGiven::Type(given.type_of.clone()))`.
 
 ### 13. Formatted and lint-clean
 
@@ -203,7 +197,7 @@ twenty lines. The dependency list stays short enough to read.
 Every module starts with what it is and what it must not know. Comments do not narrate the code
 and do not record history; git does.
 
-Good: "Knows programs and the formers; no kind of atom." (`evaluation.rs`)
+Good: "Knows data only as constants, and nothing of values." (`program.rs`)
 
 Bad:
 
@@ -215,7 +209,7 @@ Bad:
 ### 16. Text a person reads: the fact, then stop
 
 Findings, hovers, CLI output and error messages name the thing or state the fact in the fewest
-plain words: `f is not defined`, `{at} has more than {limit} alternatives`. No explaining the
+plain words: `f is not defined`, `more than {limit} alternatives`. No explaining the
 concept, no chained clauses. If it needs a second sentence, the interface is wrong.
 
 Bad: `the name 'f' could not be resolved, because no definition, parameter or module in scope
@@ -243,54 +237,53 @@ Good:
 
 ```rust
 #[test]
-fn a_function_holds_nothing_it_does_not_read() {
-    let lambda = Program::lambda(Program::Constant(named("a", 1)), Program::Variable(0));
-    let alone = evaluate(&lambda, &[]).unwrap();
-    let among_others = evaluate(&lambda, &[named("b", 0), named("c", 0)]).unwrap();
-    assert_eq!(alone, among_others);
+fn a_function_given_where_data_is_wanted_is_dropped() {
+    let takes_data = identity(name("a"));
+    let ran = run(&apply(takes_data, identity(name("b"))), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
 }
 ```
 
 ### 19. Laws against the model
 
-A former's laws are property-tested (proptest) against the set model in `tests/support`, by
-their SPEC rule numbers, as `semiring.rs` ([2.1] to [3.9]) and `levels.rs` ([4.1] to [5.12])
-do. A new former comes with its laws.
+A former's laws are property-tested (proptest) against the set model in `core/tests/support`,
+by their SPEC rule numbers, as `core/tests/data.rs` does ([1.5] to [1.10], [5.6], [8.1]). A
+new former comes with its laws.
 
-## The kernel
+## The core
 
 ### 20. Cite the spec
 
-A former's documentation cites the SPEC rules it implements in brackets, and where the kernel's
-result differs from the model's, says how: larger, or "not shown".
+A former's documentation cites the SPEC rules it implements in brackets, and where the core's
+result differs from the model's, says how: larger, or "not shown". `core/tests/spec.rs` holds
+the numbers in the SPEC, the Lean core and the code to each other.
 
 Good:
 
 ```rust
-/// The body on the fitting part of `argument`, as one whole value [13.3].
+/// The program moved `by` levels: every constant and every operation in it moved [22.10].
 
-/// Whether the kernel can show that the closure `other` is within this one; `false` means
-/// "not shown", never "shown not to be".
+/// Whether every tuple of `self` is in `other`, as far as this can show it.
 ```
 
 ### 21. Deep walks go through `deep()`
 
-Every recursion whose depth follows the depth of a term or a program runs inside
-`deep(|| ..)` (`kernel/machinery/eval.rs`), which grows the stack when little is left; a
-`Program` drops without recursing. Deep input then cannot overflow the stack.
+Every recursion whose depth follows the depth of data, a value or a program runs inside
+`deep(|| ..)` (`core/src/deep.rs`), which grows the stack when little is left; a `Program`,
+an `Environment` and `Data` drop without recursing. Deep input then cannot overflow the stack.
 
 Bad: `fn walk(program: &Program) { .. walk(inside) .. }` with nothing around the recursion.
 
-Good: `Closing::program` (`program.rs`), whose `match` runs inside `deep`.
+Good: `Program::shifted` (`program.rs`), whose `match` runs inside `deep`.
 
 ### 22. How a program was written is `Written`
 
-What only says how a program was written (a definition's name, a lambda's scope, where a domain
-is written) is a `Written<T>`, which equality ignores: programs written alike are equal, and
-printing still has the names.
+What only says how a program was written (a definition's name, a parameter's name, where a
+part is written) is a `Written<T>`, which equality ignores: programs written alike are equal,
+and printing still has the names.
 
 Good: `Program::Define { name: Written<Arc<str>>, .. }`, `Program::At(Written<Place>, ..)`,
-`Closure { domain_written_at: Written<Option<Place>>, .. }`.
+`Closure { parameter: Written<Arc<str>>, .. }`.
 
 Bad: `Program::At(Place, ..)`, comparing its place, so that two closures written alike at
 different places are two values.

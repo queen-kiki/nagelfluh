@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 9c544d487dc612a7b6e7cf3473d9e3a0625f702534305c4ca6b6093c1ae31e5c # shrinks to body = "(sin x)", argument = 0
