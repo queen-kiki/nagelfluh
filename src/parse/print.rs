@@ -90,7 +90,12 @@ fn value_text(value: &Value) -> String {
         }
         Value::Maybe(inside) => value_text(inside),
         Value::Closure(closure) => closure_text(closure),
-        Value::Cast { function, to } => format!("({} & {})", value_text(function), value_text(to)),
+        // A function restricted to a type, written as it comes about: `f :: T`.
+        Value::Cast { function, to } => format!(
+            "({} :: {})",
+            value_text(function),
+            value_text(&to.shifted(1))
+        ),
         Value::Arrow { from, to } => format!("({} -> {})", value_text(from), value_text(to)),
     })
 }
