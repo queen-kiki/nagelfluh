@@ -97,3 +97,6 @@ stacker = "0.1"
 [dev-dependencies]
 proptest = "1"
 
+
+[workspace]
+members = ["core"]

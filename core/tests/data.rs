@@ -1,0 +1,180 @@
+//! The data algebra against the set model, and the facts about types the model cannot list.
+
+mod support;
+
+use std::collections::BTreeSet;
+
+use nagelfluh_core::data::{Atom, Data, DataError, Leaf, Token, Tuple};
+use proptest::prelude::*;
+use support::{label, model, name, name_on, num, number, of_model, sum_of, tuple_of, tuples};
+
+proptest! {
+    #[test]
+    fn data_of_tuples_lists_them(tuples in tuples()) {
+        prop_assert_eq!(model(&of_model(&tuples)), tuples);
+    }
+
+    #[test]
+    fn sum_is_union(a in tuples(), b in tuples()) {
+        let expected: BTreeSet<Tuple> = a.union(&b).cloned().collect();
+        prop_assert_eq!(model(&of_model(&a).sum(&of_model(&b))), expected);
+    }
+
+    #[test]
+    fn meet_is_intersection(a in tuples(), b in tuples()) {
+        let expected: BTreeSet<Tuple> = a.intersection(&b).cloned().collect();
+        prop_assert_eq!(model(&of_model(&a).meet(&of_model(&b)).unwrap()), expected);
+    }
+
+    #[test]
+    fn tuple_is_every_concatenation(a in tuples(), b in tuples()) {
+        let joined = a.iter().flat_map(|first| b.iter().map(move |second| [first.as_slice(), second].concat()));
+        let expected: BTreeSet<Tuple> = joined.collect();
+        prop_assert_eq!(model(&of_model(&a).tuple(&of_model(&b)).unwrap()), expected);
+    }
+
+    #[test]
+    fn within_is_subset(a in tuples(), b in tuples()) {
+        prop_assert_eq!(of_model(&a).within(&of_model(&b)).unwrap(), a.is_subset(&b));
+    }
+
+    #[test]
+    fn nothing_is_the_empty_set(a in tuples()) {
+        prop_assert_eq!(of_model(&a).holds_nothing().unwrap(), a.is_empty());
+    }
+
+    #[test]
+    fn a_box_is_one_box_around_each_tuple(a in tuples()) {
+        let expected: BTreeSet<Tuple> = a.iter().map(|tuple| vec![Atom::Box(label("l"), tuple.clone())]).collect();
+        let boxed = of_model(&a).boxed(label("l"));
+        prop_assert_eq!(model(&boxed), expected);
+        prop_assert_eq!(model(&boxed.unboxed(&label("l")).unwrap()), a);
+    }
+
+    #[test]
+    fn everything_is_within_any(a in tuples()) {
+        prop_assert!(of_model(&a).within(&Data::anything().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn moving_levels_and_back_changes_nothing(a in tuples(), by in -2..3i64) {
+        let data = of_model(&a);
+        prop_assert_eq!(model(&data.shifted(by).shifted(-by)), a);
+    }
+}
+
+#[test]
+fn a_run_type_holds_every_run_of_its_atoms() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let runs = fruit.many().unwrap();
+    assert!(Data::unit().within(&runs).unwrap());
+    assert!(
+        tuple_of(&[name("apple"), name("banana"), name("apple")])
+            .within(&runs)
+            .unwrap()
+    );
+    assert!(
+        !tuple_of(&[name("apple"), name("cherry")])
+            .within(&runs)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_run_of_tuples_is_not_a_type() {
+    let pair = tuple_of(&[name("a"), name("b")]);
+    assert_eq!(pair.many(), Err(DataError::ManyOfTuples));
+}
+
+#[test]
+fn a_base_type_holds_its_leaves_on_its_level() {
+    assert!(number(3.0).shifted(1).within(&num(1)).unwrap());
+    assert!(!number(3.0).within(&num(1)).unwrap());
+    assert!(!name_on("x", 1).within(&num(1)).unwrap());
+}
+
+#[test]
+fn two_run_types_share_the_runs_of_what_their_atoms_share() {
+    let ab = sum_of(&[name("a"), name("b")]).many().unwrap();
+    let bc = sum_of(&[name("b"), name("c")]).many().unwrap();
+    let shared = ab.meet(&bc).unwrap();
+    assert!(shared.same(&name("b").many().unwrap()).unwrap());
+}
+
+#[test]
+fn a_tuple_type_meets_a_run_type() {
+    let pair = tuple_of(&[num(1), num(1)]);
+    let runs = num(1).many().unwrap();
+    assert!(pair.meet(&runs).unwrap().same(&pair).unwrap());
+    assert!(pair.within(&runs).unwrap());
+    assert!(!runs.within(&pair).unwrap());
+}
+
+/// `μ T. #leaf | {T, T}`
+fn tree() -> Data {
+    let (variable, itself) = Data::variable();
+    let node = tuple_of(&[itself.clone(), itself]).boxed(None);
+    Data::recursive(variable, &name("leaf").sum(&node)).unwrap()
+}
+
+fn leaf() -> Atom {
+    Atom::Leaf(Leaf::new(Token::name("leaf"), 0))
+}
+
+#[test]
+fn a_recursive_type_holds_its_finite_trees() {
+    let small = vec![Atom::Box(
+        None,
+        vec![leaf(), Atom::Box(None, vec![leaf(), leaf()])],
+    )];
+    assert!(tree().holds(&small).unwrap());
+    assert!(!tree().holds(&[Atom::Box(None, vec![leaf()])]).unwrap());
+    assert!(!tree().holds(&[leaf(), leaf()]).unwrap());
+}
+
+#[test]
+fn a_recursive_type_is_within_itself_and_within_atom() {
+    assert!(tree().within(&tree()).unwrap());
+    assert!(tree().within(&Data::atom().unwrap()).unwrap());
+    assert!(tree().within(&Data::atom_on(0).unwrap()).unwrap());
+    assert!(!tree().within(&Data::atom_on(1).unwrap()).unwrap());
+}
+
+#[test]
+fn a_recursive_type_without_a_first_tree_holds_nothing() {
+    let (variable, itself) = Data::variable();
+    let endless = Data::recursive(variable, &itself.boxed(None)).unwrap();
+    assert!(endless.holds_nothing().unwrap());
+    assert!(!tree().holds_nothing().unwrap());
+}
+
+#[test]
+fn a_recursive_type_must_name_itself_inside_a_box() {
+    let (variable, itself) = Data::variable();
+    assert_eq!(
+        Data::recursive(variable, &name("a").sum(&itself)),
+        Err(DataError::Unguarded)
+    );
+}
+
+#[test]
+fn what_two_recursive_types_share_is_worked_out_when_looked_at() {
+    let shared = tree().meet(&Data::atom().unwrap()).unwrap();
+    assert!(shared.same(&tree()).unwrap());
+    let small = vec![Atom::Box(None, vec![leaf(), leaf()])];
+    assert!(shared.holds(&small).unwrap());
+}
+
+#[test]
+fn a_label_selects_what_its_boxes_hold() {
+    let record = tuple_of(&[name("a").boxed(label("x")), name("b").boxed(label("y"))]);
+    assert!(record.got(&label("x")).unwrap().same(&name("a")).unwrap());
+    assert!(record.got(&label("z")).unwrap().holds_nothing().unwrap());
+    assert!(
+        record
+            .projected(1)
+            .unwrap()
+            .same(&name("b").boxed(label("y")))
+            .unwrap()
+    );
+}

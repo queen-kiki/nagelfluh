@@ -17,12 +17,29 @@ The specification is `nagelfluh/SPEC.md` in the lean-playground repository; its 
 `ReducedCore.lean` beside it, is the reference where the text is not precise. The code style is
 `.claude/rules/style-rust.md`.
 
+`model/Core` is a newer Lean core: the meaning of terms, an evaluator given as rules, and the
+proofs that every run ends with one result and that a check without a finding means a run
+without one. `core/` is that core in Rust, the crate `nagelfluh-core`, with its own README. The
+code in `src/` does not use it yet.
+
 ## Commands
 
 Run every test:
 
 ```sh
 cargo test
+```
+
+Run the tests of the new core:
+
+```sh
+cargo test -p nagelfluh-core
+```
+
+Build the Lean core, in `model/`:
+
+```sh
+lake build
 ```
 
 Run a file and print what it provides, with its findings:
@@ -63,6 +80,8 @@ src/bin/       nf, nf-lsp
 modules/       the standard library, std.nf and math.nf
 examples/      hello_world.nf: blenders
 tests/         one target per file; the set model in tests/support
+core/          the crate nagelfluh-core: the new core, from the Lean core
+model/         the Lean core, model/Core, and the earlier model and SPEC
 ```
 
 The kernel depends on nothing else in the crate. `native` knows the kernel's `Primitive`;

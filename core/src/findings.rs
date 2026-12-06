@@ -1,0 +1,42 @@
+//! Findings: what a run or a check says about a program. A finding is a drop (Lean: `Drops`):
+//! somewhere a value met a type it does not fit and the part that did not fit was dropped. The
+//! core only records them; saying them in words is for whoever shows them.
+
+use crate::{program::Place, value::Value};
+
+/// The kinds of finding.
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
+pub enum FindingKind {
+    /// An argument does not fit the domain of the function it is given to.
+    ArgumentDropped,
+    /// The result of a restricted function does not fit its result type.
+    ResultDropped,
+    /// A value does not fit the type it is fitted to with `&`.
+    DoesNotFit,
+    /// Something that is not a function is applied.
+    NotAFunction,
+    /// Something that is not data is given where only data can be.
+    NotData,
+    /// A box is opened or a label read in a tuple that has no such box.
+    NoSuchBox,
+    /// A position is read past the end of a tuple.
+    PastTheEnd,
+    /// The fold of a recursive type did not settle, so its result is only known to be data.
+    FoldNotSettled,
+}
+
+/// What did not fit, and the type it was fitted to.
+#[derive(PartialEq, Clone, Debug)]
+pub struct Misfit {
+    pub value: Value,
+    pub to: Value,
+}
+
+/// One finding.
+#[derive(PartialEq, Clone, Debug)]
+pub struct Finding {
+    pub kind: FindingKind,
+    /// The nearest place around where it arose.
+    pub place: Option<Place>,
+    pub misfit: Option<Misfit>,
+}

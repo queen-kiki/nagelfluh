@@ -1,0 +1,32 @@
+//! Data: sets of flat tuples of atoms, the `Data` of the evaluator in the Lean core
+//! (`model/Core/Evaluator.lean`). An atom is a leaf or a box; a box has an optional label and
+//! holds a tuple. Types are data one level up, written with the same formers, `T*` and
+//! recursion through a box. Knows nothing of functions.
+
+mod atoms;
+mod decide;
+mod formers;
+mod hedge;
+mod leaf;
+mod leaf_set;
+mod meet;
+mod print;
+mod recursive;
+mod tuples;
+
+pub use atoms::{Atoms, Label};
+pub use hedge::{Data, MAX_ALTERNATIVES, Variable};
+pub use leaf::{Kind, Leaf, Level, Token};
+pub use leaf_set::{Described, LeafSet};
+pub use tuples::{Atom, Tuple};
+
+/// What stops a piece of data from being built.
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum DataError {
+    #[error("more than {limit} alternatives")]
+    TooManyAlternatives { limit: usize },
+    #[error("a recursive type names itself outside a box")]
+    Unguarded,
+    #[error("`*` of tuples that are not single atoms")]
+    ManyOfTuples,
+}

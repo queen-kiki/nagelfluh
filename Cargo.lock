@@ -433,6 +433,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nagelfluh-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "stacker",
+ "thiserror",
+]
+
+[[package]]
 name = "nibble_vec"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

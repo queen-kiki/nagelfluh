@@ -1,0 +1,296 @@
+//! Running and checking: the facts the Lean core proves about its evaluator
+//! (`model/Core/Evaluator.lean`, `Check.lean`), on programs.
+
+mod support;
+
+use nagelfluh_core::{
+    data::Data,
+    findings::FindingKind,
+    program::Program,
+    run::{Outcome, check, run},
+    value::Value,
+};
+use support::{label, name, num, number, programs::*, sum_of, tuple_of};
+
+fn kinds(outcome: &Outcome) -> Vec<FindingKind> {
+    outcome
+        .findings
+        .iter()
+        .map(|finding| finding.kind)
+        .collect()
+}
+
+fn data(outcome: &Outcome) -> Data {
+    assert!(
+        !outcome.value.has_more_than_data(),
+        "{:?} is not data",
+        outcome.value
+    );
+    outcome.value.data_part()
+}
+
+fn same(found: &Data, expected: &Data) {
+    assert!(
+        found.same(expected).unwrap(),
+        "{found:?} is not {expected:?}"
+    );
+}
+
+fn text(text: &str) -> Data {
+    Data::leaf(&nagelfluh_core::data::Leaf::new(
+        nagelfluh_core::data::Token::text(text),
+        0,
+    ))
+}
+
+/// `(x :: T) => x`, with `T` on the level of `x`.
+fn identity(on: Data) -> Program {
+    lambda(constant(on), var(0))
+}
+
+#[test]
+fn the_identity_on_a_type_keeps_data_of_that_type() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let ran = run(&apply(identity(fruit), constant(name("apple"))), &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &name("apple"));
+}
+
+#[test]
+fn data_given_to_a_function_that_wants_other_data_is_dropped() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let ran = run(&apply(identity(fruit), constant(number(3.0))), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
+    assert!(data(&ran).holds_nothing().unwrap());
+}
+
+#[test]
+fn a_part_that_fits_is_kept_and_the_rest_dropped() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let given = sum_of(&[name("apple"), name("stone")]);
+    let ran = run(&apply(identity(fruit), constant(given)), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
+    same(&data(&ran), &name("apple"));
+}
+
+#[test]
+fn alternatives_of_functions_take_what_any_of_them_takes() {
+    let on_text = lambda(constant(text("x")), constant(number(1.0)));
+    let on_three = lambda(constant(number(3.0)), constant(text("a")));
+    let ran = run(&apply(sum(on_text, on_three), constant(number(3.0))), &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &text("a"));
+}
+
+#[test]
+fn nothing_applied_drops_nothing() {
+    let ran = run(&apply(constant(Data::nothing()), constant(name("a"))), &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    assert!(data(&ran).holds_nothing().unwrap());
+}
+
+#[test]
+fn data_applied_drops_its_argument() {
+    let ran = run(&apply(constant(name("f")), constant(name("a"))), &[]).unwrap();
+    assert_eq!(
+        kinds(&ran),
+        [FindingKind::NotAFunction, FindingKind::ArgumentDropped]
+    );
+}
+
+#[test]
+fn a_function_given_where_data_is_wanted_is_dropped() {
+    let takes_data = identity(name("a"));
+    let ran = run(&apply(takes_data, identity(name("b"))), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
+}
+
+#[test]
+fn a_pair_of_functions_is_not_a_function() {
+    let pair = tuple(identity(name("a")), identity(name("a")));
+    let ran = run(&apply(pair, constant(name("a"))), &[]).unwrap();
+    assert_eq!(
+        kinds(&ran),
+        [FindingKind::NotAFunction, FindingKind::ArgumentDropped]
+    );
+}
+
+#[test]
+fn a_function_restricted_to_an_arrow_keeps_to_it() {
+    let to_b = lambda(constant(name("a")), constant(name("b")));
+    let a_to_b = arrow(constant(name("a")), constant(name("b")));
+    let a_to_c = arrow(constant(name("a")), constant(name("c")));
+    let kept = run(&apply(fit(to_b.clone(), a_to_b), constant(name("a"))), &[]).unwrap();
+    assert_eq!(kinds(&kept), []);
+    same(&data(&kept), &name("b"));
+    let dropped = run(&apply(fit(to_b, a_to_c), constant(name("a"))), &[]).unwrap();
+    assert_eq!(kinds(&dropped), [FindingKind::ResultDropped]);
+    assert!(data(&dropped).holds_nothing().unwrap());
+}
+
+#[test]
+fn a_record_holds_a_function_and_gives_it_back() {
+    let record = tuple(
+        boxed(Some("f"), identity(name("a"))),
+        boxed(Some("x"), constant(name("a"))),
+    );
+    let program = apply(get("f", record.clone()), get("x", record));
+    let ran = run(&program, &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &name("a"));
+}
+
+#[test]
+fn reading_a_label_a_tuple_does_not_have_is_a_finding() {
+    let ran = run(&get("y", boxed(Some("x"), constant(name("a")))), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::NoSuchBox]);
+}
+
+#[test]
+fn the_identity_checked_once_holds_for_every_value_of_the_type() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let program = apply(identity(fruit.clone()), var(0));
+    let checked = check(&program, &[fruit.shifted(1)]).unwrap();
+    assert_eq!(kinds(&checked), []);
+    same(&data(&checked), &fruit.shifted(1));
+    let ran = run(&program, &[Value::known(name("apple"))]).unwrap();
+    assert_eq!(kinds(&ran), []);
+}
+
+#[test]
+fn a_check_finds_the_value_that_may_not_fit() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let wider = fruit.sum(&name("stone"));
+    let checked = check(&apply(identity(fruit), var(0)), &[wider.shifted(1)]).unwrap();
+    assert_eq!(kinds(&checked), [FindingKind::ArgumentDropped]);
+}
+
+#[test]
+fn a_check_does_not_trust_a_type_it_does_not_know_exactly() {
+    let takes_the_given = lambda(var(0), var(0));
+    let checked = check(
+        &apply(takes_the_given, constant(name("a"))),
+        &[name("a").shifted(1)],
+    )
+    .unwrap();
+    assert_eq!(kinds(&checked), [FindingKind::ArgumentDropped]);
+}
+
+#[test]
+fn an_unknown_function_is_checked_by_its_arrow_type() {
+    let num_to_num = arrow(constant(num(1).shifted(-1)), constant(num(1).shifted(-1)));
+    let program = apply(fit(var(0), num_to_num), constant(number(3.0)));
+    let double = identity(num(1).shifted(-1));
+    let ran = run(&program, &[run(&double, &[]).unwrap().value]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &number(3.0));
+}
+
+#[test]
+fn a_run_type_is_written_with_many() {
+    let fruit = sum_of(&[name("banana"), name("apple")]);
+    let blender = lambda(many(constant(fruit)), boxed(Some("smoothie"), var(0)));
+    let recipe = tuple_of(&[name("banana"), name("apple"), name("apple")]);
+    let ran = run(&apply(blender, constant(recipe.clone())), &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &recipe.boxed(label("smoothie")));
+}
+
+/// The example of the README: two blenders, one of which takes concrete.
+#[test]
+fn hello_world() {
+    let fruit = sum_of(&[
+        name("banana"),
+        name("apple"),
+        name("berry"),
+        name("watermelon"),
+    ]);
+    let blendable = fruit.sum(&name("chocolate"));
+    let concrete = name("reinforced_concrete");
+    let recipes = tuple_of(&[
+        sum_of(&[name("banana"), name("apple")]),
+        sum_of(&[name("berry"), name("chocolate"), concrete.clone()]),
+    ]);
+    let smoothie = || boxed(Some("smoothie"), var(0));
+    let blender = lambda(many(constant(blendable.clone())), smoothie());
+    let omni_blender = lambda(many(constant(blendable.sum(&concrete))), smoothie());
+    let ran = run(
+        &apply(sum(blender, omni_blender), constant(recipes.clone())),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &recipes.boxed(label("smoothie")));
+    let only_blender = lambda(many(constant(blendable)), smoothie());
+    let ran = run(&apply(only_blender, constant(recipes)), &[]).unwrap();
+    assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
+    let kept = tuple_of(&[
+        sum_of(&[name("banana"), name("apple")]),
+        sum_of(&[name("berry"), name("chocolate")]),
+    ]);
+    same(&data(&ran), &kept.boxed(label("smoothie")));
+}
+
+/// `μ T. #leaf | {T, T}`
+fn tree() -> Program {
+    recursive(sum(
+        constant(name("leaf")),
+        boxed(None, tuple(var(0), var(0))),
+    ))
+}
+
+fn a_tree() -> Data {
+    let pair = tuple_of(&[name("leaf"), name("leaf")]).boxed(None);
+    tuple_of(&[name("leaf"), pair]).boxed(None)
+}
+
+#[test]
+fn a_recursive_type_takes_its_trees() {
+    let program = apply(lambda(tree(), var(0)), constant(a_tree()));
+    let ran = run(&program, &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &a_tree());
+    let not_a_tree = apply(lambda(tree(), var(0)), constant(name("leaf").boxed(None)));
+    assert_eq!(
+        kinds(&run(&not_a_tree, &[]).unwrap()),
+        [FindingKind::ArgumentDropped]
+    );
+}
+
+#[test]
+fn fold_replaces_every_box_innermost_first() {
+    let any_box = Data::anything().unwrap().boxed(None);
+    let open = lambda(constant(any_box), unbox(None, var(0)));
+    let ran = run(&fold(open, constant(a_tree())), &[]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(
+        &data(&ran),
+        &tuple_of(&[name("leaf"), name("leaf"), name("leaf")]),
+    );
+}
+
+#[test]
+fn the_fold_of_a_recursive_type_settles_when_the_function_gives_a_type() {
+    let any_box = Data::anything().unwrap().boxed(None);
+    let to_node = lambda(constant(any_box), constant(name("node")));
+    let program = fold(to_node, var(0));
+    let tree_type = run(&tree(), &[]).unwrap().value.data_part();
+    let checked = check(&program, &[tree_type.shifted(1)]).unwrap();
+    assert_eq!(kinds(&checked), []);
+    same(
+        &data(&checked),
+        &sum_of(&[name("leaf"), name("node")]).shifted(1),
+    );
+    let ran = run(&program, &[Value::known(a_tree())]).unwrap();
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &name("node"));
+}
+
+#[test]
+fn the_fold_of_a_recursive_type_that_does_not_settle_is_some_data() {
+    let any_box = Data::anything().unwrap().boxed(None);
+    let open = lambda(constant(any_box), unbox(None, var(0)));
+    let tree_type = run(&tree(), &[]).unwrap().value.data_part();
+    let checked = check(&fold(open, var(0)), &[tree_type.shifted(1)]).unwrap();
+    assert_eq!(kinds(&checked), [FindingKind::FoldNotSettled]);
+}
