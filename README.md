@@ -65,6 +65,12 @@ Serve the language server over standard input and output:
 cargo run --bin nf-lsp
 ```
 
+Install `nf` and `nf-lsp` where an editor finds them:
+
+```sh
+cargo install --path .
+```
+
 ## The repository
 
 ```text
@@ -183,6 +189,57 @@ formats with the formatter, with the notification `nagelfluh/provided` and the r
 The binaries: `nf` runs a file (`nf file.nf`), formats files in place (`nf fmt file.nf ..`), or
 reads terms at a prompt (`nf`; `:t term` prints its checked type). `nf-lsp` is the language
 server over standard input and output.
+
+### Neovim
+
+For Neovim 0.11 or newer, in `init.lua`, with `nf-lsp` installed: diagnostics, hover, go to
+definition, completion and highlighting come from the server, a file is formatted when it is
+written, and what it provides is shown below its `provide`.
+
+```lua
+-- Neovim reads `.nf` as nextflow; here it is nagelfluh.
+vim.filetype.add({ extension = { nf = "nagelfluh" } })
+
+-- What a file provides, shown as lines below its `provide`.
+local provided = vim.api.nvim_create_namespace("nagelfluh.provided")
+
+vim.lsp.config("nagelfluh", {
+  cmd = { "nf-lsp" },
+  filetypes = { "nagelfluh" },
+  root_markers = { ".git" },
+  handlers = {
+    ["nagelfluh/provided"] = function(_, shown)
+      local buffer = vim.uri_to_bufnr(shown.uri)
+      vim.api.nvim_buf_clear_namespace(buffer, provided, 0, -1)
+      if shown.line == vim.NIL then
+        return
+      end
+      local lines = vim.tbl_map(function(row)
+        return vim.tbl_map(function(piece)
+          local kind = piece[2] ~= vim.NIL and "@lsp.type." .. piece[2] or "Comment"
+          return { piece[1], kind }
+        end, row)
+      end, shown.rows)
+      vim.api.nvim_buf_set_extmark(buffer, provided, shown.line, 0, { virt_lines = lines })
+    end,
+  },
+})
+vim.lsp.enable("nagelfluh")
+
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "nagelfluh",
+  callback = function(event)
+    vim.bo[event.buf].commentstring = "// %s"
+    -- Format with the server on save.
+    vim.api.nvim_create_autocmd("BufWritePre", {
+      buffer = event.buf,
+      callback = function()
+        vim.lsp.buf.format({ name = "nagelfluh" })
+      end,
+    })
+  end,
+})
+```
 
 ## Tests
 
