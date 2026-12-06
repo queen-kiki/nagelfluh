@@ -43,7 +43,8 @@ known exactly and `v` is something. A fit against a type that is only bounded pr
 ## The rules
 
 `Eval e ρ r`: the term `e` in the environment `ρ` has the result `r`. `Apply f a r`: `f a = r`.
-`Run f p r`: the function `f` on a parameter `p` already fitted to its domain.
+`Run f p r`: the function `f` on a parameter `p` already fitted to its domain. `Res t p s`: the
+function type `t` gives results of type `s` for `p`.
 
 A function given nothing gives nothing. Given a parameter that may be nothing, its result may be
 nothing (`opt`). A pair of functions is not a function.
@@ -397,13 +398,165 @@ mutual
     /-- `A -> B` gives `B` whatever it is given. -/
     | arrow {a b p : Val D} : p.present → Run (.arrow a b) p b
     | arrow_maybe {a b p : Val D} : ¬ p.absent → ¬ p.present → Run (.arrow a b) p (opt b)
-    /-- A function restricted to `A -> B`: apply it, fit the result at `B`. -/
-    | cast_arrow {g a b p r : Val D} : Apply g p r → Run (.cast g (.arrow a b)) p (fit b r)
-    /-- A function restricted to another function type: apply it, ask the type for the type of
-    the result, fit. -/
-    | cast {g t p r s : Val D} :
-        t.isArrow = false → Apply g p r → Run t p s → Run (.cast g t) p (fit s r)
+    /-- A restricted function: apply it, ask the type for the type of the result, fit. -/
+    | cast {g t p r s : Val D} : Apply g p r → Res t p s → Run (.cast g t) p (fit s r)
     | other {t p : Val D} : t.isFun = false → Run t p .nothing
+  /-- `Res t p s`: the function type `t` gives results of type `s` for the parameter `p`. -/
+  inductive Res : Val D → Val D → Val D → Prop
+    /-- `A -> B` gives `B`, also for a parameter that may be nothing. -/
+    | arrow {a b p : Val D} : Res (.arrow a b) p b
+    | other {t p s : Val D} : t.isArrow = false → Run t p s → Res t p s
 end
+
+/-! ## A type error: the run drops something -/
+
+/-- Taking a side of `v` loses a part of it: a part that is something and not a pair. -/
+def Val.lostPair : Val D → Prop
+  | .data d _ => d ≠ bot
+  | .pair _ _ => False
+  | .alt a b => a.lostPair ∨ b.lostPair
+  | .maybe a => a.lostPair
+  | _ => True
+
+/-- Opening `v` loses a part of it: a part that is something and not a box. -/
+def Val.lostBox : Val D → Prop
+  | .data d _ => d ≠ bot
+  | .box _ => False
+  | .alt a b => a.lostBox ∨ b.lostBox
+  | .maybe a => a.lostBox
+  | _ => True
+
+/-- An operation on data loses a part of `v`: a part that is not data. -/
+def Val.lostData : Val D → Prop
+  | .data _ _ => False
+  | .alt a b => a.lostData ∨ b.lostData
+  | .maybe a => a.lostData
+  | _ => True
+
+/-- Applying `v` loses the argument: a part of `v` is something and not a function. -/
+def Val.lostFun : Val D → Prop
+  | .data d _ => d ≠ bot
+  | .clo _ _ _ => False
+  | .cast _ _ => False
+  | .arrow _ _ => False
+  | .alt a b => a.lostFun ∨ b.lostFun
+  | .maybe a => a.lostFun
+  | _ => True
+
+/-- The parts of a term that are run in the same environment as the term. -/
+def Term.parts : Term D → List (Term D)
+  | .var _ => []
+  | .const _ => []
+  | .pair a b => [a, b]
+  | .fst e => [e]
+  | .snd e => [e]
+  | .box e => [e]
+  | .unbox e => [e]
+  | .prim _ a b => [a, b]
+  | .sum a b => [a, b]
+  | .ascribe e T => [e, T]
+  | .define v _ => [v]
+  | .lam T _ => [T]
+  | .arrow a b => [a, b]
+  | .app f a => [f, a]
+  | .moved _ e => [e]
+
+mutual
+  /-- `Drops e ρ`: the run of `e` in the environment `ρ` drops something. This is a type
+  error. -/
+  inductive Drops : Term D → Val D → Prop
+    /-- A part of the term drops something. -/
+    | part {e e' : Term D} {ρ : Val D} : e' ∈ e.parts → Drops e' ρ → Drops e ρ
+    | fst {e : Term D} {ρ v : Val D} : Eval e ρ v → v.lostPair → Drops (.fst e) ρ
+    | snd {e : Term D} {ρ v : Val D} : Eval e ρ v → v.lostPair → Drops (.snd e) ρ
+    | unbox {e : Term D} {ρ v : Val D} : Eval e ρ v → v.lostBox → Drops (.unbox e) ρ
+    | prim_left {o : Op D} {a b : Term D} {ρ x : Val D} :
+        Eval a ρ x → x.lostData → Drops (.prim o a b) ρ
+    | prim_right {o : Op D} {a b : Term D} {ρ y : Val D} :
+        Eval b ρ y → y.lostData → Drops (.prim o a b) ρ
+    /-- The value does not fit the type it is ascribed. -/
+    | ascribe {e T : Term D} {ρ v t : Val D} :
+        Eval e ρ v → Eval T ρ t → Lost t v → Drops (.ascribe e T) ρ
+    | define {v e : Term D} {ρ x : Val D} :
+        Eval v ρ x → Drops e (.pair x ρ) → Drops (.define v e) ρ
+    /-- Something that is not a function is applied. -/
+    | app_fun {f a : Term D} {ρ fv av : Val D} :
+        Eval f ρ fv → Eval a ρ av → fv.lostFun → ¬ av.absent → Drops (.app f a) ρ
+    /-- The argument does not fit the domain. Alternatives of functions take what any of them
+    takes. -/
+    | app_arg {f a : Term D} {ρ fv av : Val D} :
+        Eval f ρ fv → Eval a ρ av → Lost fv.dom av → Drops (.app f a) ρ
+    | app_run {f a : Term D} {ρ fv av : Val D} :
+        Eval f ρ fv → Eval a ρ av → DropsApply fv av → Drops (.app f a) ρ
+  /-- `DropsApply f a`: something is dropped while `f` is applied to `a`. -/
+  inductive DropsApply : Val D → Val D → Prop
+    | fn {f a : Val D} : f.isFun = true → DropsRun f (fit f.dom a) → DropsApply f a
+    | alt_left {u v a : Val D} : DropsApply u a → DropsApply (.alt u v) a
+    | alt_right {u v a : Val D} : DropsApply v a → DropsApply (.alt u v) a
+    | maybe {u a : Val D} : DropsApply u a → DropsApply (.maybe u) a
+  /-- `DropsRun f p`: the function `f` on the parameter `p` drops something. -/
+  inductive DropsRun : Val D → Val D → Prop
+    | clo {d : Val D} {e : Term D} {ρ p : Val D} :
+        ¬ p.absent → Drops e (.pair p ρ) → DropsRun (.clo d e ρ) p
+    /-- The restricted function does not take all that its type lets through. -/
+    | cast_arg {g t p : Val D} : Lost g.dom p → DropsRun (.cast g t) p
+    | cast_fun {g t p : Val D} : DropsApply g p → DropsRun (.cast g t) p
+    | cast_type {g t p : Val D} : t.isArrow = false → DropsRun t p → DropsRun (.cast g t) p
+    /-- The result does not fit the result type. -/
+    | cast_result {g t p r s : Val D} :
+        Apply g p r → Res t p s → Lost s r → DropsRun (.cast g t) p
+end
+
+/-! ## Two runs -/
+
+theorem not_drops_const (d : D) (ρ : Val D) : ¬ Drops (.const d) ρ := by
+  intro h
+  cases h with
+  | part hm _ => simp [Term.parts] at hm
+
+theorem not_drops_var (i : Nat) (ρ : Val D) : ¬ Drops (.var i) ρ := by
+  intro h
+  cases h with
+  | part hm _ => simp [Term.parts] at hm
+
+/-- Data given to a function that wants other data is dropped: `3` for a `Str`. -/
+theorem wrong_data_drops {T d : D} (h : ¬ le d T) (body : Term D) (ρ : Val D) :
+    Drops (.app (.lam (.const T) body) (.const d)) ρ :=
+  Drops.app_arg (Eval.lam (Eval.const T ρ)) (Eval.const d ρ) (Or.inl h)
+
+/-- The identity on a type, given data of that type, drops nothing. -/
+theorem identity_keeps {T d : D} (hle : le d T) (ρ : Val D) :
+    ¬ Drops (.app (.lam (.const T) (.var 0)) (.const d)) ρ := by
+  intro h
+  cases h with
+  | part hm h₁ =>
+    simp only [Term.parts, List.mem_cons, List.mem_nil_iff, or_false] at hm
+    rcases hm with rfl | rfl
+    · cases h₁ with
+      | part hm' h₂ =>
+        simp only [Term.parts, List.mem_cons, List.mem_nil_iff, or_false] at hm'
+        subst hm'
+        exact not_drops_const _ _ h₂
+    · exact not_drops_const _ _ h₁
+  | app_fun hf _ hl _ =>
+    cases hf with
+    | lam hd => exact hl
+  | app_arg hf ha hl =>
+    cases hf with
+    | lam hd =>
+      cases hd
+      cases ha
+      rcases hl with hl | ⟨_, hl⟩
+      · exact hl hle
+      · simp [Val.dom, Val.known] at hl
+  | app_run hf ha h₃ =>
+    cases hf with
+    | lam hd =>
+      cases hd
+      cases ha
+      cases h₃ with
+      | fn _ hr =>
+        cases hr with
+        | clo _ hb => exact not_drops_var _ _ hb
 
 end Nagelfluh.Evaluator

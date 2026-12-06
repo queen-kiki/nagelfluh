@@ -14,6 +14,8 @@ import Core.Term
 import Core.Terminates
 import Core.Drops
 import Core.Evaluator
+import Core.EvaluatorLevel
+import Core.EvaluatorEnds
 
 /-!
 # The nagelfluh core
@@ -39,7 +41,9 @@ other.
 | `Term` | the whole language: monotone, continuous, beta, one level up, checking |
 | `Terminates` | an evaluator, given as rules, and the proof that every run ends with one result |
 | `Drops` | a type error: where a run drops something that does not fit |
-| `Evaluator` | the evaluator to come: data that filters, alternatives, known and bounded values |
+| `Evaluator` | the evaluator to come: data that filters, alternatives; a type error |
+| `EvaluatorLevel` | in it, moving levels changes no run and moves no drop |
+| `EvaluatorEnds` | in it, every run ends with one result |
 
 Build with `lake build`.
 -/
