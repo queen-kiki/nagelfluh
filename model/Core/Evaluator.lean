@@ -17,7 +17,9 @@ A value is
 - `data d k`: data. `k` says whether the value is known exactly. A run only ever makes known
   data. A check runs the same program with some inputs replaced by their types; such an input
   is `data T false`: some value within `T`, not known further.
-- `pair`, `box`: a record that holds a function. A record of plain data is data.
+- `pair`, `box`: a record that holds a function. A record of plain data is data. A record
+  with a part that is nothing is nothing, as `a, ! = !` and `{!} = !` say for data (`mkPair`,
+  `mkBox`).
 - `alt a b`: `a | b` when a side is not data, such as two functions.
 - `maybe a`: `a`, or nothing. Only a check makes it, when a function is given an argument that
   may be nothing.
@@ -34,7 +36,8 @@ argument is, so a function type may depend on its argument.
 `fit t v` is the part of `v` that fits the type `t`:
 
 - data meets the data in `t` (`inf`); the result is known when both are;
-- a pair meets a pair type side by side, a box a box type;
+- a pair meets a pair type side by side, a box a box type; when a side does not fit, the
+  pair does not;
 - a function `g` meets a function type `t` as `cast g t`;
 - alternatives and `maybe` are fitted part by part;
 - anything else gives nothing.
@@ -294,18 +297,88 @@ noncomputable def foldV (av : Val D) (r : D → Val D) : Val D :=
 def needsV (av : Val D) (r : D → Val D) : Val D :=
   .data (foldNeeds (fun x => (r x).dpart) av.dpart) false
 
+/-! ## Records are strict -/
+
+theorem not_present_of_absent : ∀ {v : Val D}, v.absent → ¬ v.present
+  | .data _ _, h, hp => hp.2 h
+  | .alt a b, h, hp =>
+    hp.elim (not_present_of_absent (v := a) h.1) (not_present_of_absent (v := b) h.2)
+  | .maybe _, _, hp => hp
+  | .pair _ _, h, _ => h
+  | .box _, h, _ => h
+  | .clo _ _ _, h, _ => h
+  | .cast _ _, h, _ => h
+  | .arrow _ _, h, _ => h
+
+/-- The pair of two values. Nothing when a side is nothing, as `a, ! = !`; the pair when both
+sides are certainly something; else the pair, or nothing [22.11]. -/
+noncomputable def mkPair (x y : Val D) : Val D :=
+  open Classical in
+  if x.absent ∨ y.absent then .nothing
+  else if x.present ∧ y.present then .pair x y
+  else .maybe (.pair x y)
+
+/-- The box around a value. Nothing when the value is nothing, as `{!} = !`; the box when it is
+certainly something; else the box, or nothing [22.11]. -/
+noncomputable def mkBox (x : Val D) : Val D :=
+  open Classical in
+  if x.absent then .nothing
+  else if x.present then .box x
+  else .maybe (.box x)
+
+theorem mkPair_none {x y : Val D} (h : x.absent ∨ y.absent) : mkPair x y = .nothing := by
+  simp [mkPair, h]
+
+theorem mkPair_some {x y : Val D} (hx : x.present) (hy : y.present) :
+    mkPair x y = .pair x y := by
+  have hn : ¬ (x.absent ∨ y.absent) :=
+    fun h => h.elim (fun h => not_present_of_absent h hx) (fun h => not_present_of_absent h hy)
+  simp [mkPair, hn, hx, hy]
+
+theorem mkPair_maybe {x y : Val D} (hn : ¬ (x.absent ∨ y.absent))
+    (hp : ¬ (x.present ∧ y.present)) : mkPair x y = .maybe (.pair x y) := by
+  simp [mkPair, hn, hp]
+
+/-- What holds of nothing, of the pair and of "the pair, or nothing" holds of `mkPair`. -/
+theorem mkPair_cases (x y : Val D) (X : Val D → Prop) (hn : X .nothing) (hs : X (.pair x y))
+    (hm : X (.maybe (.pair x y))) : X (mkPair x y) := by
+  rcases Classical.em (x.absent ∨ y.absent) with h | h
+  · rw [mkPair_none h]; exact hn
+  · rcases Classical.em (x.present ∧ y.present) with h' | h'
+    · rw [mkPair_some h'.1 h'.2]; exact hs
+    · rw [mkPair_maybe h h']; exact hm
+
+theorem mkBox_none {x : Val D} (h : x.absent) : mkBox x = .nothing := by
+  simp [mkBox, h]
+
+theorem mkBox_some {x : Val D} (hx : x.present) : mkBox x = .box x := by
+  have hn : ¬ x.absent := fun h => not_present_of_absent h hx
+  simp [mkBox, hn, hx]
+
+theorem mkBox_maybe {x : Val D} (hn : ¬ x.absent) (hp : ¬ x.present) :
+    mkBox x = .maybe (.box x) := by
+  simp [mkBox, hn, hp]
+
+theorem mkBox_cases (x : Val D) (X : Val D → Prop) (hn : X .nothing) (hs : X (.box x))
+    (hm : X (.maybe (.box x))) : X (mkBox x) := by
+  rcases Classical.em x.absent with h | h
+  · rw [mkBox_none h]; exact hn
+  · rcases Classical.em x.present with h' | h'
+    · rw [mkBox_some h']; exact hs
+    · rw [mkBox_maybe h h']; exact hm
+
 /-! ## Fitting -/
 
 /-- A pair fitted at the type `t`; `fa` and `fb` fit its sides [23.1]. -/
-def fitPair : Val D → (Val D → Val D) → (Val D → Val D) → Val D
-  | .pair s t, fa, fb => .pair (fa s) (fb t)
+noncomputable def fitPair : Val D → (Val D → Val D) → (Val D → Val D) → Val D
+  | .pair s t, fa, fb => mkPair (fa s) (fb t)
   | .alt s t, fa, fb => .alt (fitPair s fa fb) (fitPair t fa fb)
   | .maybe s, fa, fb => opt (fitPair s fa fb)
   | _, _, _ => .nothing
 
 /-- A box fitted at the type `t`; `fa` fits what is inside [23.1]. -/
-def fitBox : Val D → (Val D → Val D) → Val D
-  | .box s, fa => .box (fa s)
+noncomputable def fitBox : Val D → (Val D → Val D) → Val D
+  | .box s, fa => mkBox (fa s)
   | .alt s t, fa => .alt (fitBox s fa) (fitBox t fa)
   | .maybe s, fa => opt (fitBox s fa)
   | _, _ => .nothing
@@ -320,7 +393,7 @@ def fitFn (g : Val D) : Val D → Val D
   | _ => .nothing
 
 /-- `fit t v`: the part of the value `v` that fits the type `t` [23.1]. -/
-def fit : Val D → Val D → Val D
+noncomputable def fit : Val D → Val D → Val D
   | t, .data d k => .data (inf d t.dpart) (k && t.dknown)
   | t, .pair a b => fitPair t (fun s => fit s a) (fun s => fit s b)
   | t, .box a => fitBox t (fun s => fit s a)
@@ -419,13 +492,13 @@ mutual
     | const (d : D) (ρ : Val D) : Eval (.const d) ρ (.data d true)
     /-- [24.3] -/
     | pair {a b : Term D} {ρ x y : Val D} :
-        Eval a ρ x → Eval b ρ y → Eval (.pair a b) ρ (.pair x y)
+        Eval a ρ x → Eval b ρ y → Eval (.pair a b) ρ (mkPair x y)
     /-- [24.4] -/
     | fst {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.fst e) ρ v.fst
     /-- [24.4] -/
     | snd {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.snd e) ρ v.snd
     /-- [24.3] -/
-    | box {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.box e) ρ (.box v)
+    | box {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.box e) ρ (mkBox v)
     /-- [24.4] -/
     | unbox {e : Term D} {ρ v : Val D} : Eval e ρ v → Eval (.unbox e) ρ v.unbox
     /-- [24.5] -/

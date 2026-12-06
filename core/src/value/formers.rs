@@ -1,6 +1,7 @@
 //! The formers on values: `,`, `|`, boxes and what is taken out of them. On data they are the
 //! formers of data. A side that is not data makes a record or alternatives; "or nothing" and
-//! alternatives pass through, as in the rules of the Lean core for `fst`, `snd` and `unbox`.
+//! alternatives pass through [22.8]. A record is strict: with a part that is nothing it is
+//! nothing [22.11].
 
 use std::sync::Arc;
 
@@ -52,7 +53,7 @@ impl Value {
                 let second = first.clone().tuple(second.as_ref().clone())?;
                 second.sum(first.tuple(third.as_ref().clone())?)
             }
-            (first, second) => Value::Pair(Arc::new(first), Arc::new(second)),
+            (first, second) => strict_pair(first, second)?,
         })
     }
 
@@ -155,6 +156,18 @@ impl Value {
             }
         })
     }
+}
+
+/// The pair of two values that are not both data. Nothing when a side is nothing, as
+/// `a, ! = !`; the pair when both sides are certainly something; else the pair, or nothing
+/// [22.11].
+fn strict_pair(first: Value, second: Value) -> Result<Value, DataError> {
+    if first.is_absent()? || second.is_absent()? {
+        return Ok(Value::nothing());
+    }
+    let sure = first.is_present()? && second.is_present()?;
+    let pair = Value::Pair(Arc::new(first), Arc::new(second));
+    Ok(if sure { pair } else { pair.or_nothing() })
 }
 
 impl super::Closure {

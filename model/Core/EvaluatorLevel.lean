@@ -264,11 +264,38 @@ theorem primV_shiftV (k : Int) (o : Op D) (x y : Val D) :
     primV (o.moved k) (shiftV k x) (shiftV k y) = shiftV k (primV o x y) := by
   simp [primV, Op.moved, shiftV, dpart_shiftV, sh_cancel]
 
+theorem mkPair_shiftV (k : Int) (x y : Val D) :
+    mkPair (shiftV k x) (shiftV k y) = shiftV k (mkPair x y) := by
+  rcases Classical.em (x.absent ∨ y.absent) with h | h
+  · rw [mkPair_none h, shiftV_nothing,
+      mkPair_none (h.imp (absent_shiftV k x).mpr (absent_shiftV k y).mpr)]
+  · have h' : ¬ ((shiftV k x).absent ∨ (shiftV k y).absent) :=
+      fun hs => h (hs.imp (absent_shiftV k x).mp (absent_shiftV k y).mp)
+    rcases Classical.em (x.present ∧ y.present) with hp | hp
+    · rw [mkPair_some hp.1 hp.2,
+        mkPair_some ((present_shiftV k x).mpr hp.1) ((present_shiftV k y).mpr hp.2)]
+      rfl
+    · have hp' : ¬ ((shiftV k x).present ∧ (shiftV k y).present) :=
+        fun hs => hp ⟨(present_shiftV k x).mp hs.1, (present_shiftV k y).mp hs.2⟩
+      rw [mkPair_maybe h hp, mkPair_maybe h' hp']
+      rfl
+
+theorem mkBox_shiftV (k : Int) (x : Val D) : mkBox (shiftV k x) = shiftV k (mkBox x) := by
+  rcases Classical.em x.absent with h | h
+  · rw [mkBox_none h, shiftV_nothing, mkBox_none ((absent_shiftV k x).mpr h)]
+  · have h' : ¬ (shiftV k x).absent := fun hs => h ((absent_shiftV k x).mp hs)
+    rcases Classical.em x.present with hp | hp
+    · rw [mkBox_some hp, mkBox_some ((present_shiftV k x).mpr hp)]
+      rfl
+    · have hp' : ¬ (shiftV k x).present := fun hs => hp ((present_shiftV k x).mp hs)
+      rw [mkBox_maybe h hp, mkBox_maybe h' hp']
+      rfl
+
 theorem fitPair_shiftV (k : Int) {fa fb fa' fb' : Val D → Val D}
     (ha : ∀ s, fa' (shiftV k s) = shiftV k (fa s)) (hb : ∀ s, fb' (shiftV k s) = shiftV k (fb s))
     (t : Val D) : fitPair (shiftV k t) fa' fb' = shiftV k (fitPair t fa fb) := by
   induction t with
-  | pair s t => simp [shiftV, fitPair, ha, hb]
+  | pair s t => simp only [shiftV, fitPair]; rw [ha, hb, mkPair_shiftV]
   | alt s t ihs iht => simp [shiftV, fitPair, ihs, iht]
   | maybe s ih => simp [shiftV, fitPair, ih, opt_shiftV]
   | data d m => exact (shiftV_nothing k).symm
@@ -281,7 +308,7 @@ theorem fitBox_shiftV (k : Int) {fa fa' : Val D → Val D}
     (ha : ∀ s, fa' (shiftV k s) = shiftV k (fa s))
     (t : Val D) : fitBox (shiftV k t) fa' = shiftV k (fitBox t fa) := by
   induction t with
-  | box s => simp [shiftV, fitBox, ha]
+  | box s => simp only [shiftV, fitBox]; rw [ha, mkBox_shiftV]
   | alt s t ihs iht => simp [shiftV, fitBox, ihs, iht]
   | maybe s ih => simp [shiftV, fitBox, ih, opt_shiftV]
   | data d m => exact (shiftV_nothing k).symm
@@ -472,10 +499,11 @@ mutual
     match e, ρ, r, h with
     | _, _, _, .var i ρ => by rw [← lookup_shiftV]; exact Eval.var i _
     | _, _, _, .const d ρ => Eval.const _ _
-    | _, _, _, .pair h₁ h₂ => Eval.pair (Eval.shift k h₁) (Eval.shift k h₂)
+    | _, _, _, .pair h₁ h₂ => by
+      rw [← mkPair_shiftV]; exact Eval.pair (Eval.shift k h₁) (Eval.shift k h₂)
     | _, _, _, .fst h₁ => by rw [← fst_shiftV]; exact Eval.fst (Eval.shift k h₁)
     | _, _, _, .snd h₁ => by rw [← snd_shiftV]; exact Eval.snd (Eval.shift k h₁)
-    | _, _, _, .box h₁ => Eval.box (Eval.shift k h₁)
+    | _, _, _, .box h₁ => by rw [← mkBox_shiftV]; exact Eval.box (Eval.shift k h₁)
     | _, _, _, .unbox h₁ => by rw [← unbox_shiftV]; exact Eval.unbox (Eval.shift k h₁)
     | _, _, _, .prim h₁ h₂ => by
       rw [← primV_shiftV]; exact Eval.prim (Eval.shift k h₁) (Eval.shift k h₂)

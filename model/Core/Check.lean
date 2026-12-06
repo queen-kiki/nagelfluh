@@ -392,13 +392,41 @@ theorem primV_below (o : Op D) {x X y Y : Val D} (hx : Below x X) (hy : Below y 
   obtain ⟨e₂, k₂⟩ := hy₂ hk.2
   simp [e₁, e₂, k₁, k₂]
 
+/-- A strict pair is bounded by the strict pair of what bounds its sides: where the check has
+nothing the run has nothing, where the check is sure the run is, and else the check says "or
+nothing". -/
+theorem mkPair_below {x y X Y : Val D} (hx : Below x X) (hy : Below y Y) :
+    Below (mkPair x y) (mkPair X Y) := by
+  rcases Classical.em (X.absent ∨ Y.absent) with hN | hN
+  · rw [mkPair_none hN, mkPair_none (hN.imp hx.absent hy.absent)]
+    exact below_nothing
+  · rcases Classical.em (X.present ∧ Y.present) with hP | hP
+    · rw [mkPair_some hP.1 hP.2, mkPair_some (hx.present hP.1) (hy.present hP.2)]
+      exact Below.pair hx hy
+    · rw [mkPair_maybe hN hP]
+      exact mkPair_cases x y (fun v => Below v (.maybe (.pair X Y)))
+        (Below.maybe_none absent_nothing) (Below.maybe_some (Below.pair hx hy))
+        (Below.maybe (Below.pair hx hy))
+
+theorem mkBox_below {x X : Val D} (hx : Below x X) : Below (mkBox x) (mkBox X) := by
+  rcases Classical.em X.absent with hN | hN
+  · rw [mkBox_none hN, mkBox_none (hx.absent hN)]
+    exact below_nothing
+  · rcases Classical.em X.present with hP | hP
+    · rw [mkBox_some hP, mkBox_some (hx.present hP)]
+      exact Below.box hx
+    · rw [mkBox_maybe hN hP]
+      exact mkBox_cases x (fun v => Below v (.maybe (.box X)))
+        (Below.maybe_none absent_nothing) (Below.maybe_some (Below.box hx))
+        (Below.maybe (Below.box hx))
+
 theorem fitPair_below {t T : Val D} (h : Below t T) {fa fb fA fB : Val D → Val D}
     (ha : ∀ {s S : Val D}, Below s S → Below (fa s) (fA S))
     (hb : ∀ {s S : Val D}, Below s S → Below (fb s) (fB S)) :
     Below (fitPair t fa fb) (fitPair T fA fB) := by
   induction h with
   | data _ _ => exact below_nothing
-  | pair h₁ h₂ _ _ => exact Below.pair (ha h₁) (hb h₂)
+  | pair h₁ h₂ _ _ => exact mkPair_below (ha h₁) (hb h₂)
   | box _ _ => exact below_nothing
   | alt _ _ ih₁ ih₂ => exact Below.alt ih₁ ih₂
   | maybe _ ih => exact below_opt_opt ih
@@ -414,7 +442,7 @@ theorem fitBox_below {t T : Val D} (h : Below t T) {fa fA : Val D → Val D}
   induction h with
   | data _ _ => exact below_nothing
   | pair _ _ _ _ => exact below_nothing
-  | box h₁ _ => exact Below.box (ha h₁)
+  | box h₁ _ => exact mkBox_below (ha h₁)
   | alt _ _ ih₁ ih₂ => exact Below.alt ih₁ ih₂
   | maybe _ ih => exact below_opt_opt ih
   | clo _ _ _ _ => exact below_nothing
@@ -789,10 +817,10 @@ mutual
     | _, _, _, _, _, _, .const _ _, .const _ _ =>
       Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩)
     | _, _, _, _, _, hρ, .pair h₁ h₂, .pair h₁' h₂' =>
-      Below.pair (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂')
+      mkPair_below (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂')
     | _, _, _, _, _, hρ, .fst h₁, .fst h₁' => fst_below (Eval.bounded hρ h₁ h₁')
     | _, _, _, _, _, hρ, .snd h₁, .snd h₁' => snd_below (Eval.bounded hρ h₁ h₁')
-    | _, _, _, _, _, hρ, .box h₁, .box h₁' => Below.box (Eval.bounded hρ h₁ h₁')
+    | _, _, _, _, _, hρ, .box h₁, .box h₁' => mkBox_below (Eval.bounded hρ h₁ h₁')
     | _, _, _, _, _, hρ, .unbox h₁, .unbox h₁' => unbox_below (Eval.bounded hρ h₁ h₁')
     | _, _, _, _, _, hρ, .prim h₁ h₂, .prim h₁' h₂' =>
       primV_below _ (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂')

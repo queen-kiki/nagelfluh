@@ -45,20 +45,17 @@ fn fit_whole(to: &Value, value: &Value) -> Result<Value, DataError> {
             Arc::new(fit_whole(second, value)?),
         )),
         (Value::Maybe(inside), _) => Ok(fit_whole(inside, value)?.or_nothing()),
-        (Value::Pair(first_type, second_type), Value::Pair(first, second)) => Ok(Value::Pair(
-            Arc::new(fit(first_type, first)?),
-            Arc::new(fit(second_type, second)?),
-        )),
+        // A record whose part does not fit does not fit: the pair and the box are strict.
+        (Value::Pair(first_type, second_type), Value::Pair(first, second)) => {
+            Ok(fit(first_type, first)?.tuple(fit(second_type, second)?)?)
+        }
         (
             Value::Box {
                 label: wanted,
                 content: inside,
             },
             Value::Box { label, content },
-        ) if wanted == label => Ok(Value::Box {
-            label: label.clone(),
-            content: Arc::new(fit(inside, content)?),
-        }),
+        ) if wanted == label => Ok(fit(inside, content)?.boxed(label.clone())),
         (function_type, function) if function_type.is_function() && function.is_function() => {
             Ok(Value::Cast {
                 function: Arc::new(function.clone()),

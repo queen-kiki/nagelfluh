@@ -546,16 +546,19 @@ Lean: `Evaluator.lean`
   are. · `primV`
 - **[22.10]** A term and a value moved `k` levels have every constant and every operation in
   them moved. · `Term.shift`, `shiftV`
+- **[22.11]** A record is strict. The pair of two values is nothing when a side is nothing, as
+  `a, ! = !` [2.3]; the pair when both sides are certainly something; else the pair, or
+  nothing. The same for a box, as `{!} = !` [8.4]. · `mkPair`, `mkBox`
 
 ## 23. Fitting
 
 Lean: `Evaluator.lean`
 
 - **[23.1]** `fit t v` is the part of the value `v` that fits the type `t`. Data meets the
-  data in `t`, known when both are. A pair meets a pair type side by side, a box a box type. A
-  function `g` meets a function type `t` as `g` restricted to `t`. Alternatives and "or
-  nothing" are fitted part by part. Anything else gives nothing. · `fit`, `fitPair`,
-  `fitBox`, `fitFn`
+  data in `t`, known when both are. A pair meets a pair type side by side, a box a box type,
+  each strictly [22.11]: where a part does not fit, the record does not. A function `g` meets
+  a function type `t` as `g` restricted to `t`. Alternatives and "or nothing" are fitted part
+  by part. Anything else gives nothing. · `fit`, `fitPair`, `fitBox`, `fitFn`
 - **[23.2]** `t` misses `v` when some part of `v` is not taken by `t`: data not within the
   data in `t`, a pair no pair type in `t` takes, a box no box type takes, a function where `t`
   has no function type. · `miss`, `missPair`, `missBox`, `missFn`
@@ -571,8 +574,8 @@ Lean: `Evaluator.lean`
 
 - **[24.1]** A variable has what the environment holds for it. · `Eval.var`
 - **[24.2]** A constant has itself, known. · `Eval.const`
-- **[24.3]** A pair has the pair of the results; a box the box of the result. · `Eval.pair`,
-  `Eval.box`
+- **[24.3]** A pair has the strict pair of the results; a box the strict box of the result
+  [22.11]. · `Eval.pair`, `Eval.box`
 - **[24.4]** A side of a pair and the opening of a box read the result [22.8]. · `Eval.fst`,
   `Eval.snd`, `Eval.unbox`
 - **[24.5]** An operation works on the data in the results [22.9]. · `Eval.prim`

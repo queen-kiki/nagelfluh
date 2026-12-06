@@ -161,6 +161,27 @@ fn a_pair_of_functions_is_not_a_function() {
     assert_eq!(value_of(pairing), ("4, 6".into(), vec![]));
 }
 
+/// A record is strict: with a part that is nothing it is nothing [22.11], also where it is
+/// fitted. So a function that cannot take a record gives nothing for it, what two alternative
+/// functions give is then the other's result alone, and a wrong argument to that is found.
+#[test]
+fn a_record_with_a_part_that_is_nothing_is_nothing() {
+    for source in ["{!}", "l: !", "(a: !, f: (x => x))", "{!, 1}"] {
+        assert_eq!(value_of(source), ("!".into(), vec![]), "{source}");
+    }
+    let both = "h = (n :: Num) => n + 1; \
+        f1 = (p :: (a: Num, g: Num -> Num)) => (x :: Num) => (p.g x, x); \
+        f2 = (p :: (a: Text, g: Num -> Num)) => (x :: Text) => (p.a, x); \
+        both = (f1 | f2) (a: 1, g: h);";
+    assert_eq!(value_of(&format!("{both} both 2")), ("3, 2".into(), vec![]));
+    let dropped = vec![FindingKind::ArgumentDropped];
+    assert_eq!(
+        value_of(&format!("{both} both \"t\"")),
+        ("!".into(), dropped.clone())
+    );
+    assert_eq!(type_of(&format!("{both} both \"t\"")).1, dropped);
+}
+
 #[test]
 fn a_recursive_type_holds_the_values_of_every_depth() {
     let tree = "(μ T. leaf: Num | node: (T, T))";

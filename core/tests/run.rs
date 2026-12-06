@@ -377,3 +377,26 @@ fn a_program_raised_reads_the_same_variables_past_new_binders() {
     .unwrap();
     same(&data(&ran), &tuple_of(&[name("x"), name("far")]));
 }
+
+/// [22.11]
+#[test]
+fn a_record_with_a_part_that_is_nothing_is_nothing() {
+    let function = identity(name("a"));
+    let built = run(&tuple(constant(Data::nothing()), function.clone()), &[]).unwrap();
+    assert!(built.value.is_absent().unwrap());
+    let record = tuple(constant(name("x")), function);
+    let takes_another = tuple(
+        constant(name("y")),
+        arrow(constant(name("a")), constant(name("a"))),
+    );
+    let asked = Program::Meet(Arc::new(record.clone()), Arc::new(takes_another));
+    let fitted = run(&asked, &[]).unwrap();
+    assert_eq!(kinds(&fitted), []);
+    assert!(fitted.value.is_absent().unwrap());
+    let takes_it = tuple(
+        constant(name("x")),
+        arrow(constant(name("a")), constant(name("a"))),
+    );
+    let kept = run(&Program::Meet(Arc::new(record), Arc::new(takes_it)), &[]).unwrap();
+    assert!(!kept.value.is_absent().unwrap());
+}

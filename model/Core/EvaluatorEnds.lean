@@ -148,6 +148,14 @@ theorem fitFn_fun {f : Val D} (hf : f.isFun = true) (g : Val D) : fitFn g f = .c
 theorem fit_fun {f : Val D} (hf : f.isFun = true) (t : Val D) : fit t f = fitFn f t := by
   cases f <;> first | rfl | simp [Val.isFun] at hf
 
+/-- A strict pair is among the members when the pair is: nothing is data, and "or nothing"
+keeps a member. -/
+theorem mkPair_cl {C : Val D → Prop} {x y : Val D} (h : C (.pair x y)) : Cl C (mkPair x y) :=
+  mkPair_cases x y (Cl C) (Cl.data _ _) (Cl.base h) (Cl.maybe (Cl.base h))
+
+theorem mkBox_cl {C : Val D → Prop} {x : Val D} (h : C (.box x)) : Cl C (mkBox x) :=
+  mkBox_cases x (Cl C) (Cl.data _ _) (Cl.base h) (Cl.maybe (Cl.base h))
+
 /-- A pair fitted at a good type is a member of it, when its sides fitted are. -/
 theorem fitPair_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {fa fb : Val D → Val D}
     (ha : ∀ {τ₁ : Val D} {Q₁ : Val D → Prop}, Good τ₁ Q₁ → Q₁ (fa τ₁))
@@ -155,7 +163,7 @@ theorem fitPair_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {fa fb :
     Q (fitPair τ fa fb) := by
   induction hτ with
   | data d k => exact Cl.data _ _
-  | pair h₁ h₂ => exact Cl.base ⟨_, _, rfl, ha h₁, hb h₂⟩
+  | pair h₁ h₂ => exact mkPair_cl ⟨_, _, rfl, ha h₁, hb h₂⟩
   | box h₁ => exact Cl.data _ _
   | alt h₁ h₂ ih₁ ih₂ => exact Cl.alt (Cl.base (Or.inl ih₁)) (Cl.base (Or.inr ih₂))
   | maybe h₁ ih => exact Cl.opt (Cl.base ih)
@@ -167,7 +175,7 @@ theorem fitBox_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {fa : Val
   induction hτ with
   | data d k => exact Cl.data _ _
   | pair h₁ h₂ => exact Cl.data _ _
-  | box h₁ => exact Cl.base ⟨_, rfl, ha h₁⟩
+  | box h₁ => exact mkBox_cl ⟨_, rfl, ha h₁⟩
   | alt h₁ h₂ ih₁ ih₂ => exact Cl.alt (Cl.base (Or.inl ih₁)) (Cl.base (Or.inr ih₂))
   | maybe h₁ ih => exact Cl.opt (Cl.base ih)
   | fn hf _ _ _ _ _ => rw [fitBox_fun hf]; exact Cl.data _ _
@@ -278,7 +286,7 @@ theorem refit {σ : Val D} {P : Val D → Prop} (hσ : Good σ P) :
     · rintro _ ⟨x, y, rfl, hx, hy⟩
       exact fitPair_mem hτ (fun h => (ih₁ h).1 x hx) (fun h => (ih₂ h).1 y hy)
     · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
-      exact Cl.base ⟨_, _, rfl, (ih₁ h₁).2 x hx, (ih₂ h₂).2 y hy⟩
+      exact mkPair_cl ⟨_, _, rfl, (ih₁ h₁).2 x hx, (ih₂ h₂).2 y hy⟩
     · intro τ₁ Q₁ h₁ x hx; exact Cl.data _ _
     · intro w PA PB hw hdom tot ty g hg; exact Cl.data _ _
   | box g₁ ih₁ =>
@@ -288,7 +296,7 @@ theorem refit {σ : Val D} {P : Val D → Prop} (hσ : Good σ P) :
       exact fitBox_mem hτ (fun h => (ih₁ h).1 x hx)
     · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy; exact Cl.data _ _
     · intro τ₁ Q₁ h₁ x hx
-      exact Cl.base ⟨_, rfl, (ih₁ h₁).2 x hx⟩
+      exact mkBox_cl ⟨_, rfl, (ih₁ h₁).2 x hx⟩
     · intro w PA PB hw hdom tot ty g hg; exact Cl.data _ _
   | alt g₁ g₂ ih₁ ih₂ =>
     intro τ Q hτ
@@ -864,7 +872,9 @@ theorem eval_total : ∀ (e : Term D) (ρ : Val D), IsGood ρ →
     obtain ⟨⟨y, hy⟩, hys⟩ := eval_total b ρ hρ
     refine ⟨⟨_, Eval.pair hx hy⟩, fun r h => ?_⟩
     cases h with
-    | pair h₁ h₂ => exact isGood_pair (hxs _ h₁) (hys _ h₂)
+    | pair h₁ h₂ =>
+      exact mkPair_cases _ _ IsGood isGood_nothing (isGood_pair (hxs _ h₁) (hys _ h₂))
+        (isGood_maybe (isGood_pair (hxs _ h₁) (hys _ h₂)))
   | .fst e, ρ, hρ => by
     obtain ⟨⟨v, hv⟩, hvs⟩ := eval_total e ρ hρ
     refine ⟨⟨_, Eval.fst hv⟩, fun r h => ?_⟩
@@ -879,7 +889,9 @@ theorem eval_total : ∀ (e : Term D) (ρ : Val D), IsGood ρ →
     obtain ⟨⟨v, hv⟩, hvs⟩ := eval_total e ρ hρ
     refine ⟨⟨_, Eval.box hv⟩, fun r h => ?_⟩
     cases h with
-    | box h₁ => exact isGood_box (hvs _ h₁)
+    | box h₁ =>
+      exact mkBox_cases _ IsGood isGood_nothing (isGood_box (hvs _ h₁))
+        (isGood_maybe (isGood_box (hvs _ h₁)))
   | .unbox e, ρ, hρ => by
     obtain ⟨⟨v, hv⟩, hvs⟩ := eval_total e ρ hρ
     refine ⟨⟨_, Eval.unbox hv⟩, fun r h => ?_⟩
@@ -959,16 +971,6 @@ theorem terminates (e : Term D) (ρ : Val D) : ∃ r, Eval e ρ r :=
   (eval_total e ρ (all_good ρ)).1
 
 /-! ## One result -/
-
-theorem not_present_of_absent : ∀ {v : Val D}, v.absent → ¬ v.present
-  | .data _ _, h, hp => hp.2 h
-  | .alt _ _, h, hp => hp.elim (not_present_of_absent h.1) (not_present_of_absent h.2)
-  | .maybe _, _, hp => hp
-  | .pair _ _, h, _ => h
-  | .box _, h, _ => h
-  | .clo _ _ _, h, _ => h
-  | .cast _ _, h, _ => h
-  | .arrow _ _, h, _ => h
 
 mutual
   /-- A term has one result only: the rules are an evaluator. -/
