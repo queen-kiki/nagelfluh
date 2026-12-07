@@ -87,6 +87,22 @@ struct Repl {
 
 /// Runs the prompt, with `file` loaded when one is given, until it is left.
 pub fn run(file: Option<PathBuf>) -> Result<(), ReplError> {
+    terminal::enable_raw_mode()?;
+    // Made before anything reads the terminal's events: the inline area asks the terminal where
+    // its cursor is, and a reader started earlier would take the answer.
+    let terminal = Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Inline(view::HEIGHT),
+        },
+    );
+    let terminal = match terminal {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            terminal::disable_raw_mode()?;
+            return Err(error.into());
+        }
+    };
     let (events, received) = mpsc::channel();
     let jobs = start_worker(&events);
     let asking = start_assist(&events);
@@ -95,15 +111,8 @@ pub fn run(file: Option<PathBuf>) -> Result<(), ReplError> {
     let watch = Watch::new(move |_| {
         let _ = watched.send(Event::FilesChanged);
     })?;
-    terminal::enable_raw_mode()?;
-    let terminal = Terminal::with_options(
-        CrosstermBackend::new(io::stdout()),
-        TerminalOptions {
-            viewport: Viewport::Inline(view::HEIGHT),
-        },
-    );
     let mut repl = Repl {
-        terminal: terminal?,
+        terminal,
         input: Input::with_history(history::load()),
         version: 0,
         highlights: Vec::new(),
