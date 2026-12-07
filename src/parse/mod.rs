@@ -51,7 +51,7 @@ pub use outline::{
 };
 pub use print::{print, print_cut, print_lines, print_type, print_type_lines, result_type};
 pub use render::{Ran, Severity, message, render_errors, render_findings, severity};
-pub use supply::{Supply, SupplyError, evaluate_parsed, evaluate_seen};
+pub use supply::{Supply, SupplyError, evaluate_parsed, evaluate_seen, evaluate_until};
 
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Value>;

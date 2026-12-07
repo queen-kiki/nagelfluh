@@ -1,0 +1,223 @@
+//! Sessions: a term is answered with its value and type; a line is kept and read by the lines
+//! after it, replaces the line of its name, and is refused when it does not check; a line that
+//! a change before it breaks is stale and checks again; the loaded file's names are committed,
+//! and win over a line's on reload; a file that no longer checks keeps the last version that
+//! did; a file with givens is not loaded; `use` works at the prompt; a session can be stopped.
+
+use std::path::{Path, PathBuf};
+
+use nagelfluh::{
+    host::Host,
+    parse::{SupplyError, print, print_type},
+    session::{Change, Entered, Session, SessionError, Status},
+};
+use nagelfluh_core::run::{EvalError, Stop};
+
+/// A directory of its own for a test, removed when dropped.
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(test: &str) -> Directory {
+        let path =
+            std::env::temp_dir().join(format!("nagelfluh-session-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Directory(path)
+    }
+
+    fn file(&self, name: &str, source: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, source).unwrap();
+        path
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn session() -> Session {
+    Session::new(Host::new().with_std())
+}
+
+/// The value and type of the term `line`, printed.
+fn term(session: &mut Session, line: &str) -> (String, String) {
+    match session.enter(line, &Stop::new()).unwrap() {
+        Entered::Term(answer) => {
+            assert!(
+                answer.checks(),
+                "{line}: {:?} {:?}",
+                answer.errors,
+                answer.findings
+            );
+            (
+                print(answer.value.as_ref().unwrap()),
+                print_type(answer.type_of.as_ref().unwrap()),
+            )
+        }
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+/// Keeps the statement `line`; whether it replaced one, and the names of what it changed.
+fn keep(session: &mut Session, line: &str) -> (bool, Vec<String>) {
+    match session.enter(line, &Stop::new()).unwrap() {
+        Entered::Kept {
+            replaced, changes, ..
+        } => (replaced, changes.iter().map(described).collect()),
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+fn described(change: &Change) -> String {
+    match change {
+        Change::FileBroken(_) => "file broken".into(),
+        Change::Dropped(name) => format!("{name} dropped"),
+        Change::Stale { name, .. } => format!("{name} stale"),
+        Change::ChecksAgain { name, .. } => format!("{name} checks"),
+        Change::Retyped { name, type_of } => format!("{name} :: {}", print_type(type_of)),
+    }
+}
+
+fn reload(session: &mut Session) -> Vec<String> {
+    session
+        .reload(&Stop::new())
+        .unwrap()
+        .iter()
+        .map(described)
+        .collect()
+}
+
+fn load(session: &mut Session, path: &Path) {
+    session.load(path, &Stop::new()).unwrap();
+}
+
+#[test]
+fn a_term_is_answered_with_its_value_and_type() {
+    assert_eq!(term(&mut session(), "1 + 2"), ("3".into(), "Num".into()));
+}
+
+#[test]
+fn a_line_is_kept_and_read_by_the_lines_after_it() {
+    let mut session = session();
+    assert_eq!(keep(&mut session, "a = 2;"), (false, vec![]));
+    assert_eq!(term(&mut session, "a * 3").0, "6");
+}
+
+#[test]
+fn a_line_replaces_the_line_of_its_name_and_the_lines_after_it_follow() {
+    let mut session = session();
+    keep(&mut session, "a = 2;");
+    keep(&mut session, "b = a + 1;");
+    assert_eq!(
+        keep(&mut session, "a = 10;"),
+        (true, vec!["b :: Num".into()])
+    );
+    assert_eq!(term(&mut session, "b").0, "11");
+}
+
+#[test]
+fn a_line_that_does_not_check_is_refused_and_the_old_one_stays() {
+    let mut session = session();
+    keep(&mut session, "a = 2;");
+    let refused = session.enter("a = 1 + \"x\";", &Stop::new()).unwrap();
+    assert!(matches!(refused, Entered::Refused(_)), "{refused:?}");
+    assert_eq!(term(&mut session, "a").0, "2");
+}
+
+#[test]
+fn a_line_broken_by_a_change_before_it_is_stale_and_checks_again() {
+    let mut session = session();
+    keep(&mut session, "a = 2;");
+    keep(&mut session, "b = a + 1;");
+    assert_eq!(
+        keep(&mut session, "a = \"two\";"),
+        (true, vec!["b stale".into()])
+    );
+    assert_eq!(session.stale(), 1);
+    assert!(matches!(session.lines()[1].status, Status::Stale(_)));
+    assert_eq!(
+        keep(&mut session, "a = 3;"),
+        (true, vec!["b checks".into()])
+    );
+    assert_eq!(term(&mut session, "b").0, "4");
+}
+
+#[test]
+fn the_loaded_file_s_definitions_are_in_scope_and_committed() {
+    let directory = Directory::new("committed");
+    let path = directory.file(
+        "shapes.nf",
+        "private side = 2;\narea = side * side;\nprovide area",
+    );
+    let mut session = session();
+    load(&mut session, &path);
+    assert_eq!(term(&mut session, "area + side").0, "6");
+    let redefined = session.enter("side = 3;", &Stop::new());
+    assert!(matches!(redefined, Err(SessionError::Committed { name }) if name == "side"));
+}
+
+#[test]
+fn a_reload_follows_the_file_and_the_file_wins_over_a_line() {
+    let directory = Directory::new("reload");
+    let path = directory.file("f.nf", "a = 1;\nprovide a");
+    let mut session = session();
+    load(&mut session, &path);
+    keep(&mut session, "b = a + 1;");
+    keep(&mut session, "c = 5;");
+    directory.file("f.nf", "a = \"one\";\nc = 7;\nprovide a");
+    assert_eq!(reload(&mut session), ["c dropped", "b stale"]);
+    assert_eq!(term(&mut session, "c").0, "7");
+}
+
+#[test]
+fn a_file_that_no_longer_checks_keeps_the_last_version_that_did() {
+    let directory = Directory::new("broken");
+    let path = directory.file("f.nf", "a = 1;\nprovide a");
+    let mut session = session();
+    load(&mut session, &path);
+    directory.file("f.nf", "a = 1 +;\nprovide a");
+    assert_eq!(reload(&mut session), ["file broken"]);
+    assert_eq!(term(&mut session, "a").0, "1");
+}
+
+#[test]
+fn a_file_with_givens_is_not_loaded() {
+    let directory = Directory::new("givens");
+    let path = directory.file("f.nf", "x = given Num;\nprovide x");
+    let loaded = session().load(&path, &Stop::new());
+    assert!(
+        matches!(loaded, Err(SessionError::HasGivens { .. })),
+        "{loaded:?}"
+    );
+}
+
+#[test]
+fn use_works_at_the_prompt_and_its_files_are_known() {
+    let directory = Directory::new("use");
+    let module = directory.file("m.nf", "provide (x: 4)");
+    let path = directory.file("f.nf", "use m;\nprovide m.x");
+    let mut session = session();
+    load(&mut session, &path);
+    keep(&mut session, "use math;");
+    assert_eq!(term(&mut session, "math.sqrt m.x").0, "2");
+    assert!(session.files().contains(&module) && session.files().contains(&path));
+}
+
+#[test]
+fn a_session_can_be_stopped() {
+    let stop = Stop::new();
+    stop.stop();
+    let long: Vec<String> = (0..3000).map(|n| n.to_string()).collect();
+    let stopped = session().enter(&long.join(" + "), &stop);
+    assert!(
+        matches!(
+            stopped,
+            Err(SessionError::Supply(SupplyError::Stopped(
+                EvalError::Stopped
+            )))
+        ),
+        "{stopped:?}"
+    );
+}

@@ -5,7 +5,10 @@
 //! of its environment, are known in both.
 
 use nagelfluh_core::{
-    run::{EvalError, Given as CheckGiven, Outcome, Seen, check, check_seen, run, run_seen},
+    run::{
+        EvalError, Given as CheckGiven, Outcome, Seen, Stop, check, check_seen, check_until, run,
+        run_seen, run_until,
+    },
     value::Value,
 };
 
@@ -34,6 +37,18 @@ pub fn evaluate_parsed(parsed: &Parsed, supply: Supply) -> Result<Outcome, Suppl
     match supply {
         Supply::Values(values) => Ok(run(parsed.body(), &values_of(parsed, values)?)?),
         Supply::Types => Ok(check(parsed.body(), &types_of(parsed)?)?),
+    }
+}
+
+/// `evaluate_parsed`, ended by `stop`.
+pub fn evaluate_until(
+    parsed: &Parsed,
+    supply: Supply,
+    stop: &Stop,
+) -> Result<Outcome, SupplyError> {
+    match supply {
+        Supply::Values(values) => Ok(run_until(parsed.body(), &values_of(parsed, values)?, stop)?),
+        Supply::Types => Ok(check_until(parsed.body(), &types_of(parsed)?, stop)?),
     }
 }
 

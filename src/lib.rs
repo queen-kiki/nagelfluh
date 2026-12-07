@@ -6,3 +6,4 @@ pub mod language;
 pub mod modules;
 pub mod native;
 pub mod parse;
+pub mod session;
