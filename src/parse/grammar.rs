@@ -2,99 +2,112 @@
 //! names are not resolved yet. Loosest first:
 //!
 //! ```text
-//! file      := use* statement* "provide" term ";"?
-//! use       := "native"? "use" name ";"
-//! statement := ("private" | "intrinsic")? name "=" term ";"
-//! term      := statement* ascribed
-//! ascribed  := sum ("::" sum)?
-//! sum       := meet ("|" meet)*
-//! meet      := tuple ("&" tuple)*
-//! tuple     := element ("," element)*
-//! element   := name ":" arrow | arrow
-//! arrow     := add ("->" arrow)?
-//! add       := mul (("+" | "-") mul)*
-//! mul       := unary (("*" | "/") unary | "*")*
-//! unary     := "-" unary | "lift" unary | "lower" unary | app
-//! app       := proj proj*
-//! proj      := primary ("." index)*
-//! index     := nat | name
-//! primary   := atom level? | name level? | "!" | "(" ")" | "(" term ")" | "{" term? "}"
-//!            | "given" proj | lambda | "μ" name "." body
-//! atom      := number | text | "#" name
-//! level     := "@" "-"? nat
-//! lambda    := name "=>" body | "(" name "::" sum ")" "=>" body | "(" name "::" sum ")" "->" arrow
-//! body      := statement* sum
+//! file            := inner_attribute* (attribute* item ";")*
+//! inner_attribute := "#" "!" "[" name "]"
+//! attribute       := "#" "[" name "]"
+//! item            := def | given | module | use
+//! def             := "private"? "def" name "::" sum "=" term
+//! given           := "given" name "::" sum
+//! module          := "private"? "native"? "mod" name
+//! use             := "use" path | "use" proj "." "*"
+//! path            := name ("." name)*
+//! term            := (local ";")* ascribed
+//! body            := (local ";")* sum
+//! local           := let | "native"? "mod" name | use
+//! let             := "let" name ("::" sum)? "=" term
+//! ascribed        := sum ("::" sum)?
+//! sum             := meet ("|" meet)*
+//! meet            := tuple ("&" tuple)*
+//! tuple           := element ("," element)*
+//! element         := name ":" arrow | arrow
+//! arrow           := many ("->" arrow)?
+//! many            := unary "*"*
+//! unary           := "lift" unary | "lower" unary | app
+//! app             := head proj*
+//! head            := "unbox" proj | "fold" proj proj | "Univ" proj | proj
+//! proj            := primary ("." index)*
+//! index           := nat | name
+//! primary         := atom | base level? | name level? | "key" | "!" | "(" ")" | "(" term ")"
+//!                  | "{" term? "}" | lambda | "μ" name "." body
+//! atom            := number level? | text level? | "#" word level?
+//! base            := "Num" | "Int" | "Text" | "Atom" | "Any"
+//! level           := "@" int
+//! lambda          := name "=>" body | "(" name "::" sum ")" "=>" body
+//!                  | "(" name "::" sum ")" "->" arrow
 //! ```
 //!
-//! After a dot `0.1` is two indices. `unbox a` and `fold f a` are written as applications; the
-//! names are the formers' (`resolve.rs`). The spelling and the binding are the SPEC's "How a
-//! term is written". Knows tokens; nothing of programs or the core. Over 300 lines: one grammar
-//! and the syntax tree it builds.
+//! After a dot `0.1` is two indices. A word after `#` may be a keyword: an atom is data and
+//! never stands for a definition. The spelling and the binding are the SPEC's "How a term is
+//! written". Knows tokens; nothing of programs or the core. Over 300 lines: one grammar and the
+//! syntax tree it builds.
 
 use std::{borrow::Cow, ops::Range};
 
 use chumsky::{input::ValueInput, prelude::*, recovery::skip_until};
 
-use super::{REPETITION, lex::Token};
+use super::lex::Token;
 
 pub type Span = Range<usize>;
 
 /// The level a name, a number or a text is written on.
 pub type Level = i64;
 
-/// The environment names the operators apply, with their spelling and binding (higher binds
-/// tighter); `-a` is `NEGATION a` and binds as `UNARY_BINDING`.
-pub const BINARY: [(&str, &str, u8); 4] = [
-    ("add", "+", 1),
-    ("sub", "-", 1),
-    ("mul", "*", 2),
-    ("div", "/", 2),
-];
-pub const NEGATION: &str = "neg";
-
-/// The parameter of the function `e :: T` applies to `e`: `(x :: T) => x`, under a name no
-/// program can write.
-pub const ASCRIBED: &str = "__ascribe";
-
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
-/// Visibility / role qualifier on a definition. Closed set.
+/// Whether a top-level declaration is an entry of the file's root record. Closed set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Qualifier {
     #[default]
     Public,
-    /// Usable in its file, not offered to users of the module.
+    /// Usable in its file, no entry of its root record.
     Private,
-    /// A native primitive the module's own definitions build on; not offered in completions.
-    Intrinsic,
 }
 
-/// `name = value;`: the span of the name, of the value, and of the whole statement to its
-/// semicolon. A `use name;` is a statement whose value is `Ast::Use`, `native use name;` too.
+/// What a statement is. Closed: the items of a file and the locals of a term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementKind {
+    /// `def name :: T = value`, at the top of a file.
+    Def,
+    /// `let name = value`, or `let name :: T = value`, in a term.
+    Let,
+    /// `given name :: T`: the rest of the file is a function of it.
+    Given,
+    /// `mod name`, or `native mod name`: the root of the file named so, or its native side.
+    Mod,
+    /// `use a.b`: binds `b` to `a.b`.
+    Use,
+    /// `use e.*`: binds every label of the record `e`.
+    UseAll,
+}
+
+/// One statement: what it binds and where. `span` is the bound name's (of `use e.*`, `e`'s),
+/// `value_span` the value's (of a `given`, its type's), `whole` the statement's to its
+/// semicolon. The value of a `mod` is `Ast::Module`; of a `given`, nothing.
 #[derive(Debug, Clone)]
 pub struct Statement<'s> {
+    pub kind: StatementKind,
     pub name: &'s str,
     pub span: Span,
+    pub type_of: Option<Box<Ast<'s>>>,
     pub value: Ast<'s>,
     pub value_span: Span,
     pub whole: Span,
     pub qualifier: Qualifier,
 }
 
-/// A file: its top-level statements, its `use` lines first, and what it provides, with the
-/// span of the provided term and of the whole `provide` to its semicolon.
+/// `#![name]` of the file, or `#[name]` of the item after it.
 #[derive(Debug, Clone)]
-pub struct File<'s> {
-    pub statements: Vec<Statement<'s>>,
-    pub provided: Option<Provided<'s>>,
+pub struct Attribute<'s> {
+    pub name: &'s str,
+    pub span: Span,
+    pub inner: bool,
 }
 
-/// `provide term;`.
+/// A file: its attributes, then its items in order.
 #[derive(Debug, Clone)]
-pub struct Provided<'s> {
-    pub term: Ast<'s>,
-    pub span: Span,
-    pub whole: Span,
+pub struct File<'s> {
+    pub attributes: Vec<Attribute<'s>>,
+    pub statements: Vec<Statement<'s>>,
 }
 
 /// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
@@ -106,19 +119,32 @@ pub enum Ast<'s> {
     /// A text, its escapes resolved, its level, and where it is written, without the level.
     Text(String, Level, Span),
     Name(&'s str, Span),
-    /// `name@n`: one of the core's families of atoms on level n.
+    /// `name@n`, which no name has: only a base type has levels.
     Levelled(&'s str, Level, Span),
-    /// `#name`, or `#name@n` with a level.
+    /// `Num`, `Int`, `Text`, `Atom` or `Any`, with the level written after it.
+    Base(&'s str, Option<Level>, Span),
+    /// `#name`, or `#name@n` with a level; the name may be a keyword.
     Bare(&'s str, Level),
+    /// `key`, the key of the scope it is written in.
+    Key(Span),
+    /// `unbox a`
+    Unbox(Box<Ast<'s>>, Span),
+    /// `fold f a`
+    Fold(Box<Ast<'s>>, Box<Ast<'s>>, Span),
+    /// `Univ n`, the type of the values on level `n`.
+    Univ(Box<Ast<'s>>, Span),
+    /// `e :: T`
+    Ascribed(Box<Ast<'s>>, Box<Ast<'s>>, Span),
+    /// `T*`, the span the star's.
+    Many(Box<Ast<'s>>, Span),
     Boxed(Box<Ast<'s>>),
     Lift(Box<Ast<'s>>),
     Lower(Box<Ast<'s>>),
     /// `μ name. body`, the span of the whole.
     Mu(&'s str, Box<Ast<'s>>, Span),
-    Given(Box<Ast<'s>>, Span),
-    /// The value of the module named so, from `use name;`; the span is the name's. Of
-    /// `native use name;` the module's native side, whatever file is served under the name.
-    Use(&'s str, Span, bool),
+    /// The root of the file named so, from `mod name;`; the span is the name's. Of
+    /// `native mod name;` the module's native side, whatever file is served under the name.
+    Module(&'s str, Span, bool),
     /// `x => body`, `(x :: D) => body`, or desugared `A -> B` / `(x :: A) -> B`, which are
     /// `arrow`s, with the lift of the written domain; `domain_span` where the domain is written.
     Lambda {
@@ -130,9 +156,6 @@ pub enum Ast<'s> {
         domain_span: Option<Span>,
     },
     Apply(Box<Ast<'s>>, Box<Ast<'s>>, Span),
-    /// The environment's `name` applied to the operands, one or a tuple of two; the span is
-    /// the operator's.
-    Operator(&'static str, Span, Vec<Ast<'s>>),
     Project(Box<Ast<'s>>, usize, Span),
     /// `t.l`
     Get(Box<Ast<'s>>, &'s str, Span),
@@ -153,123 +176,98 @@ enum Step<'s> {
     Label(&'s str),
 }
 
-/// The term and statement parsers, sharing their recursion.
-pub type Parsers<'t, 's, I> = (
-    Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
-    Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
-);
+/// The parsers of terms, of the statements a term starts with, and of a file's items, sharing
+/// their recursion.
+pub struct Parsers<'t, 's, I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>> {
+    term: Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
+    local: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    item: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+}
 
 /// A whole term, to the end of the input.
 pub fn term_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, _) = parsers();
-    term.then_ignore(end())
+    parsers().term.then_ignore(end())
 }
 
-/// What a line at a prompt is: a definition that stays, or a term.
+/// What a line at a prompt is: a statement that stays, or a term.
 #[derive(Debug, Clone)]
 pub enum Line<'s> {
-    Definition(Statement<'s>),
-    Term(Ast<'s>),
+    Statement(Statement<'s>),
+    Term,
 }
 
-/// A line: one statement, or a term, to the end of the input.
+/// A line: one statement of a term, `let`, `mod` or `use`, or a term, to the end of the input.
 pub fn line_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Line<'s>, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, statement) = parsers();
+    let Parsers { term, local, .. } = parsers();
     choice((
-        statement.then_ignore(end()).map(Line::Definition),
-        term.then_ignore(end()).map(Line::Term),
+        local.then_ignore(end()).map(Line::Statement),
+        term.then_ignore(end()).to(Line::Term),
     ))
 }
 
-/// A whole file, to the end of the input. It recovers from an error in a definition's value
-/// by skipping to the definition's semicolon, and from a line that is no definition by
-/// skipping to its semicolon, each an error and no statement; the definitions around it are
-/// parsed as usual (what an editor needs of a file being edited). Over 60 lines: one
-/// parser per kind of statement, with its recovery.
+/// A whole file, to the end of the input. It recovers from an error in an item by skipping to
+/// its semicolon, an error and no item; the items around it are parsed as usual (what an
+/// editor needs of a file being edited).
 pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let (term, _) = parsers();
-    let name = select! { Token::Name(n) => n }.labelled("module name");
-    let used = just(Token::Native)
-        .or_not()
-        .then_ignore(just(Token::Use))
-        .then(name.map_with(|n, e| (n, span(e))))
-        .then_ignore(just(Token::Semicolon))
-        .map_with(|(native, (name, span)), e| Statement {
-            name,
-            span: span.clone(),
-            value: Ast::Use(name, span.clone(), native.is_some()),
-            value_span: span,
-            whole: self::span(e),
-            qualifier: Qualifier::Public,
-        });
-    let skipped = any()
-        .and_is(just(Token::Provide).not())
-        .and_is(just(Token::Semicolon).not())
-        .ignored();
-    let recovered_value = term
-        .clone()
-        .map_with(|t, e| (t, span(e)))
-        .recover_with(skip_until(
-            skipped.clone(),
-            just(Token::Semicolon).rewind().ignored(),
-            || (Ast::Sum(Vec::new()), 0..0),
-        ));
-    let qualifier = choice((
-        just(Token::Private).to(Qualifier::Private),
-        just(Token::Intrinsic).to(Qualifier::Intrinsic),
-    ))
-    .or_not()
-    .map(Option::unwrap_or_default);
-    let statement = qualifier
-        .then(name.map_with(|n, e| (n, span(e))))
-        .then_ignore(just(Token::Assign))
-        .then(recovered_value)
-        .then_ignore(just(Token::Semicolon))
-        .map_with(|((qualifier, (name, span)), (value, value_span)), e| {
-            vec![Statement {
+    let Parsers { item, .. } = parsers();
+    let name = select! { Token::Name(n) => n }.labelled("attribute");
+    let attribute = |inner: bool| {
+        let opening = match inner {
+            true => just(Token::Hash).then(just(Token::Bang)).ignored().boxed(),
+            false => just(Token::Hash).ignored().boxed(),
+        };
+        opening
+            .ignore_then(name.delimited_by(just(Token::OpenBracket), just(Token::CloseBracket)))
+            .map_with(move |name, e| Attribute {
                 name,
-                span,
-                value,
-                value_span,
-                whole: self::span(e),
-                qualifier,
-            }]
-        });
+                span: span(e),
+                inner,
+            })
+    };
+    let skipped = any().and_is(just(Token::Semicolon).not()).ignored();
     let junk = skipped
+        .clone()
         .repeated()
         .at_least(1)
         .then(just(Token::Semicolon))
         .validate(|_, e, emitter| {
-            emitter.emit(Rich::custom(e.span(), "not a definition"));
-            Vec::new()
+            emitter.emit(Rich::custom(e.span(), "not a statement"));
+            None
         });
-    let provided = just(Token::Provide)
-        .ignore_then(term.map_with(|t, e| (t, span(e))))
-        .then_ignore(just(Token::Semicolon).or_not())
-        .map_with(|(term, span), e| Provided {
-            term,
-            span,
-            whole: self::span(e),
-        });
-    used.repeated()
+    let statement = item.map(Some).recover_with(skip_until(
+        skipped,
+        just(Token::Semicolon).ignored(),
+        || None,
+    ));
+    let outer = attribute(false).repeated().collect::<Vec<_>>();
+    attribute(true)
+        .repeated()
         .collect::<Vec<_>>()
-        .then(choice((statement, junk)).repeated().collect::<Vec<_>>())
-        .then(provided.or_not())
+        .then(
+            outer
+                .then(choice((statement, junk)))
+                .repeated()
+                .collect::<Vec<_>>(),
+        )
         .then_ignore(end())
-        .map(|((mut statements, defined), provided)| {
-            statements.extend(defined.into_iter().flatten());
+        .map(|(mut attributes, items)| {
+            let mut statements = Vec::new();
+            for (outer, statement) in items {
+                attributes.extend(outer);
+                statements.extend(statement);
+            }
             File {
+                attributes,
                 statements,
-                provided,
             }
         })
 }
@@ -287,25 +285,122 @@ where
     let mut proj = Recursive::declare();
 
     let name = select! { Token::Name(n) => n }.labelled("name");
-    let natural = select! { Token::Number(n) => n }
-        .try_map(|n: &str, span| n.parse::<u32>().map_err(|_| natural_expected(span)))
-        .labelled("natural number");
-    let statement = name
-        .map_with(|n, e| (n, span(e)))
+    let named = name.map_with(|n, e| (n, span(e)));
+    let typed = |keyword: Token<'s>| {
+        just(keyword)
+            .ignore_then(named)
+            .then_ignore(just(Token::DoubleColon))
+            .then(sum.clone().map_with(|t, e| (t, span(e))))
+    };
+    let valued = term.clone().map_with(|t, e| (t, span(e)));
+    let qualifier = just(Token::Private)
+        .to(Qualifier::Private)
+        .or_not()
+        .map(Option::unwrap_or_default);
+    let local_let = just(Token::Let)
+        .ignore_then(named)
+        .then(just(Token::DoubleColon).ignore_then(sum.clone()).or_not())
         .then_ignore(just(Token::Assign))
-        .then(term.clone().map_with(|t, e| (t, span(e))))
+        .then(valued.clone())
         .then_ignore(just(Token::Semicolon))
-        .map_with(|((name, span), (value, value_span)), e| Statement {
+        .map_with(
+            |(((name, at), type_of), (value, value_span)), e| Statement {
+                kind: StatementKind::Let,
+                name,
+                span: at,
+                type_of: type_of.map(Box::new),
+                value,
+                value_span,
+                whole: span(e),
+                qualifier: Qualifier::Public,
+            },
+        );
+    let def = qualifier
+        .clone()
+        .then(typed(Token::Def))
+        .then_ignore(just(Token::Assign))
+        .then(valued)
+        .then_ignore(just(Token::Semicolon))
+        .map_with(
+            |((qualifier, ((name, at), (type_of, _))), (value, value_span)), e| Statement {
+                kind: StatementKind::Def,
+                name,
+                span: at,
+                type_of: Some(Box::new(type_of)),
+                value,
+                value_span,
+                whole: span(e),
+                qualifier,
+            },
+        );
+    let given = typed(Token::Given)
+        .then_ignore(just(Token::Semicolon))
+        .map_with(|((name, at), (type_of, type_span)), e| Statement {
+            kind: StatementKind::Given,
             name,
-            span,
-            value,
-            value_span,
-            whole: self::span(e),
+            span: at,
+            type_of: Some(Box::new(type_of)),
+            value: Ast::Sum(Vec::new()),
+            value_span: type_span,
+            whole: span(e),
             qualifier: Qualifier::Public,
-        })
-        .labelled("definition")
+        });
+    let module = |qualifier: Boxed<'t, 't, I, Qualifier, Extra<'t, 's>>| {
+        qualifier
+            .then(just(Token::Native).or_not())
+            .then_ignore(just(Token::Mod))
+            .then(named)
+            .then_ignore(just(Token::Semicolon))
+            .map_with(|((qualifier, native), (name, at)), e| Statement {
+                kind: StatementKind::Mod,
+                name,
+                span: at.clone(),
+                type_of: None,
+                value: Ast::Module(name, at.clone(), native.is_some()),
+                value_span: at,
+                whole: span(e),
+                qualifier,
+            })
+    };
+    let used = just(Token::Use)
+        .ignore_then(proj.clone().map_with(|p: Ast<'s>, e| (p, span(e))))
+        .then(just(Token::Dot).then(just(Token::Star)).or_not())
+        .then_ignore(just(Token::Semicolon))
+        .map_with(|parts, e| (parts, span(e)))
+        .validate(|(((value, value_span), all), whole), _, emitter| {
+            let statement = |kind, name, at| Statement {
+                kind,
+                name,
+                span: at,
+                type_of: None,
+                value: value.clone(),
+                value_span: value_span.clone(),
+                whole: whole.clone(),
+                qualifier: Qualifier::Public,
+            };
+            match (all, last_name(&value)) {
+                (Some(_), _) => statement(StatementKind::UseAll, "", value_span.clone()),
+                (None, Some((name, at))) => statement(StatementKind::Use, name, at),
+                (None, None) => {
+                    emitter.emit(Rich::custom(
+                        SimpleSpan::from(whole.clone()),
+                        "use a path, or a record followed by .*",
+                    ));
+                    statement(StatementKind::UseAll, "", value_span.clone())
+                }
+            }
+        });
+    let local = choice((
+        local_let,
+        module(empty().to(Qualifier::Public).boxed()),
+        used.clone(),
+    ))
+    .labelled("statement")
+    .boxed();
+    let item = choice((def, given, module(qualifier.boxed()), used))
+        .labelled("statement")
         .boxed();
-    let statements = statement.clone().repeated().collect::<Vec<_>>();
+    let statements = local.clone().repeated().collect::<Vec<_>>();
     let body = statements
         .clone()
         .then(sum.clone())
@@ -316,13 +411,12 @@ where
         .delimited_by(just(Token::Open), just(Token::Close));
 
     // Every atom written out may be followed by `@n`, its level; `@-n` is below level 0.
-    let level_number = just(Token::Minus)
-        .or_not()
-        .then(natural)
-        .map(|(below, n)| match below {
-            Some(_) => -Level::from(n),
-            None => Level::from(n),
-        });
+    let level_number = select! { Token::Number(n) => n }
+        .try_map(|n: &str, span| {
+            n.parse::<Level>()
+                .map_err(|_| Rich::custom(span, "whole number expected"))
+        })
+        .labelled("level");
     let written_level = just(Token::At).ignore_then(level_number);
     let level = written_level
         .clone()
@@ -343,13 +437,34 @@ where
         .labelled("text")
         .then(level.clone())
         .map(|((t, written), level)| Ast::Text(t, level, written));
-    let given = just(Token::Given)
-        .ignore_then(proj.clone())
-        .map_with(|t, e| Ast::Given(Box::new(t), span(e)));
+    let word = select! {
+        Token::Name(n) => n,
+        Token::Base(n) => n,
+        Token::Mu(n) => n,
+        Token::Univ => "Univ",
+        Token::Unbox => "unbox",
+        Token::Fold => "fold",
+        Token::Key => "key",
+        Token::Lift => "lift",
+        Token::Lower => "lower",
+        Token::Given => "given",
+        Token::Def => "def",
+        Token::Let => "let",
+        Token::Mod => "mod",
+        Token::Use => "use",
+        Token::Native => "native",
+        Token::Private => "private",
+    }
+    .labelled("word");
     let bare = just(Token::Hash)
-        .ignore_then(name)
-        .then(level)
+        .ignore_then(word)
+        .then(level.clone())
         .map(|(name, level)| Ast::Bare(name, level));
+    let base = select! { Token::Base(b) => b }
+        .map_with(|b, e| (b, span(e)))
+        .then(written_level.clone().or_not())
+        .map(|((b, at), level)| Ast::Base(b, level, at));
+    let key = just(Token::Key).map_with(|_, e| Ast::Key(span(e)));
     let typed_lambda = binder
         .clone()
         .then_ignore(just(Token::FatArrow))
@@ -384,7 +499,7 @@ where
             arrow: false,
             domain_span: None,
         });
-    let recursive_type = just(Token::Mu)
+    let recursive_type = select! { Token::Mu(_) => () }
         .ignore_then(name)
         .then_ignore(just(Token::Dot))
         .then(body.clone())
@@ -411,8 +526,9 @@ where
         choice((
             number,
             text,
-            given,
             bare,
+            base,
+            key,
             just(Token::Bang).map(|_| Ast::Sum(Vec::new())),
             typed_lambda,
             dependent_arrow,
@@ -443,18 +559,26 @@ where
             )
             .boxed(),
     );
-    let app = proj
-        .clone()
+    let head = choice((
+        just(Token::Unbox)
+            .ignore_then(proj.clone())
+            .map_with(|a, e| Ast::Unbox(Box::new(a), span(e))),
+        just(Token::Fold)
+            .ignore_then(proj.clone())
+            .then(proj.clone())
+            .map_with(|(f, a), e| Ast::Fold(Box::new(f), Box::new(a), span(e))),
+        just(Token::Univ)
+            .ignore_then(proj.clone())
+            .map_with(|n, e| Ast::Univ(Box::new(n), span(e))),
+        proj.clone(),
+    ));
+    let app = head
         .foldl_with(proj.repeated(), |f, a, e| {
             Ast::Apply(Box::new(f), Box::new(a), span(e))
         })
         .boxed();
-    let operator = |token, name: &'static str| just(token).map_with(move |_, e| (name, span(e)));
     let unary = recursive(|unary| {
         choice((
-            operator(Token::Minus, NEGATION)
-                .then(unary.clone())
-                .map(|((name, at), a)| Ast::Operator(name, at, vec![a])),
             just(Token::Lift)
                 .ignore_then(unary.clone())
                 .map(|a| Ast::Lift(Box::new(a))),
@@ -465,38 +589,14 @@ where
         ))
     })
     .boxed();
-    let binary = |name: (&'static str, Span), a, b| Ast::Operator(name.0, name.1, vec![a, b]);
-    // `a * b` multiplies; a `*` nothing can follow as an operand is `T*`.
-    let mul = unary
-        .clone()
+    let many = unary
         .foldl(
-            choice((
-                operator(Token::Star, BINARY[2].0),
-                operator(Token::Slash, BINARY[3].0),
-            ))
-            .then(unary.map(Some))
-            .or(operator(Token::Star, REPETITION).map(|op| (op, None)))
-            .repeated(),
-            move |a, (op, b)| match b {
-                Some(b) => binary(op, a, b),
-                None => Ast::Operator(op.0, op.1, vec![a]),
-            },
-        )
-        .boxed();
-    let add = mul
-        .clone()
-        .foldl(
-            choice((
-                operator(Token::Plus, BINARY[0].0),
-                operator(Token::Minus, BINARY[1].0),
-            ))
-            .then(mul)
-            .repeated(),
-            move |a, (op, b)| binary(op, a, b),
+            just(Token::Star).map_with(|_, e| span(e)).repeated(),
+            |a, star| Ast::Many(Box::new(a), star),
         )
         .boxed();
     arrow.define(
-        add.map_with(|domain, e| (domain, span(e)))
+        many.map_with(|domain, e| (domain, span(e)))
             .then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
             .map_with(|((domain, at), body), e| match body {
                 None => domain,
@@ -538,18 +638,7 @@ where
         .then(just(Token::DoubleColon).ignore_then(sum.clone()).or_not())
         .map_with(|(t, type_of), e| match type_of {
             None => t,
-            Some(type_of) => {
-                let s = span(e);
-                let id = Ast::Lambda {
-                    parameter: ASCRIBED,
-                    domain: Some(Box::new(type_of)),
-                    body: Box::new(Ast::Name(ASCRIBED, s.clone())),
-                    span: s.clone(),
-                    arrow: false,
-                    domain_span: None,
-                };
-                Ast::Apply(Box::new(id), Box::new(t), s)
-            }
+            Some(type_of) => Ast::Ascribed(Box::new(t), Box::new(type_of), span(e)),
         });
     term.define(
         statements
@@ -557,20 +646,27 @@ where
             .map(|(s, b)| definitions(s, b))
             .boxed(),
     );
-    (term.boxed(), statement)
+    Parsers {
+        term: term.boxed(),
+        local,
+        item,
+    }
 }
 
-/// The labels of a record written out, `(a: x, b: y)`, or of a `given` of one, each with the
-/// span of the label.
-pub fn written_labels<'s>(term: &Ast<'s>) -> Option<Vec<(&'s str, Span)>> {
-    let label = |part: &Ast<'s>| match part {
-        Ast::Field(label, _, span, _) => Some((*label, span.start..span.start + label.len())),
-        _ => None,
-    };
-    match term {
-        Ast::Given(inside, _) => written_labels(inside),
-        Ast::Field(..) => Some(vec![label(term)?]),
-        Ast::Tuple(parts, _) => parts.iter().map(label).collect(),
+/// The name a path ends in, `b` of `a.b`, and where it is written; `None` for what is no path.
+fn last_name<'s>(path: &Ast<'s>) -> Option<(&'s str, Span)> {
+    fn is_path(ast: &Ast) -> bool {
+        match ast {
+            Ast::Name(..) => true,
+            Ast::Get(inside, _, _) => is_path(inside),
+            _ => false,
+        }
+    }
+    match path {
+        Ast::Name(name, span) => Some((*name, span.clone())),
+        Ast::Get(inside, label, span) if is_path(inside) => {
+            Some((*label, span.end - label.len()..span.end))
+        }
         _ => None,
     }
 }

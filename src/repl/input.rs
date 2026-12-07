@@ -209,14 +209,27 @@ pub fn complete(text: &str) -> bool {
     depth <= 0 && !in_text && (!defines(trimmed) || trimmed.ends_with(';'))
 }
 
-/// Whether `text` starts as a definition, `name =`, not `name ==` nor `name =>`.
+/// Whether `text` starts as a statement that ends in `;`: `let name =`, `mod`, `use`.
 fn defines(text: &str) -> bool {
     let rest = text.trim_start();
-    let rest = rest.strip_prefix("private ").unwrap_or(rest).trim_start();
+    let keyword = |word: &str| {
+        rest.strip_prefix(word)
+            .is_some_and(|after| after.starts_with(' '))
+    };
+    if keyword("mod") || keyword("use") || keyword("native") {
+        return true;
+    }
+    let Some(rest) = rest.strip_prefix("let ") else {
+        return false;
+    };
+    let rest = rest.trim_start();
     let name_end = rest
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(rest.len());
     let after = rest[name_end..].trim_start();
+    let after = after
+        .strip_prefix("::")
+        .map_or(after, |typed| typed.find('=').map_or("", |at| &typed[at..]));
     name_end > 0 && after.starts_with('=') && !after.starts_with("=>") && !after.starts_with("==")
 }
 
@@ -226,10 +239,10 @@ mod tests {
 
     #[test]
     fn a_definition_is_complete_with_its_semicolon() {
-        assert!(!complete("a = 1"));
-        assert!(complete("a = 1;"));
-        assert!(complete("1 + 2"));
-        assert!(complete("f = x => x;"));
+        assert!(!complete("let a = 1"));
+        assert!(complete("let a = 1;"));
+        assert!(complete("f 2"));
+        assert!(complete("let f = x => x;"));
     }
 
     #[test]
@@ -255,12 +268,12 @@ mod tests {
     #[test]
     fn a_word_is_completed_in_place() {
         let mut input = Input::default();
-        input.insert("math.sq 2");
+        input.insert("std.da 2");
         for _ in 0..2 {
             input.left();
         }
-        assert_eq!(input.word(), (5, "sq"));
-        input.complete_word("sqrt");
-        assert_eq!(input.text(), "math.sqrt 2");
+        assert_eq!(input.word(), (4, "da"));
+        input.complete_word("data");
+        assert_eq!(input.text(), "std.data 2");
     }
 }

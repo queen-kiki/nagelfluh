@@ -9,13 +9,15 @@ use super::Value;
 use crate::data::{DataError, Label};
 
 impl Value {
-    /// `a | b`; `a | !` is `a` [2.6].
+    /// `a | b`; `a | !` and `a | a` are `a` [2.6].
     pub fn sum(self, other: Value) -> Value {
         let nothing =
             |value: &Value| matches!(value, Value::Data { data, known: true } if data.is_nothing());
         match (self, other) {
             (first, second) if nothing(&second) => first,
             (first, second) if nothing(&first) => second,
+            // `a | a = a` [2.6]
+            (first, second) if first == second => first,
             (
                 Value::Data { data, known },
                 Value::Data {
@@ -172,30 +174,21 @@ fn strict_pair(first: Value, second: Value) -> Result<Value, DataError> {
 }
 
 impl super::Closure {
+    /// The closure moved `by` levels: its domain and its body, and of what it keeps of where it
+    /// was made, the values its body reads. The others it never reads stay as they are, shared:
+    /// moving each would move every closure they keep in turn.
     fn shifted(&self, by: crate::data::Level) -> super::Closure {
+        let read: std::collections::BTreeSet<usize> = self
+            .body
+            .free_variables()
+            .into_iter()
+            .filter_map(|variable| variable.checked_sub(1))
+            .collect();
         super::Closure {
             parameter: self.parameter.clone(),
             domain: self.domain.shifted(by),
             body: Arc::new(self.body.shifted(by)),
-            environment: self.environment.shifted(by),
+            environment: self.environment.shifted_at(by, &read),
         }
-    }
-}
-
-impl super::Environment {
-    fn shifted(&self, by: crate::data::Level) -> super::Environment {
-        let mut values = Vec::new();
-        let mut index = 0;
-        while let Some(value) = self.lookup(index) {
-            let name = crate::program::Written(Arc::from(self.name_of(index).unwrap_or("")));
-            values.push((name, value.shifted(by)));
-            index += 1;
-        }
-        values
-            .into_iter()
-            .rev()
-            .fold(super::Environment::default(), |rest, (name, value)| {
-                rest.with_named(&name, value)
-            })
     }
 }

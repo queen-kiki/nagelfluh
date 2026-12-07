@@ -6,10 +6,6 @@ autotests = false
 autoexamples = false
 
 [[test]]
-name = "arithmetic"
-path = "tests/arithmetic.rs"
-
-[[test]]
 name = "surface"
 path = "tests/surface.rs"
 
@@ -24,10 +20,6 @@ path = "tests/modules.rs"
 [[test]]
 name = "editor"
 path = "tests/editor.rs"
-
-[[test]]
-name = "single"
-path = "tests/single.rs"
 
 [[test]]
 name = "manifest"

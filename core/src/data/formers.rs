@@ -22,9 +22,10 @@ impl Data {
 
     /// `T*`: every run of atoms of `self`, which holds single atoms only.
     pub fn many(&self) -> Result<Data, DataError> {
-        // `Atom* = Any` [10.8]
+        // `Atom* = Any` [10.8], `Atom@(n+1)* = Univ n` [10.9]
         let name = match self.known_as() {
             Name::Atom => Name::Anything,
+            Name::AtomOn(level) => Name::Univ(level - 1),
             _ => Name::None,
         };
         Ok(self.runs()?.named(name))
@@ -74,6 +75,7 @@ impl Data {
         let name = match self.known_as() {
             Name::Anything | Name::Atom => return self.clone(),
             Name::AtomOn(level) => Name::AtomOn(level + by),
+            Name::Univ(level) => Name::Univ(level + by),
             Name::Recursive(variable, description) => {
                 Name::Recursive(*variable, Arc::new(description.shifted(by)))
             }

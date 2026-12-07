@@ -90,6 +90,18 @@ impl Value {
         }
     }
 
+    /// Whether a function is in the value, where applying it can reach one: among its
+    /// alternatives or the parts of a pair, not inside a box, which is a constant.
+    pub fn takes_arguments(&self) -> bool {
+        crate::deep::deep(|| match self {
+            Value::Pair(first, second) | Value::Alternatives(first, second) => {
+                first.takes_arguments() || second.takes_arguments()
+            }
+            Value::Maybe(inside) => inside.takes_arguments(),
+            value => value.is_function(),
+        })
+    }
+
     /// Whether every part of the value is known exactly.
     pub fn is_known(&self) -> bool {
         crate::deep::deep(|| match self {

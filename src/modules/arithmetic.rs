@@ -1,5 +1,5 @@
-//! Arithmetic and vectors: the core operators and the native math intrinsics, each an operation
-//! on data computed in f32 as a shader computes, so a number the core gives is the number a
+//! Arithmetic and vectors: the core operators, each an operation on data computed in f32 as a
+//! shader computes, so a number the core gives is the number a
 //! shader would give. The entries are in `arithmetic_table.rs`; this file turns each into an
 //! operation of the core and the function over it that a program applies.
 //!
@@ -12,18 +12,13 @@
 use std::sync::{Arc, LazyLock};
 
 use nagelfluh_core::{
-    data::{Atom, Atoms, Data, DataError, Kind, Leaf, LeafSet, Token},
+    data::{Atom, Data, DataError, Kind, Leaf, Token},
     program::{Operation, Operator, Program, Written},
     run::run,
     value::Value,
 };
 
-use crate::native::{Member, NativeModule};
-
-use super::arithmetic_table::{MATH_INTRINSICS, OPERATORS};
-
-/// The name of the native math intrinsics module.
-pub const MATH_NAME: &str = "math";
+use super::arithmetic_table::OPERATORS;
 
 /// Vectors have one to four components, as in a shader; one is a scalar.
 pub const VECTOR_WIDTHS: std::ops::RangeInclusive<usize> = 1..=4;
@@ -284,71 +279,6 @@ fn computed(entry: &Entry, arguments: &[Vec<f64>]) -> Option<Vec<f64>> {
     Some(result.into_iter().map(f64::from).collect())
 }
 
-/// The numbers after a number, or before it, on the level of that number: a relation between
-/// numbers, as data. `above x` is what is larger than `x`, so `(x :: Num) -> above x` is the
-/// type of the functions that give more than they are given. Unlike the arithmetic it takes a
-/// number on any level, so that it can be written in a type.
-#[derive(Debug)]
-struct Beyond {
-    name: &'static str,
-    after: bool,
-}
-
-/// `above` and `below`, by name.
-const BOUNDS: [Beyond; 2] = [
-    Beyond {
-        name: "above",
-        after: true,
-    },
-    Beyond {
-        name: "below",
-        after: false,
-    },
-];
-
-impl Operation for Beyond {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn apply(&self, arguments: &[Data]) -> Result<Data, DataError> {
-        Ok(arguments
-            .first()
-            .map_or_else(Data::nothing, |of| of.beyond(self.after)))
-    }
-
-    /// Only a number has numbers after it.
-    fn takes_all(&self, arguments: &[Data]) -> Result<bool, DataError> {
-        match arguments.first() {
-            Some(of) => of.within(&a_number_on_any_level()),
-            None => Ok(false),
-        }
-    }
-}
-
-fn a_number_on_any_level() -> Data {
-    Data::atoms(Atoms::leaves(LeafSet::kinds_on_every_level(&NUMBER)))
-}
-
-/// The function a program applies for a bound: on one number.
-fn bound(bound: &'static Beyond) -> Value {
-    let operation = Program::Operate {
-        operator: Operator(Arc::new(Beyond {
-            name: bound.name,
-            after: bound.after,
-        })),
-        level: 0,
-        arguments: vec![Program::Variable(0)],
-    };
-    let function = Program::Lambda {
-        parameter: Written(PARAMETERS[0].into()),
-        domain: Arc::new(Program::Constant(a_number_on_any_level())),
-        body: Arc::new(operation),
-    };
-    let made = run(&function, &[]).expect("a function of constants runs");
-    made.value
-}
-
 /// The function a program applies for an entry: one parameter per argument, each any vector
 /// of numbers, around the entry's operation.
 fn function(entry: &'static Entry) -> Value {
@@ -379,26 +309,8 @@ fn functions(entries: &'static [Entry]) -> Vec<(String, Value)> {
 }
 
 static OPERATOR_FUNCTIONS: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| functions(OPERATORS));
-static MATH_FUNCTIONS: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    let bounds = BOUNDS.iter().map(|of| (of.name.to_owned(), bound(of)));
-    functions(MATH_INTRINSICS)
-        .into_iter()
-        .chain(bounds)
-        .collect()
-});
 
 /// The core operators on `Num`, `add`, `sub`, `mul`, `div` and `neg`, each by its name.
 pub fn operators() -> Vec<(String, Value)> {
     OPERATOR_FUNCTIONS.clone()
-}
-
-/// The native math intrinsics, which `modules/math.nf` reads with `native use math;`.
-pub fn math_module() -> NativeModule {
-    NativeModule {
-        name: MATH_NAME.to_owned(),
-        members: MATH_FUNCTIONS
-            .iter()
-            .map(|(name, function)| (name.clone(), Member::Value(function.clone())))
-            .collect(),
-    }
 }

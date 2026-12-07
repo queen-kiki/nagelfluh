@@ -123,6 +123,7 @@ impl Writer<'_> {
             Name::Anything => return "Any".to_owned(),
             Name::Atom => return "Atom".to_owned(),
             Name::AtomOn(level) => return format!("Atom@{level}"),
+            Name::Univ(level) => return format!("Univ {level}"),
             Name::Recursive(variable, description) => {
                 let name = self.name(*variable);
                 return deep(|| format!("μ {name}. {}", self.data(description)));
@@ -264,7 +265,7 @@ impl Writer<'_> {
     fn in_brackets(&mut self, content: &Data) -> String {
         let named = matches!(
             content.known_as(),
-            Name::Anything | Name::Atom | Name::AtomOn(_)
+            Name::Anything | Name::Atom | Name::AtomOn(_) | Name::Univ(_)
         );
         let unit = content.alternatives().iter().all(Vec::is_empty) && !content.is_nothing();
         let one_part = match content.alternatives().first().map(Vec::as_slice) {

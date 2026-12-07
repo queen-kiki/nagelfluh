@@ -1,5 +1,5 @@
-//! A session: a host, a loaded file and ephemeral lines written after it, read as one file whose
-//! `provide` is what is asked about (`text.rs`). The loaded file's statements are committed;
+//! A session: a host, a loaded file and ephemeral lines written after it, read as one term that
+//! ends in what is asked about (`text.rs`). The loaded file's statements are committed;
 //! the lines are ephemeral: a line replaces the earlier one of its name, never one of the
 //! file's, and when the file comes to define a name a line has, the file's stays. A line that
 //! no longer checks after a change before it is stale: it is kept, left out of the file, and
@@ -340,7 +340,14 @@ impl Session {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
-        let answer = answer::answer(source, &self.environment, &self.host, Asked::Checks, stop)?;
+        let answer = answer::answer(
+            source,
+            answer::Written::File,
+            &self.environment,
+            &self.host,
+            Asked::Checks,
+            stop,
+        )?;
         if answer.parsed.as_ref().is_some_and(|p| !p.givens.is_empty()) {
             return Err(SessionError::HasGivens {
                 path: path.to_path_buf(),
@@ -359,6 +366,7 @@ impl Session {
         let source = source.to_owned();
         Ok(answer::answer(
             source,
+            answer::Written::Term,
             &self.environment,
             &self.host,
             asked,

@@ -1,6 +1,7 @@
 //! Where the parts of a file are written, from its syntax tree alone: what an editor rewrites
-//! and shows. Each `use`, each definition (its name, value and whole statement), each argument
-//! of an application, the `provide`; a function's parameters and its inside. `uses_of` finds every use a definition's name reaches. Neither resolves names or
+//! and shows. Each `mod` and `use`, each definition and given (its name, value and whole
+//! statement), each argument of an application; a function's parameters and its inside. `uses_of` finds
+//! every use a definition's name reaches. Neither resolves names or
 //! checks, so both work on a file that does not check; on a file that does not parse they see
 //! what the grammar's recovery keeps (`grammar::file_grammar`). Knows the syntax tree and the
 //! tokens; nothing of programs. Over 300 lines: one walk over the syntax tree for the outline
@@ -10,7 +11,7 @@ use chumsky::prelude::*;
 
 use super::{
     SyntaxError,
-    grammar::{self, Ast, Qualifier, Span, Statement},
+    grammar::{self, Ast, Qualifier, Span, Statement, StatementKind},
     input,
     lex::{self, Token},
     syntax_errors,
@@ -21,35 +22,31 @@ use super::{
 pub struct Outline {
     pub uses: Vec<OutlineUse>,
     pub definitions: Vec<OutlineDefinition>,
-    pub provided: Option<OutlineProvide>,
     pub errors: Vec<SyntaxError>,
 }
 
-/// `use name;`, or `native use name;`.
+/// `mod name;`, `native mod name;`, `use a.b;` or `use e.*;`: the name it binds (none for
+/// `use e.*`), its kind, and where.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineUse {
     pub name: String,
+    pub kind: StatementKind,
     /// Whether it is the module's native side that is used.
     pub native: bool,
     pub name_span: Span,
     pub statement_span: Span,
 }
 
-/// `name = value;`: the name, the value and the statement from the name to its semicolon.
+/// `def name :: T = value;`, `let name = value;` inside a function, or `given name :: T;`: the
+/// name, the value (of a given, its type) and the statement to its semicolon.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineDefinition {
     pub name: String,
+    pub kind: StatementKind,
     pub name_span: Span,
     pub statement_span: Span,
     pub value: OutlineValue,
     pub qualifier: Qualifier,
-}
-
-/// `provide value;`, the whole statement and its value.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OutlineProvide {
-    pub statement_span: Span,
-    pub value: OutlineValue,
 }
 
 /// A value as written: its span; the application it is, when it is one application of a name
@@ -66,14 +63,10 @@ pub struct OutlineValue {
 /// A name, or a module's member `m.f`, applied to arguments written one after another.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
-    /// The name of what is applied: as written (`clamp`, `sdf.box`), or the environment's name
-    /// of an operator (`add` for `+`).
+    /// The name of what is applied, as written (`clamp`, `sdf.box`).
     pub head: String,
     pub head_span: Span,
-    /// An operator as written (`+`); none for a name applied.
-    pub symbol: Option<String>,
-    /// Where the program places the application: from the head to the last argument, or the
-    /// operator alone.
+    /// Where the program places the application: from the head to the last argument.
     pub span: Span,
     pub arguments: Vec<Argument>,
 }
@@ -128,21 +121,18 @@ pub fn outline(source: &str) -> Outline {
     };
     let writer = Writer { source };
     for statement in &file.statements {
-        match &statement.value {
-            Ast::Use(name, span, native) => outline.uses.push(OutlineUse {
-                name: (*name).to_owned(),
-                native: *native,
-                name_span: span.clone(),
-                statement_span: statement.whole.clone(),
-            }),
+        match statement.kind {
+            StatementKind::Mod | StatementKind::Use | StatementKind::UseAll => {
+                outline.uses.push(OutlineUse {
+                    name: statement.name.to_owned(),
+                    kind: statement.kind,
+                    native: matches!(statement.value, Ast::Module(_, _, true)),
+                    name_span: statement.span.clone(),
+                    statement_span: statement.whole.clone(),
+                });
+            }
             _ => outline.definitions.push(writer.definition(statement)),
         }
-    }
-    if let Some(provided) = &file.provided {
-        outline.provided = Some(OutlineProvide {
-            statement_span: provided.whole.clone(),
-            value: writer.value(&provided.term, provided.span.clone()),
-        });
     }
     outline
 }
@@ -154,11 +144,16 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     fn definition(&self, statement: &Statement) -> OutlineDefinition {
+        let value = match (statement.kind, statement.type_of.as_deref()) {
+            (StatementKind::Given, Some(type_of)) => type_of,
+            _ => &statement.value,
+        };
         OutlineDefinition {
             name: statement.name.to_owned(),
+            kind: statement.kind,
             name_span: statement.span.clone(),
             statement_span: statement.whole.clone(),
-            value: self.value(&statement.value, statement.value_span.clone()),
+            value: self.value(value, statement.value_span.clone()),
             qualifier: statement.qualifier,
         }
     }
@@ -167,20 +162,17 @@ impl Writer<'_> {
         let mut reads = Vec::new();
         free_names(ast, &mut Vec::new(), &mut reads);
         OutlineValue {
-            call: self.call(ast, &span),
+            call: self.call(ast),
             function: self.function(ast, &span),
             reads,
             span,
         }
     }
 
-    /// The call `ast`, written at `span`, is: a name or `m.f` applied to arguments one after
-    /// another, or an operator on its operands. An argument's span runs from the end of what is
-    /// before it to the end of its application, trimmed.
-    fn call(&self, ast: &Ast, span: &Span) -> Option<Call> {
-        if let Ast::Operator(name, at, operands) = ast {
-            return self.operation(name, at, operands, span);
-        }
+    /// The call `ast` is: a name or `m.f` applied to arguments one after another. An
+    /// argument's span runs from the end of what is before it to the end of its application,
+    /// trimmed.
+    fn call(&self, ast: &Ast) -> Option<Call> {
         let mut applications = Vec::new();
         let mut head = ast;
         while let Ast::Apply(function, argument, span) = head {
@@ -207,32 +199,7 @@ impl Writer<'_> {
             head: self.source[head_span.clone()].to_owned(),
             span: head_span.start..end,
             head_span,
-            symbol: None,
             arguments,
-        })
-    }
-
-    /// The call an operator `name`, written at `at` inside `span`, is: its operands are what is
-    /// written before and after it, or after it alone, inside the brackets around all of it.
-    fn operation(&self, name: &str, at: &Span, operands: &[Ast], span: &Span) -> Option<Call> {
-        let inside = self.unbracketed(span.clone());
-        let spans = match operands.len() {
-            1 => vec![self.trimmed(at.end..inside.end)],
-            2 => vec![
-                self.trimmed(inside.start..at.start),
-                self.trimmed(at.end..inside.end),
-            ],
-            _ => return None,
-        };
-        let arguments = operands.iter().zip(spans);
-        Some(Call {
-            head: name.to_owned(),
-            head_span: at.clone(),
-            symbol: Some(self.source[at.clone()].to_owned()),
-            span: at.clone(),
-            arguments: arguments
-                .map(|(operand, span)| self.argument(operand, span))
-                .collect(),
         })
     }
 
@@ -357,7 +324,7 @@ impl Writer<'_> {
         free_names(ast, &mut Vec::new(), &mut reads);
         Argument {
             form: argument_form(ast),
-            call: self.call(ast, &span).map(Box::new),
+            call: self.call(ast).map(Box::new),
             fields: self.fields(ast),
             reads,
             span,
@@ -410,22 +377,26 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         | Ast::Text(..)
         | Ast::Name(..)
         | Ast::Levelled(..)
+        | Ast::Base(..)
         | Ast::Bare(..)
-        | Ast::Use(..) => Vec::new(),
+        | Ast::Key(..)
+        | Ast::Module(..) => Vec::new(),
+        Ast::Unbox(a, _) | Ast::Univ(a, _) | Ast::Many(a, _) => vec![a],
+        Ast::Fold(a, b, _) | Ast::Ascribed(a, b, _) => vec![a, b],
         Ast::Boxed(a)
         | Ast::Lift(a)
         | Ast::Lower(a)
         | Ast::Mu(_, a, _)
-        | Ast::Given(a, _)
         | Ast::Project(a, _, _)
         | Ast::Get(a, _, _)
         | Ast::Field(_, a, _, _) => vec![a],
         Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
         Ast::Apply(a, b, _) => vec![a, b],
-        Ast::Operator(_, _, parts) | Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => {
-            parts.iter().collect()
+        Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => parts.iter().collect(),
+        Ast::Define(statement, body) => {
+            let type_of = statement.type_of.as_deref().into_iter();
+            type_of.chain([&statement.value, &**body]).collect()
         }
-        Ast::Define(statement, body) => vec![&statement.value, body],
     }
 }
 
@@ -456,6 +427,9 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
         }
         Ast::Mu(name, body, _) => under(name, body, bound, into),
         Ast::Define(statement, body) => {
+            if let Some(type_of) = &statement.type_of {
+                free_names(type_of, bound, into);
+            }
             free_names(&statement.value, bound, into);
             under(statement.name, body, bound, into);
         }
@@ -465,10 +439,11 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
     }
 }
 
-/// Where the top-level definition `name` is written, its name, and every use it reaches, in
-/// order: not a parameter, an inner definition or a later definition of the same name, nor a
-/// label or a lookup after a dot. Empty when no top-level definition has that name. Works on
-/// what the grammar's recovery keeps of a file that does not parse.
+/// Where the first top-level definition `name` is written, its name, and every use it reaches,
+/// in order: every name `name` written after it, inside functions and definitions too, since a
+/// name is all its definitions in scope and none hides another (`scope.rs`); not a label or a
+/// lookup after a dot. Empty when no top-level definition has that name. Works on what the
+/// grammar's recovery keeps of a file that does not parse.
 pub fn uses_of(source: &str, name: &str) -> Vec<Span> {
     let (file, _) = grammar::file_grammar()
         .parse(input(source))
@@ -480,49 +455,24 @@ pub fn uses_of(source: &str, name: &str) -> Vec<Span> {
     let mut found = false;
     for statement in &file.statements {
         if found {
-            reached(&statement.value, name, &mut uses);
-            if statement.name == name {
-                return uses;
+            if let Some(type_of) = &statement.type_of {
+                reached(type_of, name, &mut uses);
             }
-        } else if statement.name == name && !matches!(statement.value, Ast::Use(..)) {
+            reached(&statement.value, name, &mut uses);
+        } else if statement.name == name
+            && matches!(statement.kind, StatementKind::Def | StatementKind::Given)
+        {
             found = true;
             uses.push(statement.span.clone());
         }
     }
-    if let (true, Some(provided)) = (found, &file.provided) {
-        reached(&provided.term, name, &mut uses);
-    }
     uses
 }
 
-/// The uses of `name` in `ast` that are not hidden by a binder of the same name inside it.
+/// Every use of `name` in `ast`.
 fn reached(ast: &Ast, name: &str, into: &mut Vec<Span>) {
     match ast {
         Ast::Name(found, span) if *found == name => into.push(span.clone()),
-        Ast::Lambda {
-            parameter,
-            domain,
-            body,
-            ..
-        } => {
-            if let Some(domain) = domain {
-                reached(domain, name, into);
-            }
-            if *parameter != name {
-                reached(body, name, into);
-            }
-        }
-        Ast::Mu(bound, body, _) => {
-            if *bound != name {
-                reached(body, name, into);
-            }
-        }
-        Ast::Define(statement, body) => {
-            reached(&statement.value, name, into);
-            if statement.name != name {
-                reached(body, name, into);
-            }
-        }
         _ => children(ast)
             .into_iter()
             .for_each(|c| reached(c, name, into)),
@@ -554,7 +504,7 @@ fn names_written(source: &str) -> Vec<(String, Span)> {
             continue;
         };
         // The dot of `μ T.` ends the binder; what follows it is no label.
-        let binder_dot = position > 2 && tokens[position - 3].0 == Token::Mu;
+        let binder_dot = position > 2 && matches!(tokens[position - 3].0, Token::Mu(_));
         let after_dot = position > 0 && tokens[position - 1].0 == Token::Dot && !binder_dot;
         let label = tokens.get(position + 1).map(|(t, _)| t) == Some(&Token::Colon);
         if !after_dot && !label {

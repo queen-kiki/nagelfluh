@@ -10,11 +10,11 @@ pub mod server;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::editor::{EditorGraph, EditorNode, GIVEN, Preview, RESULT, editor_graph};
+use crate::editor::{EditorGraph, EditorNode, GIVEN, Preview, editor_graph};
 use crate::host::Host;
 use crate::parse::{
-    CORE_TYPES, Outline, OutlineDefinition, OutlineFunction, Span, Token, WIDTH, core_environment,
-    outline, print_lines, print_type_lines, with_comments,
+    BASE_TYPES, MAIN, Outline, OutlineDefinition, OutlineFunction, Severity, Span, StatementKind,
+    Token, WIDTH, core_environment, outline, print_lines, print_type_lines, with_comments,
 };
 
 /// A diagnostic at a byte span.
@@ -22,6 +22,7 @@ use crate::parse::{
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
+    pub severity: Severity,
 }
 
 /// Hover text and the span it covers.
@@ -115,13 +116,8 @@ pub struct Document {
 }
 
 const KEYWORDS: &[&str] = &[
-    "use",
-    "native",
-    "given",
-    "provide",
-    "lift",
+    "def", "let", "mod", "use", "native", "given", "lift", "lower", "unbox", "fold", "key", "Univ",
     "private",
-    "intrinsic",
 ];
 
 impl Document {
@@ -152,6 +148,7 @@ impl Document {
             diagnostics.push(Diagnostic {
                 span: error.span(),
                 message: error.to_string(),
+                severity: Severity::Error,
             });
         }
         collect_findings(&graph, &mut diagnostics);
@@ -229,8 +226,8 @@ impl Document {
     }
 
     /// What is at byte `offset`, as lines to show below it: on the name of a definition, the
-    /// definition, else the innermost expression around it. Nothing on the term `provide`
-    /// gives, which `provided` shows.
+    /// definition, else the innermost expression around it. Nothing on the value of `main`,
+    /// which `provided` shows.
     pub fn preview_at(&self, offset: usize) -> Option<PreviewLines> {
         if !self.graph.errors.is_empty() {
             return None;
@@ -238,7 +235,7 @@ impl Document {
         let named = word_at(&self.text, offset)
             .and_then(|(word, span)| Some((span, self.definition_preview(word)?)));
         let (span, text) = named.or_else(|| self.expression_at(offset))?;
-        let provided = self.outline.provided.as_ref().map(|p| &p.value.span);
+        let provided = self.main().map(|main| &main.value.span);
         if provided.is_some_and(|provided| {
             self.text[provided.clone()].trim() == self.text[span.clone()].trim()
         }) {
@@ -253,7 +250,9 @@ impl Document {
 
     /// What the top-level definition `name` is, when the run reached its value.
     fn definition_preview(&self, name: &str) -> Option<String> {
-        let definition = self.outline.definitions.iter().find(|d| d.name == name)?;
+        let definitions = self.outline.definitions.iter();
+        let mut definitions = definitions.filter(|d| d.kind != StatementKind::Given);
+        let definition = definitions.find(|d| d.name == name)?;
         let within = &definition.value.span;
         let (_, preview) = self
             .graph
@@ -279,12 +278,18 @@ impl Document {
         Some((span.clone(), preview_text("", preview, WIDTH)))
     }
 
-    /// What the document provides, when it parses and its `provide` runs.
+    /// The definition of `main`, the file's result by convention.
+    fn main(&self) -> Option<&OutlineDefinition> {
+        let mut mains = self.outline.definitions.iter();
+        mains.rfind(|d| d.name == MAIN)
+    }
+
+    /// What the document's `main` is, when it parses and `main` runs.
     pub fn provided(&self) -> Option<PreviewLines> {
         if !self.graph.errors.is_empty() {
             return None;
         }
-        let statement = &self.outline.provided.as_ref()?.statement_span;
+        let statement = &self.main()?.statement_span;
         let text = preview_text("", self.graph.provided.as_ref()?, WIDTH);
         Some(PreviewLines {
             after: statement.end,
@@ -293,10 +298,21 @@ impl Document {
         })
     }
 
-    /// Definition span of the identifier at byte `offset`.
-    pub fn definition(&self, offset: usize) -> Option<Span> {
-        let (word, _) = word_at(&self.text, offset)?;
-        find_definition(&self.text, &self.outline.definitions, word, offset)
+    /// Where the definitions of the identifier at byte `offset` are written, innermost first:
+    /// a name is every definition of it in scope.
+    pub fn definitions(&self, offset: usize) -> Vec<Span> {
+        let Some((word, _)) = word_at(&self.text, offset) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        find_definitions(
+            &self.text,
+            &self.outline.definitions,
+            word,
+            offset,
+            &mut found,
+        );
+        found
     }
 
     /// Document symbols: top-level definitions and `provide`.
@@ -315,22 +331,6 @@ impl Document {
                 },
                 span: def.statement_span.clone(),
                 name_span: def.name_span.clone(),
-            });
-        }
-        if let Some(provided) = &self.outline.provided {
-            let detail = self
-                .graph
-                .nodes
-                .iter()
-                .find(|n| n.key == RESULT)
-                .map(|n| n.ty.clone())
-                .unwrap_or_default();
-            out.push(Symbol {
-                name: "provide".to_owned(),
-                detail,
-                kind: SymbolKind::Provides,
-                span: provided.statement_span.clone(),
-                name_span: provided.value.span.clone(),
             });
         }
         out
@@ -360,12 +360,20 @@ impl Document {
                 });
             }
         }
-        for name in core_environment().keys() {
+        for name in BASE_TYPES {
+            if seen.insert((*name).to_owned()) {
+                out.push(Completion {
+                    label: (*name).to_owned(),
+                    kind: CompletionKind::BaseType,
+                    detail: "builtin".to_owned(),
+                });
+            }
+        }
+        for (name, value) in core_environment() {
             if seen.insert(name.clone()) {
-                let kind = if CORE_TYPES.contains(&name.as_str()) {
-                    CompletionKind::BaseType
-                } else {
-                    CompletionKind::Function
+                let kind = match value {
+                    nagelfluh_core::value::Value::Data { .. } => CompletionKind::BaseType,
+                    _ => CompletionKind::Function,
                 };
                 out.push(Completion {
                     label: name.clone(),
@@ -470,18 +478,22 @@ fn highlights(text: &str, name: impl Fn(&str) -> Option<TokenKind>) -> Vec<Highl
         let kind = match tok {
             Token::Comment(_) => TokenKind::Comment,
             Token::Lift
+            | Token::Lower
+            | Token::Mu(_)
+            | Token::Unbox
+            | Token::Fold
+            | Token::Key
+            | Token::Univ
             | Token::Given
-            | Token::Provide
+            | Token::Def
+            | Token::Let
+            | Token::Mod
             | Token::Use
             | Token::Native
-            | Token::Private
-            | Token::Intrinsic => TokenKind::Keyword,
+            | Token::Private => TokenKind::Keyword,
             Token::Number(_) => TokenKind::Number,
             Token::Text(_) => TokenKind::Text,
-            Token::Plus
-            | Token::Minus
-            | Token::Star
-            | Token::Slash
+            Token::Star
             | Token::Assign
             | Token::FatArrow
             | Token::Arrow
@@ -490,7 +502,7 @@ fn highlights(text: &str, name: impl Fn(&str) -> Option<TokenKind>) -> Vec<Highl
             | Token::Bang
             | Token::At
             | Token::Hash => TokenKind::Operator,
-            Token::Name(found) if CORE_TYPES.contains(&found) => TokenKind::BaseType,
+            Token::Base(_) => TokenKind::BaseType,
             Token::Name(found) => match name(found) {
                 Some(kind) => kind,
                 None => continue,
@@ -503,11 +515,19 @@ fn highlights(text: &str, name: impl Fn(&str) -> Option<TokenKind>) -> Vec<Highl
 }
 
 fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
+    for (span, message) in &graph.warnings {
+        out.push(Diagnostic {
+            span: span.clone(),
+            message: message.clone(),
+            severity: Severity::Warning,
+        });
+    }
     for finding in &graph.findings {
         if let Some(span) = &finding.span {
             out.push(Diagnostic {
                 span: span.clone(),
                 message: finding.message.clone(),
+                severity: finding.severity,
             });
         }
     }
@@ -517,6 +537,7 @@ fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
                 out.push(Diagnostic {
                     span: span.clone(),
                     message: finding.message.clone(),
+                    severity: finding.severity,
                 });
             }
         }
@@ -549,9 +570,6 @@ fn collect_node_type(
     types: &mut BTreeMap<String, String>,
     givens: &mut BTreeSet<String>,
 ) {
-    if node.key == RESULT {
-        return;
-    }
     if let Some(label) = node.key.strip_prefix(GIVEN) {
         givens.insert(label.to_owned());
         if !node.ty.is_empty() {
@@ -582,50 +600,47 @@ fn collect_func_parameters(func: &OutlineFunction, out: &mut BTreeSet<String>) {
     }
 }
 
-fn find_definition(
+/// The definitions of `name` in scope at `offset` among `definitions` and inside those of them
+/// whose function `offset` is in, innermost first, into `found`.
+fn find_definitions(
     text: &str,
     definitions: &[OutlineDefinition],
     name: &str,
     offset: usize,
-) -> Option<Span> {
-    // Check inner functions enclosing `offset` first for innermost shadowing.
+    found: &mut Vec<Span>,
+) {
     for def in definitions {
         if def.statement_span.start <= offset
             && offset <= def.statement_span.end
             && let Some(func) = &def.value.function
-            && let Some(found) = find_in_function(text, func, &def.value.span, name, offset)
         {
-            return Some(found);
+            find_in_function(text, func, &def.value.span, name, offset, found);
         }
     }
-    definitions
-        .iter()
-        .find(|d| d.name == name)
-        .map(|d| d.name_span.clone())
+    let here = definitions.iter().filter(|d| d.name == name);
+    found.extend(here.map(|d| d.name_span.clone()));
 }
 
+/// The definitions of `name` that the function `func`, written at `func_span`, binds around
+/// `offset`: its parameters, and those inside it.
 fn find_in_function(
     text: &str,
     func: &OutlineFunction,
     func_span: &Span,
     name: &str,
     offset: usize,
-) -> Option<Span> {
-    if let Some(found) = find_definition(text, &func.definitions, name, offset) {
-        return Some(found);
+    found: &mut Vec<Span>,
+) {
+    find_definitions(text, &func.definitions, name, offset, found);
+    if let Some(nested) = &func.result.function {
+        find_in_function(text, nested, &func.result.span, name, offset, found);
     }
-    if let Some(nested) = &func.result.function
-        && let Some(found) = find_in_function(text, nested, &func.result.span, name, offset)
+    if func.parameters.iter().any(|p| p.name == name)
+        && let Some(slice) = text.get(func_span.clone())
+        && let Some(at) = crate::parse::written_as(slice, name).into_iter().next()
     {
-        return Some(found);
+        found.push(func_span.start + at.start..func_span.start + at.end);
     }
-    if func.parameters.iter().any(|p| p.name == name) {
-        let slice = text.get(func_span.clone())?;
-        if let Some(at) = crate::parse::written_as(slice, name).into_iter().next() {
-            return Some(func_span.start + at.start..func_span.start + at.end);
-        }
-    }
-    None
 }
 
 fn is_ident(b: u8) -> bool {

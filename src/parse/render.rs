@@ -8,7 +8,7 @@ use nagelfluh_core::{
     run::Seen,
 };
 
-use super::{Parsed, Span, SyntaxError, print_cut_with, print_type_with};
+use super::{Parsed, Span, SyntaxError, Warning, print_cut_with, print_type_with};
 
 /// The most characters of a value a message shows; a longer one is cut.
 const MAX_SHOWN: usize = 80;
@@ -18,19 +18,21 @@ const MAX_SHOWN: usize = 80;
 pub enum Severity {
     /// Something is dropped, or may be nothing: a type error.
     Error,
+    /// Nothing is dropped, but what is written does nothing or may not be what is meant.
+    Warning,
 }
 
-/// Every kind of finding is an error.
+/// A drop is an error; what does nothing is a warning.
 pub fn severity(kind: FindingKind) -> Severity {
     match kind {
         FindingKind::ArgumentDropped
         | FindingKind::ResultDropped
         | FindingKind::DoesNotFit
-        | FindingKind::NotAFunction
         | FindingKind::NotData
         | FindingKind::NoSuchBox
         | FindingKind::Nothing
         | FindingKind::PastTheEnd => Severity::Error,
+        FindingKind::AppliesConstant => Severity::Warning,
     }
 }
 
@@ -82,7 +84,7 @@ fn words(kind: FindingKind) -> &'static str {
         FindingKind::ArgumentDropped => "argument dropped",
         FindingKind::ResultDropped => "result dropped",
         FindingKind::DoesNotFit => "does not fit",
-        FindingKind::NotAFunction => "not a function",
+        FindingKind::AppliesConstant => "applies a constant",
         FindingKind::NotData => "not data",
         FindingKind::NoSuchBox => "no such box",
         FindingKind::PastTheEnd => "past the end",
@@ -116,6 +118,7 @@ pub fn render_findings_with(
         let names = seen.map_or_else(Names::default, |seen| parsed.names_at(finding.place, seen));
         let kind = match severity(finding.kind) {
             Severity::Error => ReportKind::Error,
+            Severity::Warning => ReportKind::Warning,
         };
         let span = finding
             .place
@@ -127,6 +130,14 @@ pub fn render_findings_with(
             message_with(finding.kind, finding.misfit.as_ref(), ran, &names),
         )
     });
+    render(source, reports)
+}
+
+/// `warnings` of a program parsed from `source`, each where it is.
+pub fn render_warnings(source: &str, warnings: &[Warning]) -> String {
+    let reports = warnings
+        .iter()
+        .map(|warning| (ReportKind::Warning, warning.span.clone(), warning.message()));
     render(source, reports)
 }
 

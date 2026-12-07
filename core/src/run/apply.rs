@@ -1,7 +1,10 @@
 //! Application [24.14] to [24.24]. A function runs on the part of the argument that
-//! fits its domain; alternatives each apply; nothing applied is nothing; a pair of functions
-//! is not a function. A function given nothing gives nothing, and given what may be nothing,
-//! what may be nothing. Some function of a type gives something of the type its type gives.
+//! fits its domain; alternatives each apply; nothing applied is nothing. Each part of a pair is
+//! given the whole argument, `(f, g) z = (f z, g z)`: the argument is not cut. Data and a box,
+//! labelled or not, are constants: applied, each gives itself, or nothing when the argument is
+//! nothing, so that what fails stays failed. A function given nothing gives nothing, and given
+//! what may be nothing, what may be nothing. Some function of a type gives something of the type
+//! its type gives.
 
 use super::{EvalError, Runner};
 use crate::{
@@ -16,10 +19,20 @@ impl Runner {
         function: &Value,
         argument: &Value,
     ) -> Result<Value, EvalError> {
-        if function.has_more_than_functions()? && !argument.is_absent()? {
-            self.found(FindingKind::NotAFunction, None);
+        if !function.takes_arguments() && !function.is_absent()? && !argument.is_absent()? {
+            self.found(FindingKind::AppliesConstant, None);
         }
-        // What holds no function takes no argument: that is said once, above.
+        self.applied_parts(function, argument)
+    }
+
+    /// `function argument`, each part of a pair given the whole argument, with what each part
+    /// drops recorded.
+    fn applied_parts(&mut self, function: &Value, argument: &Value) -> Result<Value, EvalError> {
+        if let Value::Pair(first, second) = function {
+            let first = self.applied_parts(first, argument)?;
+            let second = self.applied_parts(second, argument)?;
+            return Ok(first.tuple(second)?);
+        }
         if function.has_function() {
             self.argument_met(function, argument)?;
         }
@@ -56,11 +69,11 @@ impl Runner {
                 Ok(first.sum(self.apply(second, argument)?))
             }
             Value::Maybe(inside) => Ok(self.apply(inside, argument)?.or_nothing()),
-            Value::Data { known, .. } => Ok(Value::Data {
-                data: crate::data::Data::nothing(),
-                known: *known,
-            }),
-            Value::Pair(..) | Value::Box { .. } => Ok(Value::nothing()),
+            Value::Pair(first, second) => {
+                let first = self.apply(first, argument)?;
+                Ok(first.tuple(self.apply(second, argument)?)?)
+            }
+            Value::Data { .. } | Value::Box { .. } => constant(function, argument),
         }
     }
 
@@ -184,4 +197,16 @@ impl Runner {
             other => self.run_function(other, parameter),
         }
     }
+}
+
+/// A constant applied to `argument`: itself, nothing when the argument is nothing, and what may
+/// be nothing when it may be.
+fn constant(constant: &Value, argument: &Value) -> Result<Value, EvalError> {
+    if argument.is_absent()? {
+        return Ok(Value::nothing());
+    }
+    Ok(match argument.is_present()? {
+        true => constant.clone(),
+        false => constant.clone().or_nothing(),
+    })
 }

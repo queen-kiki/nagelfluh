@@ -10,18 +10,19 @@
 //! to parse.
 
 mod format;
-mod givens;
 mod grammar;
 pub mod key;
 mod layout;
 mod lex;
-mod names;
 mod outline;
 mod print;
 pub mod record;
 mod render;
 mod resolve;
+mod root;
+mod scope;
 mod supply;
+mod warnings;
 
 use std::collections::BTreeMap;
 
@@ -34,22 +35,21 @@ use chumsky::{
 use nagelfluh_core::{
     data::{Data, Kind, Names},
     program::{Place, Program},
-    run::{EvalError, Seen, run},
+    run::{Seen, run},
     value::Value,
 };
 
 use crate::{
     host::{Host, ModuleError},
-    modules::{arithmetic, counting},
+    modules::counting,
 };
 
 pub use format::{WIDTH, format_file, format_term};
-pub use grammar::{BINARY, Level, NEGATION, Qualifier, Span};
+pub use grammar::{Level, Qualifier, Span, StatementKind};
 pub(crate) use lex::{Token, with_comments};
-pub use names::Scopes;
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineParameter,
-    OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
+    OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
 };
 pub use print::{
     print, print_cut, print_cut_with, print_lines, print_type, print_type_lines, print_type_with,
@@ -57,18 +57,19 @@ pub use print::{
 };
 pub use render::{
     Ran, Severity, message, message_with, render_errors, render_findings, render_findings_with,
-    severity,
+    render_warnings, severity,
 };
+pub use scope::Scopes;
 pub use supply::{
     Supply, SupplyError, check_seen_parsed_until, evaluate_parsed, evaluate_seen, evaluate_until,
 };
+pub use warnings::{Warning, WarningKind, warnings};
 
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Value>;
 
-/// The environment of the core: the base types `Num`, `Int` and `Text` on level 1, `Any`,
-/// `Atom` and `NatTree`, `nat`, and the functions of the operators. Built once per process, so
-/// every program's `add` is one function.
+/// The environment of the core: `NatTree` and `nat`. Built once per process, so every
+/// program's `nat` is one function. The base types are keywords.
 pub fn core_environment() -> Environment {
     CORE.clone()
 }
@@ -76,29 +77,23 @@ pub fn core_environment() -> Environment {
 static CORE: std::sync::LazyLock<Environment> = std::sync::LazyLock::new(core);
 
 fn core() -> Environment {
-    let types = CORE_TYPES
-        .iter()
-        .filter_map(|name| Some(((*name).to_owned(), Value::known(core_type(name, None)?))));
+    let nat_tree = (
+        counting::NAT_TREE.to_owned(),
+        Value::known(counting::nat_tree()),
+    );
     let nat = (counting::NAT.to_owned(), counting::nat());
-    types.chain(arithmetic::operators()).chain([nat]).collect()
+    [nat_tree, nat].into_iter().collect()
 }
 
 /// `Any`, made once: every use of it is the same data.
 pub(crate) static ANY: std::sync::LazyLock<Data> =
     std::sync::LazyLock::new(|| Data::anything().expect("Any is a type"));
 
-/// The names of the core that are types.
-pub const CORE_TYPES: &[&str] = &["Num", "Int", "Text", "Any", "Atom", counting::NAT_TREE];
+/// The base types, which are keywords.
+pub const BASE_TYPES: &[&str] = &["Num", "Int", "Text", "Atom", "Any"];
 
-/// The names of the formers that are written as applications: `unbox a` and `fold f a`.
-pub const UNBOX: &str = "unbox";
-pub const FOLD: &str = "fold";
-
-/// The name of the former `T*` is written with as an operator.
-pub const REPETITION: &str = "many";
-
-/// The core's type `name`: as it is without a level, or written `name@level`, which the base
-/// types and `Atom` have [6.13], [10.3]. `None` for another name, and for `Any@n`.
+/// The core's base type `name`: as it is without a level, or written `name@level`, which the
+/// base types and `Atom` have [6.13], [10.3]. `None` for `Any@n`.
 pub fn core_type(name: &str, level: Option<Level>) -> Option<Data> {
     let base_type = |kinds: &[Kind]| Some(Data::kinds(kinds, level.unwrap_or(1)));
     match (name, level) {
@@ -108,13 +103,11 @@ pub fn core_type(name: &str, level: Option<Level>) -> Option<Data> {
         ("Atom", None) => Data::atom().ok(),
         ("Atom", Some(level)) => Data::atom_on(level).ok(),
         ("Any", None) => Some(ANY.clone()),
-        (counting::NAT_TREE, None) => Some(counting::nat_tree()),
         _ => None,
     }
 }
 
-/// A field of the record of a program's givens: its label, its type, and where it is first
-/// written (`givens.rs`).
+/// A given of a file: its name, its type, and where the name is written (`root.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Given {
     pub label: String,
@@ -123,8 +116,8 @@ pub struct Given {
 }
 
 /// A parsed program. Its free variables are what it reads from around it, the last read
-/// outermost; place `p` is written at `places[p]`. With givens it is a function of the record
-/// of them.
+/// outermost; place `p` is written at `places[p]`. Of a file, the program is its root, which
+/// with givens ends in the function of the first (`root.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub program: Program,
@@ -135,6 +128,9 @@ pub struct Parsed {
     /// What the program reads from around it, in the order first read: the modules it uses
     /// and the values of its environment that are not plain data.
     pub read: Vec<Value>,
+    /// What resolving found that does nothing or may not be meant; the joins of definitions
+    /// are judged after a check (`warnings`).
+    pub warnings: Vec<Warning>,
 }
 
 impl Parsed {
@@ -151,7 +147,7 @@ impl Parsed {
 
     /// The names in scope where the program gives its result: after its definitions.
     pub fn result_names(&self, seen: &Seen) -> Names {
-        let mut program = self.body();
+        let mut program = &self.program;
         let mut last = None;
         while let Program::Define { value, body, .. } = program {
             if let Program::At(place, _) = value.as_ref() {
@@ -162,37 +158,10 @@ impl Parsed {
         last.map_or_else(Names::default, |place| self.scopes.names_after(place, seen))
     }
 
-    /// What is run: the program, or with givens the body of the function it is, whose
-    /// parameter, the record of the givens, is the innermost input.
-    pub fn body(&self) -> &Program {
-        let mut program = &self.program;
-        if self.givens.is_empty() {
-            return program;
-        }
-        loop {
-            match program {
-                Program::At(_, inside) => program = inside,
-                Program::Lambda { body, .. } => return body,
-                other => return other,
-            }
-        }
-    }
-
     /// Where `place` is written.
     pub fn span(&self, place: Place) -> Option<Span> {
         self.places.get(place.0 as usize).cloned()
     }
-}
-
-/// What a line at a prompt is.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Line {
-    /// `name = value;`, to stay for later lines.
-    Definition {
-        name: String,
-        value: Parsed,
-    },
-    Term(Parsed),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -224,34 +193,12 @@ pub enum SyntaxError {
         span: Span,
         error: Box<ModuleError>,
     },
-    #[error("given {label} has another type than where it is first given")]
-    GivenConflict {
-        label: String,
-        span: Span,
-        first: Span,
-    },
-    #[error("{name} is defined twice")]
-    DefinedTwice {
-        name: String,
-        span: Span,
-        first: Span,
-    },
+    #[error("the labels of this are not known where it is used")]
+    UnknownLabels { span: Span },
+    #[error("no attribute {name}")]
+    UnknownAttribute { name: String, span: Span },
     #[error("{name} has no levels; Num, Int, Text and Atom do")]
     NoLevels { name: String, span: Span },
-    #[error("{name} is a former: {takes}")]
-    FormerAlone {
-        name: String,
-        takes: &'static str,
-        span: Span,
-    },
-    #[error("type of the given: {error}")]
-    GivenType { span: Span, error: EvalError },
-    #[error("no provide")]
-    NoProvide { span: Span },
-    #[error("given in the type of a given")]
-    GivenInGivenType { span: Span },
-    #[error("given without a label")]
-    UnlabelledGiven { span: Span },
     /// A name that is not defined, and why, as the host's owner says (`Host::set_absent`).
     #[error("{why}")]
     Absent {
@@ -269,14 +216,9 @@ impl SyntaxError {
             | SyntaxError::Unbound { span, .. }
             | SyntaxError::UnknownModule { span, .. }
             | SyntaxError::Module { span, .. }
-            | SyntaxError::GivenConflict { span, .. }
-            | SyntaxError::DefinedTwice { span, .. }
+            | SyntaxError::UnknownLabels { span }
+            | SyntaxError::UnknownAttribute { span, .. }
             | SyntaxError::NoLevels { span, .. }
-            | SyntaxError::FormerAlone { span, .. }
-            | SyntaxError::GivenType { span, .. }
-            | SyntaxError::NoProvide { span }
-            | SyntaxError::GivenInGivenType { span }
-            | SyntaxError::UnlabelledGiven { span }
             | SyntaxError::Absent { span, .. } => span.clone(),
         }
     }
@@ -291,8 +233,55 @@ pub fn parse_term(source: &str, environment: &Environment) -> Result<Parsed, Vec
     resolved(Vec::new(), ast, environment, None)
 }
 
-/// A file: `use` lines, definitions, each name once among both, then `provide` and the term it
-/// provides. `host` gives the modules it uses.
+/// A term of the native module `module`, whose `key` is the module's (`key::native`).
+pub fn parse_native_term(
+    source: &str,
+    environment: &Environment,
+    module: &str,
+) -> Result<Parsed, Vec<SyntaxError>> {
+    let ast = grammar::term_grammar()
+        .parse(input(source))
+        .into_result()
+        .map_err(syntax_errors)?;
+    let (parsed, errors) = parsed_sealed(Vec::new(), ast, environment, None, key::native(module));
+    match errors.is_empty() {
+        true => Ok(parsed),
+        false => Err(errors),
+    }
+}
+
+/// A term, which may start with statements, whose modules `host` gives; with every error.
+pub fn parse_term_hosted(
+    source: &str,
+    environment: &Environment,
+    host: &Host,
+) -> (Option<Parsed>, Vec<SyntaxError>) {
+    let (ast, errors) = grammar::term_grammar()
+        .parse(input(source))
+        .into_output_errors();
+    let mut errors = syntax_errors(errors);
+    let Some(ast) = ast else {
+        return (None, errors);
+    };
+    let (parsed, more) = parsed(Vec::new(), ast, environment, Some(host));
+    errors.extend(more);
+    (Some(parsed), errors)
+}
+
+/// The name a line binds and what kind of statement it is, when it is one statement of a
+/// term, `let`, `mod` or `use`.
+pub fn statement_of_line(source: &str) -> Option<(String, StatementKind)> {
+    let line = grammar::line_grammar()
+        .parse(input(source))
+        .into_result()
+        .ok()?;
+    match line {
+        grammar::Line::Statement(statement) => Some((statement.name.to_owned(), statement.kind)),
+        grammar::Line::Term => None,
+    }
+}
+
+/// A file, its modules given by `host`: the root of its items (`root.rs`).
 pub fn parse_file(
     source: &str,
     environment: &Environment,
@@ -302,23 +291,16 @@ pub fn parse_file(
         .parse(input(source))
         .into_result()
         .map_err(syntax_errors)?;
-    let mut errors = defined_twice(&file.statements);
-    let Some(provided) = file.provided else {
-        errors.push(SyntaxError::NoProvide {
-            span: source.len()..source.len(),
-        });
-        return Err(errors);
-    };
-    match resolved(file.statements, provided.term, environment, Some(host)) {
-        Ok(parsed) if errors.is_empty() => Ok(parsed),
-        Ok(_) => Err(errors),
-        Err(more) => Err(errors.into_iter().chain(more).collect()),
+    let (parsed, errors) = file_parsed(file, environment, host);
+    match errors.is_empty() {
+        true => Ok(parsed),
+        false => Err(errors),
     }
 }
 
 /// `parse_file` going on past its errors, for an editor: the program as far as the grammar's
-/// recovery keeps it, a name not bound, a value that did not parse and a missing `provide`
-/// each `!`, and every error. `None` when the grammar keeps nothing of the file.
+/// recovery keeps it, a name not bound and a value that did not parse each `!`, and every
+/// error. `None` when the grammar keeps nothing of the file.
 pub fn parse_file_recovering(
     source: &str,
     environment: &Environment,
@@ -331,114 +313,179 @@ pub fn parse_file_recovering(
     let Some(file) = file else {
         return (None, errors);
     };
-    errors.extend(defined_twice(&file.statements));
-    let provided = match file.provided {
-        Some(provided) => provided.term,
-        None => {
-            errors.push(SyntaxError::NoProvide {
-                span: source.len()..source.len(),
-            });
-            grammar::Ast::Sum(Vec::new())
-        }
-    };
-    let (parsed, more) = parsed(file.statements, provided, environment, Some(host));
+    let (parsed, more) = file_parsed(file, environment, host);
     errors.extend(more);
     (Some(parsed), errors)
 }
 
-/// A line at a prompt: one definition, or a term.
-pub fn parse_line(source: &str, environment: &Environment) -> Result<Line, Vec<SyntaxError>> {
-    let line = grammar::line_grammar()
-        .parse(input(source))
-        .into_result()
-        .map_err(syntax_errors)?;
-    match line {
-        grammar::Line::Definition(statement) => Ok(Line::Definition {
-            name: statement.name.to_owned(),
-            value: resolved(Vec::new(), statement.value, environment, None)?,
-        }),
-        grammar::Line::Term(ast) => Ok(Line::Term(resolved(Vec::new(), ast, environment, None)?)),
-    }
-}
+/// The attribute that leaves out the standard library's prelude.
+const NO_STD: &str = "no_std";
 
-/// A second top-level definition of a name is an error at the second.
-fn defined_twice(statements: &[grammar::Statement]) -> Vec<SyntaxError> {
-    let mut first: BTreeMap<&str, &Span> = BTreeMap::new();
+/// The module of the standard library, and its prelude, which every file uses unless it says
+/// `#![no_std]`, when the host serves it.
+const STD: &str = "std";
+const PRELUDE: &str = "prelude";
+
+/// A file parsed: `private mod std; use std.prelude.*;` first unless it says `#![no_std]` or
+/// the host has no standard library, then its items, as its root; the givens' types read off
+/// it. With every error.
+fn file_parsed(
+    file: grammar::File<'_>,
+    environment: &Environment,
+    host: &Host,
+) -> (Parsed, Vec<SyntaxError>) {
     let mut errors = Vec::new();
-    for statement in statements {
-        match first.get(statement.name) {
-            Some(span) => errors.push(SyntaxError::DefinedTwice {
-                name: statement.name.to_owned(),
-                span: statement.span.clone(),
-                first: (*span).clone(),
-            }),
-            None => {
-                first.insert(statement.name, &statement.span);
-            }
+    for attribute in &file.attributes {
+        if !(attribute.inner && attribute.name == NO_STD) {
+            errors.push(SyntaxError::UnknownAttribute {
+                name: attribute.name.to_owned(),
+                span: attribute.span.clone(),
+            });
         }
     }
-    errors
+    let no_std = file.attributes.iter().any(|a| a.inner && a.name == NO_STD);
+    let mut statements = Vec::new();
+    if !no_std && host.names().iter().any(|name| name == STD) {
+        statements.extend(prelude());
+    }
+    statements.extend(file.statements);
+    let (root, givens) = root::root(statements);
+    let (mut parsed, more) = parsed(Vec::new(), root, environment, Some(host));
+    errors.extend(more);
+    parsed.givens = given_types(&parsed, &givens);
+    (parsed, errors)
+}
+
+/// `private mod std; use std.prelude.*;`, written nowhere.
+fn prelude() -> [grammar::Statement<'static>; 2] {
+    use grammar::{Ast, Qualifier, Statement, StatementKind};
+    let nowhere = 0..0;
+    let module = Statement {
+        kind: StatementKind::Mod,
+        name: STD,
+        span: nowhere.clone(),
+        type_of: None,
+        value: Ast::Module(STD, nowhere.clone(), false),
+        value_span: nowhere.clone(),
+        whole: nowhere.clone(),
+        qualifier: Qualifier::Private,
+    };
+    let std = Box::new(Ast::Name(STD, nowhere.clone()));
+    let used = Statement {
+        kind: StatementKind::UseAll,
+        name: "",
+        span: nowhere.clone(),
+        type_of: None,
+        value: Ast::Get(std, PRELUDE, nowhere.clone()),
+        value_span: nowhere.clone(),
+        whole: nowhere,
+        qualifier: Qualifier::Public,
+    };
+    [module, used]
 }
 
 fn resolved(
     statements: Vec<grammar::Statement>,
-    provided: grammar::Ast,
+    body: grammar::Ast,
     environment: &Environment,
     host: Option<&Host>,
 ) -> Result<Parsed, Vec<SyntaxError>> {
-    let (parsed, errors) = parsed(statements, provided, environment, host);
+    let (parsed, errors) = parsed(statements, body, environment, host);
     match errors.is_empty() {
         true => Ok(parsed),
         false => Err(errors),
     }
 }
 
-/// `statements`, then the term `provided`, as one program: a function of the record of its
-/// givens when it has any (`givens.rs`), resolved as any function is. With every error.
+/// `statements`, then `body`, as one program, resolved. With every error.
 fn parsed(
     statements: Vec<grammar::Statement>,
-    provided: grammar::Ast,
+    body: grammar::Ast,
     environment: &Environment,
     host: Option<&Host>,
 ) -> (Parsed, Vec<SyntaxError>) {
-    let (ast, fields, mut errors) = givens::as_function(statements, provided);
-    let resolved = resolve::resolve(&ast, environment, host);
-    errors.extend(resolved.errors);
-    let mut parsed = Parsed {
+    parsed_sealed(statements, body, environment, host, key::pending())
+}
+
+/// `parsed`, its `key` sealed by `seal`.
+fn parsed_sealed(
+    statements: Vec<grammar::Statement>,
+    body: grammar::Ast,
+    environment: &Environment,
+    host: Option<&Host>,
+    seal: nagelfluh_core::data::Seal,
+) -> (Parsed, Vec<SyntaxError>) {
+    let ast = grammar::definitions(statements, body);
+    let resolved = resolve::resolve(&ast, environment, host, seal);
+    let parsed = Parsed {
         program: resolved.program,
         givens: Vec::new(),
         places: resolved.places,
         scopes: resolved.scopes,
         read: resolved.read,
+        warnings: resolved.warnings,
     };
-    parsed.givens = given_types(&parsed, &fields);
-    (parsed, errors)
+    (parsed, resolved.errors)
 }
 
-/// The fields of the givens with their types, read off the domain of the function `parsed` is;
-/// `!` for a type that has errors.
-fn given_types(parsed: &Parsed, fields: &[givens::Field]) -> Vec<Given> {
-    if fields.is_empty() {
+/// The givens of a file with their types, read off its root: the domain of the function at
+/// the end of each record, the next record being that function on something of its domain.
+/// `!` for a type that is not to be had.
+fn given_types(parsed: &Parsed, givens: &[root::Given]) -> Vec<Given> {
+    if givens.is_empty() {
         return Vec::new();
     }
     let around: Vec<Value> = parsed.around().collect();
-    let domain = match run(&parsed.program.without_places(), &around).map(|ran| ran.value) {
-        Ok(Value::Closure(function)) => function.domain.shifted(1),
-        _ => Value::nothing(),
-    };
-    let types = record::fields(&domain).unwrap_or_default();
-    let type_of = |label: &str| {
-        let found = types.iter().find(|(field, _)| field == label);
-        found.map_or_else(Value::nothing, |(_, type_of)| type_of.clone())
-    };
-    fields
+    let mut record = run(&parsed.program.without_places(), &around)
+        .ok()
+        .map(|ran| ran.value);
+    givens
         .iter()
-        .map(|field| Given {
-            label: field.label.to_owned(),
-            type_of: type_of(field.label),
-            span: field.span.clone(),
+        .map(|given| {
+            let function = record.as_ref().and_then(function_of);
+            let domain = function.as_ref().and_then(|f| f.domain().ok());
+            record = function.as_ref().and_then(result_type);
+            Given {
+                label: given.label.to_owned(),
+                type_of: domain.map_or_else(Value::nothing, |domain| domain.shifted(1)),
+                span: given.span.clone(),
+            }
         })
         .collect()
+}
+
+/// The function at the end of a file's record: the record itself when it is a function.
+fn function_of(record: &Value) -> Option<Value> {
+    match record {
+        Value::Pair(_, last) => function_of(last),
+        function if function.is_function() => Some(function.clone()),
+        _ => None,
+    }
+}
+
+/// The name of the entry that holds a file's result, by convention.
+pub const MAIN: &str = "main";
+
+/// The entry `main` of a file's record, when every value of the record has one.
+pub fn main_of(record: &Value) -> Option<Value> {
+    let (labels, _) = record::labels_every_value_has(record);
+    if !labels.iter().any(|label| label == MAIN) {
+        return None;
+    }
+    record.got(&Some(MAIN.into())).ok()
+}
+
+/// The type of `main` of a file's checked record, after its givens too: the record's `main`,
+/// else that of the function at its end on something of its domain.
+pub fn main_type_of(record: &Value) -> Option<Value> {
+    let mut current = Some(record.clone());
+    while let Some(record) = current {
+        if let Some(main) = main_of(&record) {
+            return Some(main);
+        }
+        current = function_of(&record).as_ref().and_then(result_type);
+    }
+    None
 }
 
 /// The tokens of `source` as the parser's input.

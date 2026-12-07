@@ -22,8 +22,8 @@ use nagelfluh_core::{data::DataError, findings::Finding, run::run, value::Value}
 use crate::{
     native::{Member, NativeModule},
     parse::{
-        Environment, Parsed, Qualifier, Ran, Severity, Span, Supply, SupplyError, SyntaxError,
-        core_environment, evaluate_parsed, outline, parse_file, parse_term,
+        Environment, Parsed, Qualifier, Ran, Severity, Supply, SupplyError, SyntaxError,
+        core_environment, evaluate_parsed, outline, parse_file, parse_native_term,
         record::{labels, record},
         severity,
     },
@@ -54,8 +54,6 @@ pub enum ModuleError {
     },
     #[error("{name}: {error}")]
     Supply { name: String, error: SupplyError },
-    #[error("{name}: a given in a native definition")]
-    NativeGiven { name: String, span: Span },
     #[error("{name}: {error}")]
     Record { name: String, error: DataError },
 }
@@ -146,11 +144,9 @@ impl Host {
         self
     }
 
-    /// The host also serving the standard library (`std`, `math`, `data` and their native
-    /// sides).
+    /// The host also serving the standard library (`std`, `data` and its native side).
     pub fn with_std(self) -> Host {
-        self.with_native(crate::modules::arithmetic::math_module())
-            .with_native(crate::modules::data::data_module())
+        self.with_native(crate::modules::data::data_module())
             .with_directory(crate::modules::DIRECTORY)
     }
 
@@ -433,7 +429,7 @@ fn native_value(module: &NativeModule) -> Result<Value, ModuleError> {
             Member::Value(value) => value.clone(),
             Member::Definition(source) => {
                 let name = format!("{}.{member}", module.name);
-                definition(&name, source, &environment)?
+                definition(&module.name, &name, source, &environment)?
             }
         };
         environment.insert(member.clone(), value.clone());
@@ -445,15 +441,16 @@ fn native_value(module: &NativeModule) -> Result<Value, ModuleError> {
     })
 }
 
-/// The definition `name` of a native module: `source` run in `environment`.
-fn definition(name: &str, source: &str, environment: &Environment) -> Result<Value, ModuleError> {
-    let parsed = parse_term(source, environment).map_err(|errors| syntax(name, errors))?;
-    if let Some(given) = parsed.givens.first() {
-        return Err(ModuleError::NativeGiven {
-            name: name.into(),
-            span: given.span.clone(),
-        });
-    }
+/// The definition `name` of the native module `module`: `source` run in `environment`, its
+/// `key` the module's.
+fn definition(
+    module: &str,
+    name: &str,
+    source: &str,
+    environment: &Environment,
+) -> Result<Value, ModuleError> {
+    let parsed =
+        parse_native_term(source, environment, module).map_err(|errors| syntax(name, errors))?;
     ran(name, &without_places(&parsed), Supply::Values(&[]))
 }
 

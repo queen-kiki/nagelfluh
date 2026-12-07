@@ -40,6 +40,8 @@ pub(super) enum Name {
     Anything,
     Atom,
     AtomOn(Level),
+    /// `Univ n`, `Atom@(n+1)*` [10.9]
+    Univ(Level),
     /// `μ variable. description`
     Recursive(Variable, Arc<Data>),
 }

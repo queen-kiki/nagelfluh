@@ -14,29 +14,77 @@ used as types, `F G` are functions, `l` is a label and `i` a position.
 
 ## How a term is written
 
-This section is not from Lean. It fixes the spelling of the formers.
+This section is not from Lean. It fixes the spelling of the formers, what a name means, and what
+a file is.
 
 | written | former |
 |---|---|
 | `!`   `()` | nothing; the empty tuple |
-| `#x`   `#x@n`   `1.5`   `"a"` | a name, a number, a text on level 0, or on level `n`; `n` may be negative |
+| `#x`   `#x@n`   `1.5`   `"a"` | a name, a number, a text on level 0, or on level `n`; `n` may be negative; after `#` any word, a keyword too |
 | `a \| b`   `a & b`   `a, b` | sum, meet, tuple |
 | `{a}`   `l: a` | a box; a box labelled `l` |
 | `unbox a`   `a.l`   `a.i` | what an unlabelled box holds; what the boxes labelled `l` hold; the atom at position `i` |
 | `lift a`   `lower a` | `a` one level up; one level down |
 | `T*` | every run of atoms of `T` |
-| `Atom`   `Atom@n`   `Any` | any atom of data; any on level `n`; any data |
+| `Num`   `Int`   `Text`   `Atom`   `Any` | the base types on level 1, or on level `n` written `Num@n`; any atom of data, any on level `n`; any data |
+| `Univ n` | the type of the values on level `n`, `Atom@(n+1)*`; `n` may be computed |
 | `e :: T` | the part of `e` that has the type `T` |
-| `x = v; e` | `e` with `v` for `x` |
+| `let x = v; e`   `let x :: T = v; e` | `e` with `v`, of the type `T`, for `x` |
 | `(x :: D) => e`   `x => e` | a function; without a type its domain is `Any` |
 | `A -> B`   `(x :: A) -> B` | a function type |
 | `f a` | application |
 | `fold f a` | fold |
 | `μ T. d`   `mu T. d` | a recursive type |
+| `key` | the key of the scope it is written in |
 
-From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, application, `.l` and `.i`. So
-`a, b & c, d | e` is `((a, b) & (c, d)) | e`. A lambda and a `μ` reach as far to the right as
-they can.
+From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, `T*`, `lift` and `lower`,
+application, `.l` and `.i`. So `a, b & c, d | e` is `((a, b) & (c, d)) | e`. A lambda and a `μ`
+reach as far to the right as they can. A keyword is never a name: `def let given mod use native
+private lift lower μ mu unbox fold key Univ Num Int Text Atom Any`.
+
+### Scope
+
+A binder puts a name in scope over what follows it: `let x = v; e` and `def x` over what follows
+them, a parameter over its body, `μ T. d` over `d`, `mod m` and `use a.b` over what follows them,
+and the environment over everything. At each place, a name means the set of all its definitions
+in scope: nothing hides another, a parameter included. As data, the scope at a place is one
+labelled box per binder, `(x: a) | (x: b) | (y: c)`, and the name `x` is its `.x`, `a | b`
+[9.2] [9.3]: the order and the nesting of the binders do not matter, and a definition written
+twice changes nothing [2.4] [2.5] [2.6].
+
+`use a.b` binds `b` to `a.b`. `use e.*` binds every label every value of `e` has to what `e`
+holds under it; those labels must be known where it is written.
+
+### Files
+
+```text
+file            := inner_attribute* (attribute* item ";")*
+inner_attribute := "#" "!" "[" name "]"
+attribute       := "#" "[" name "]"
+item            := def | given | module | use
+def             := "private"? "def" name "::" type "=" term
+given           := "given" name "::" type
+module          := "private"? "native"? "mod" name
+use             := "use" path | "use" e "." "*"
+```
+
+A file is the record of its declarations in order, each `def` and each `mod` that is not
+`private`, each entry its name. A `given x :: T` makes the rest of the file a function of `x`,
+`(x :: T) => ‹the record of the rest›`, an element of the record with no label. The type of a
+`def` is required and is tested against its value. `mod m` binds `m` to the file `m`; files
+form a DAG. The entry `main` holds a file's result by convention. Unless a file says
+`#![no_std]`, it starts with `private mod std; use std.prelude.*;`.
+
+### Ahead of the Lean core
+
+The kernel holds these where the Lean core does not yet; the rules below will follow:
+
+- A tuple applied to an argument gives each part the whole argument, `(f, g) z = (f z, g z)`;
+  the argument is not cut. Data and a box, labelled or not, are constants: applied, each gives
+  itself, and nothing when the argument is nothing. Applying what holds no function is a
+  warning, not a type error. This replaces [12.7], [12.8], [24.16] and [25.6] for data, pairs
+  and boxes.
+- `a | a` is `a` for values that are not data too [2.6].
 
 # Part I: what a term means
 

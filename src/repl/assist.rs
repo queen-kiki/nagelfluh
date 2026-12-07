@@ -50,14 +50,17 @@ pub fn assist(asked: Receiver<Asking>, answer: impl Fn(Assisted)) {
     }
 }
 
-/// The input as the `provide` of the statements, or, when it is a statement, after them.
+/// The input after the statements, read as a file: each `let` as a `def` of any type, and the
+/// input, when it is a term, as the value of `main`. Only what is highlighted and completed is
+/// read of it.
 fn assisted(asking: &Asking) -> Assisted {
     let statement = asking.input.trim_end().ends_with(';');
+    let statements: String = asking.statements.lines().map(as_item).collect();
     let head = match statement {
-        true => asking.statements.clone(),
-        false => format!("{}provide ", asking.statements),
+        true => statements,
+        false => format!("{statements}def main :: Any = "),
     };
-    let tail = if statement { "\nprovide ();" } else { "" };
+    let tail = if statement { "" } else { ";" };
     let text = format!("{head}{}{tail}", asking.input);
     let document = match &asking.loaded {
         Some(path) => Document::for_uri(&format!("file://{}", path.display()), &text),
@@ -84,6 +87,22 @@ fn assisted(asking: &Asking) -> Assisted {
     }
 }
 
+/// A statement of the session as an item of a file: a `let` as a `def`, of any type when it
+/// has none written.
+fn as_item(line: &str) -> String {
+    let Some(rest) = line.trim().strip_prefix("let ") else {
+        return format!("{line}\n");
+    };
+    let name_end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let (name, after) = rest.split_at(name_end);
+    match after.trim_start().starts_with("::") {
+        true => format!("def {rest}\n"),
+        false => format!("def {name} :: Any{after}\n"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,7 +110,7 @@ mod tests {
     fn asking(input: &str, completing: bool) -> Asking {
         Asking {
             version: 1,
-            statements: "use math;\narea = 4;\n".into(),
+            statements: "mod std;\nlet area = 4;\n".into(),
             input: input.into(),
             cursor: input.len(),
             loaded: None,
@@ -101,15 +120,15 @@ mod tests {
 
     #[test]
     fn the_input_is_highlighted_with_the_session_s_names() {
-        let assisted = assisted(&asking("area + 1", false));
+        let assisted = assisted(&asking("(area, 1)", false));
         let kinds: Vec<(Range<usize>, TokenKind)> = assisted.highlights;
-        assert!(kinds.contains(&(0..4, TokenKind::Definition)), "{kinds:?}");
+        assert!(kinds.contains(&(1..5, TokenKind::Definition)), "{kinds:?}");
         assert!(kinds.contains(&(7..8, TokenKind::Number)), "{kinds:?}");
     }
 
     #[test]
     fn a_module_s_members_are_completed() {
-        let completions = assisted(&asking("math.sq", true)).completions.unwrap();
-        assert!(completions.iter().any(|c| c.label == "sqrt"));
+        let completions = assisted(&asking("std.da", true)).completions.unwrap();
+        assert!(completions.iter().any(|c| c.label == "data"));
     }
 }

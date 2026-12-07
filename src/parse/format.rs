@@ -13,8 +13,8 @@
 use chumsky::Parser;
 
 use super::{
-    REPETITION, SyntaxError,
-    grammar::{self, ASCRIBED, Ast, BINARY, File, Level, NEGATION, Provided, Qualifier, Statement},
+    SyntaxError,
+    grammar::{self, Ast, File, Level, Qualifier, Statement, StatementKind},
     input,
     layout::{Doc, cat, flat, group, nest, render, text},
     lex::{Token, quoted, with_comments},
@@ -91,13 +91,19 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         | Ast::Text(..)
         | Ast::Name(..)
         | Ast::Levelled(..)
+        | Ast::Base(..)
         | Ast::Bare(..)
-        | Ast::Use(..) => ast,
+        | Ast::Key(..)
+        | Ast::Module(..) => ast,
+        Ast::Unbox(a, span) => Ast::Unbox(inside(a), span),
+        Ast::Fold(f, a, span) => Ast::Fold(inside(f), inside(a), span),
+        Ast::Univ(a, span) => Ast::Univ(inside(a), span),
+        Ast::Ascribed(a, t, span) => Ast::Ascribed(inside(a), inside(t), span),
+        Ast::Many(a, span) => Ast::Many(inside(a), span),
         Ast::Boxed(a) => Ast::Boxed(inside(a)),
         Ast::Lift(a) => Ast::Lift(inside(a)),
         Ast::Lower(a) => Ast::Lower(inside(a)),
         Ast::Mu(name, body, span) => Ast::Mu(name, inside(body), span),
-        Ast::Given(a, span) => Ast::Given(inside(a), span),
         Ast::Lambda {
             parameter,
             domain,
@@ -116,7 +122,6 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         Ast::Apply(function, argument, span) => {
             Ast::Apply(inside(function), inside(argument), span)
         }
-        Ast::Operator(name, span, operands) => Ast::Operator(name, span, each(operands, false)),
         Ast::Project(a, position, span) => Ast::Project(inside(a), position, span),
         Ast::Get(a, label, span) => Ast::Get(inside(a), label, span),
         Ast::Field(label, content, span, _) => Ast::Field(label, inside(content), span, false),
@@ -150,12 +155,11 @@ const MEET: u8 = 2;
 const TUPLE: u8 = 3;
 const ELEMENT: u8 = 4;
 const ARROW: u8 = 5;
-const ADD: u8 = 6;
-const MUL: u8 = 7;
-const UNARY: u8 = 8;
-const APP: u8 = 9;
-const PROJ: u8 = 10;
-const PRIMARY: u8 = 11;
+const MANY: u8 = 6;
+const UNARY: u8 = 7;
+const APP: u8 = 8;
+const PROJ: u8 = 9;
+const PRIMARY: u8 = 10;
 
 /// Where a term is written: the loosest construct it may be without parentheses, and whether
 /// nothing of its own level follows it, which a function, whose body reaches to the right as
@@ -233,14 +237,21 @@ impl<'s> Printer<'s> {
     fn file(&mut self, file: &File) -> Doc {
         let mut docs = Vec::new();
         let mut first = true;
-        for statement in &file.statements {
-            docs.push(self.before(Some(statement.whole.start), first));
-            docs.push(self.statement(statement));
-            first = false;
-        }
-        if let Some(provided) = &file.provided {
-            docs.push(self.before(Some(provided.whole.start), first));
-            docs.push(self.provided(provided));
+        let attributes = file.attributes.iter().map(|a| (a.span.start, Some(a)));
+        let statements = file.statements.iter().map(|s| (s.whole.start, None));
+        let mut parts: Vec<(usize, Option<&grammar::Attribute>)> =
+            attributes.chain(statements).collect();
+        parts.sort_by_key(|(start, _)| *start);
+        let mut statements = file.statements.iter();
+        for (start, attribute) in parts {
+            docs.push(self.before(Some(start), first));
+            docs.push(match attribute {
+                Some(attribute) => text(attribute_text(attribute)),
+                None => {
+                    let statement = statements.next().expect("one statement for each start");
+                    self.statement(statement)
+                }
+            });
             first = false;
         }
         docs.push(self.end(first));
@@ -342,18 +353,47 @@ impl<'s> Printer<'s> {
     /// `statement`, or as it is written when a comment in it could not be placed.
     fn statement(&mut self, statement: &Statement) -> Doc {
         let first_comment = self.next;
-        let doc = match &statement.value {
-            Ast::Use(name, _, native) => {
-                let native = if *native { "native " } else { "" };
-                text(format!("{native}use {name};"))
+        let qualifier = match statement.qualifier {
+            Qualifier::Public => "",
+            Qualifier::Private => "private ",
+        };
+        let doc = match statement.kind {
+            StatementKind::Mod => {
+                let native = matches!(statement.value, Ast::Module(_, _, true));
+                let native = if native { "native " } else { "" };
+                text(format!("{qualifier}{native}mod {};", statement.name))
             }
-            value => {
-                let qualifier = match statement.qualifier {
-                    Qualifier::Public => "",
-                    Qualifier::Private => "private ",
-                    Qualifier::Intrinsic => "intrinsic ",
+            StatementKind::Use => {
+                let path = self.term(&statement.value, At::new(PROJ, false));
+                cat([text("use "), path, text(";")])
+            }
+            StatementKind::UseAll => {
+                let record = self.term(&statement.value, At::new(PROJ, false));
+                cat([text("use "), record, text(".*;")])
+            }
+            StatementKind::Given => {
+                let type_of = statement.type_of.as_deref().expect("a given has a type");
+                let type_of = self.term(type_of, At::new(SUM, true));
+                cat([
+                    text(format!("given {} :: ", statement.name)),
+                    type_of,
+                    text(";"),
+                ])
+            }
+            StatementKind::Def | StatementKind::Let => {
+                let keyword = match statement.kind {
+                    StatementKind::Def => "def",
+                    _ => "let",
                 };
-                self.bound(&format!("{qualifier}{} =", statement.name), value, ";")
+                let head = match statement.type_of.as_deref() {
+                    None => text(format!("{qualifier}{keyword} {} =", statement.name)),
+                    Some(type_of) => {
+                        let type_of = flat(self.term(type_of, At::new(SUM, true)));
+                        let start = format!("{qualifier}{keyword} {} :: ", statement.name);
+                        cat([text(start), type_of, text(" =")])
+                    }
+                };
+                self.bound(head, &statement.value, ";")
             }
         };
         let end = statement.whole.end;
@@ -384,27 +424,21 @@ impl<'s> Printer<'s> {
         }))
     }
 
-    fn provided(&mut self, provided: &Provided) -> Doc {
-        self.bound("provide", &provided.term, "")
-    }
-
     /// `head value end`: the value on the line of the head when it is a function or opens a
     /// bracket, else on the next line when it does not fit.
-    fn bound(&mut self, head: &str, value: &Ast, end: &str) -> Doc {
+    fn bound(&mut self, head: Doc, value: &Ast, end: &str) -> Doc {
         let value_doc = self.body(value, At::TOP);
         let hangs = match value {
-            Ast::Lambda {
-                arrow, parameter, ..
-            } => !arrow && *parameter != ASCRIBED,
+            Ast::Lambda { arrow, .. } => !arrow,
             Ast::Tuple(parts, written) => *written && parts.len() > 1,
             Ast::Field(.., written) => *written,
             Ast::Boxed(_) => true,
             _ => false,
         };
         match hangs {
-            true => cat([text(head), text(" "), value_doc, text(end)]),
+            true => cat([head, text(" "), value_doc, text(end)]),
             false => group(cat([
-                text(head),
+                head,
                 nest(INDENT, cat([Doc::Line, value_doc])),
                 text(end),
             ])),
@@ -443,8 +477,18 @@ impl<'s> Printer<'s> {
             Ast::Text(value, level, _) => text(format!("{}{}", quoted(value), at_level(*level))),
             Ast::Name(name, _) => text(*name),
             Ast::Levelled(name, level, _) => text(format!("{name}@{level}")),
+            Ast::Base(name, level, _) => match level {
+                Some(level) => text(format!("{name}@{level}")),
+                None => text(*name),
+            },
             Ast::Bare(name, level) => text(format!("#{name}{}", at_level(*level))),
-            Ast::Use(name, _, _) => text(*name),
+            Ast::Key(_) => text("key"),
+            Ast::Unbox(of, _) => self.former("unbox", &[of], at),
+            Ast::Fold(function, of, _) => self.former("fold", &[function, of], at),
+            Ast::Univ(level, _) => self.former("Univ", &[level], at),
+            Ast::Ascribed(value, type_of, _) => self.ascription(value, type_of, at),
+            Ast::Many(of, _) => cat([self.term(of, At::new(MANY, false)), text("*")]),
+            Ast::Module(name, _, _) => text(*name),
             Ast::Boxed(inside) => self.boxed(inside),
             Ast::Lift(inside) => cat([text("lift "), self.term(inside, At::new(UNARY, at.open))]),
             Ast::Lower(inside) => cat([text("lower "), self.term(inside, At::new(UNARY, at.open))]),
@@ -455,9 +499,6 @@ impl<'s> Printer<'s> {
                     nest(INDENT, cat([Doc::Line, body])),
                 ]))
             }
-            Ast::Given(inside, _) => {
-                cat([text("given "), self.term(inside, At::new(PROJ, at.open))])
-            }
             Ast::Lambda {
                 parameter, arrow, ..
             } => match (*arrow, parameter.is_empty()) {
@@ -465,11 +506,7 @@ impl<'s> Printer<'s> {
                 (true, true) => self.arrow(ast, at),
                 (true, false) => self.dependent_arrow(ast),
             },
-            Ast::Apply(function, argument, _) => match ascribed_type(function) {
-                Some(type_of) => self.ascription(argument, type_of, at),
-                None => self.application(ast, at),
-            },
-            Ast::Operator(name, _, operands) => self.operator(ast, name, operands, at),
+            Ast::Apply(..) => self.application(ast, at),
             Ast::Project(inside, position, _) => cat([
                 self.term(inside, At::new(PROJ, false)),
                 text(format!(".{position}")),
@@ -582,7 +619,6 @@ impl<'s> Printer<'s> {
             arrow: false,
             ..
         } = current
-            && *parameter != ASCRIBED
         {
             if !heads.is_empty() {
                 heads.push(text(" => "));
@@ -615,7 +651,7 @@ impl<'s> Printer<'s> {
         else {
             unreachable!("an arrow has a domain");
         };
-        let domain = self.term(unlifted(domain), At::new(ADD, false));
+        let domain = self.term(unlifted(domain), At::new(MANY, false));
         let body = self.term(body, At::new(ARROW, at.open));
         group(cat([
             domain,
@@ -658,9 +694,7 @@ impl<'s> Printer<'s> {
     fn application(&mut self, ast: &Ast, at: At) -> Doc {
         let mut arguments = Vec::new();
         let mut current = ast;
-        while let Ast::Apply(function, argument, _) = current
-            && ascribed_type(function).is_none()
-        {
+        while let Ast::Apply(function, argument, _) = current {
             arguments.push(&**argument);
             current = function;
         }
@@ -675,45 +709,25 @@ impl<'s> Printer<'s> {
         group(cat([function, nest(INDENT, cat(arguments))]))
     }
 
-    fn operator(&mut self, ast: &Ast, name: &str, operands: &[Ast], at: At) -> Doc {
-        match operands {
-            [operand] if name == REPETITION => {
-                cat([self.term(operand, At::new(MUL, false)), text("*")])
-            }
-            [operand] => {
-                debug_assert_eq!(name, NEGATION);
-                cat([text("-"), self.term(operand, At::new(UNARY, at.open))])
-            }
-            _ => self.binary(ast, at),
-        }
-    }
-
-    /// `a + b - c`: the operands after the first on lines of their own when they do not fit.
-    fn binary(&mut self, ast: &Ast, at: At) -> Doc {
-        let level = level_of(ast);
-        let mut rights = Vec::new();
-        let mut current = ast;
-        while let Ast::Operator(name, _, operands) = current
-            && let [left, right] = operands.as_slice()
-            && level_of(current) == level
-        {
-            rights.push((symbol(name), right));
-            current = left;
-        }
-        rights.reverse();
-        let first = self.term(current, At::new(level, false));
-        let count = rights.len();
-        let rights: Vec<Doc> = rights
-            .into_iter()
+    /// `unbox a`, `fold f a`, `Univ n`: a keyword and its operands, as an application is.
+    fn former(&mut self, keyword: &str, operands: &[&Ast], at: At) -> Doc {
+        let count = operands.len();
+        let operands: Vec<Doc> = operands
+            .iter()
             .enumerate()
-            .map(|(n, (symbol, right))| {
+            .map(|(n, operand)| {
                 let open = n + 1 == count && at.open;
-                let right = self.term(right, At::new(level + 1, open));
-                cat([Doc::Line, text(format!("{symbol} ")), right])
+                cat([Doc::Line, self.term(operand, At::new(PROJ, open))])
             })
             .collect();
-        group(cat([first, nest(INDENT, cat(rights))]))
+        group(cat([text(keyword), nest(INDENT, cat(operands))]))
     }
+}
+
+/// `#![name]` or `#[name]`.
+fn attribute_text(attribute: &grammar::Attribute) -> String {
+    let bang = if attribute.inner { "!" } else { "" };
+    format!("#{bang}[{}]", attribute.name)
 }
 
 /// `inside` between `open` and `close`, broken onto lines of its own when it does not fit.
@@ -733,18 +747,6 @@ fn at_level(level: Level) -> String {
     }
 }
 
-/// The type `T` when `function` is the one `e :: T` applies.
-pub(super) fn ascribed_type<'a, 's>(function: &'a Ast<'s>) -> Option<&'a Ast<'s>> {
-    match function {
-        Ast::Lambda {
-            parameter,
-            domain: Some(type_of),
-            ..
-        } if *parameter == ASCRIBED => Some(type_of),
-        _ => None,
-    }
-}
-
 /// The written domain of an arrow, whose lambda lifts it.
 fn unlifted<'a, 's>(domain: &'a Ast<'s>) -> &'a Ast<'s> {
     match domain {
@@ -753,21 +755,9 @@ fn unlifted<'a, 's>(domain: &'a Ast<'s>) -> &'a Ast<'s> {
     }
 }
 
-fn symbol(name: &str) -> &'static str {
-    BINARY
-        .iter()
-        .find(|(found, _, _)| *found == name)
-        .map(|(_, written, _)| *written)
-        .expect("a binary operator is one of BINARY")
-}
-
 fn needs_parentheses(ast: &Ast, at: At) -> bool {
     match ast {
-        Ast::Lambda {
-            parameter,
-            arrow: false,
-            ..
-        } if *parameter != ASCRIBED => at.level > SUM || !at.open,
+        Ast::Lambda { arrow: false, .. } => at.level > SUM || !at.open,
         Ast::Lambda {
             parameter,
             arrow: true,
@@ -781,17 +771,10 @@ fn needs_parentheses(ast: &Ast, at: At) -> bool {
 /// How loosely `ast` binds, written as it is.
 fn level_of(ast: &Ast) -> u8 {
     match ast {
-        Ast::Apply(function, ..) if ascribed_type(function).is_some() => TOP,
-        Ast::Apply(..) => APP,
+        Ast::Ascribed(..) => TOP,
+        Ast::Apply(..) | Ast::Unbox(..) | Ast::Fold(..) | Ast::Univ(..) => APP,
+        Ast::Many(..) => MANY,
         Ast::Lambda { .. } => ARROW,
-        Ast::Operator(name, _, operands) => match operands.as_slice() {
-            [_] if *name == REPETITION => MUL,
-            [_] => UNARY,
-            _ => match BINARY.iter().find(|(found, _, _)| found == name) {
-                Some((_, _, 1)) => ADD,
-                _ => MUL,
-            },
-        },
         Ast::Lift(_) | Ast::Lower(_) => UNARY,
         Ast::Mu(..) => ARROW,
         Ast::Project(..) | Ast::Get(..) => PROJ,
@@ -811,20 +794,16 @@ fn start(ast: &Ast) -> Option<usize> {
         Ast::Number(.., span) | Ast::Text(.., span) => Some(span.start),
         Ast::Name(_, span)
         | Ast::Levelled(_, _, span)
-        | Ast::Use(_, span, _)
-        | Ast::Given(_, span)
+        | Ast::Module(_, span, _)
         | Ast::Field(_, _, span, _)
         | Ast::Mu(_, _, span)
+        | Ast::Base(_, _, span)
+        | Ast::Key(span)
+        | Ast::Unbox(_, span)
+        | Ast::Fold(_, _, span)
+        | Ast::Univ(_, span)
         | Ast::Lambda { span, .. } => Some(span.start),
-        Ast::Apply(function, argument, _) => match ascribed_type(function) {
-            Some(_) => start(argument),
-            None => start(function),
-        },
-        Ast::Operator(name, span, operands) => match operands.as_slice() {
-            [_] if *name == NEGATION => Some(span.start),
-            [first, ..] => start(first),
-            [] => None,
-        },
+        Ast::Apply(inside, ..) | Ast::Ascribed(inside, ..) | Ast::Many(inside, _) => start(inside),
         Ast::Project(inside, ..) | Ast::Get(inside, ..) => start(inside),
         Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => parts.first().and_then(start),
         Ast::Define(statement, _) => Some(statement.whole.start),

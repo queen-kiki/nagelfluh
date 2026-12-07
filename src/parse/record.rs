@@ -17,6 +17,79 @@ pub fn labels(value: &Value) -> Vec<String> {
     fields.into_iter().map(|(label, _)| label).collect()
 }
 
+/// The labels of the record `value` that every value of it has, in order, and the labels some
+/// of its values have and others lack: what `use e.*` binds and what it leaves out.
+pub fn labels_every_value_has(value: &Value) -> (Vec<String>, Vec<String>) {
+    let mut all = Vec::new();
+    let every = every_value_has(value, &mut all);
+    let left_out = all.into_iter().filter(|label| !every.contains(label));
+    let mut left: Vec<String> = Vec::new();
+    for label in left_out {
+        if !left.contains(&label) {
+            left.push(label);
+        }
+    }
+    (every, left)
+}
+
+/// The labels every value of `value` has; every label met goes into `all`.
+fn every_value_has(value: &Value, all: &mut Vec<String>) -> Vec<String> {
+    match value {
+        Value::Data { data, .. } => data_labels(data, all),
+        Value::Pair(first, second) => {
+            let mut labels = every_value_has(first, all);
+            labels.extend(every_value_has(second, all));
+            labels
+        }
+        Value::Box {
+            label: Some(label), ..
+        } => {
+            let written: Vec<String> = label.written().map(str::to_owned).into_iter().collect();
+            all.extend(written.clone());
+            written
+        }
+        Value::Alternatives(first, second) => {
+            let first = every_value_has(first, all);
+            let second = every_value_has(second, all);
+            first.into_iter().filter(|l| second.contains(l)).collect()
+        }
+        Value::Maybe(inside) => every_value_has(inside, all),
+        _ => Vec::new(),
+    }
+}
+
+/// The labels every tuple of `data` has: a place that is one box under one written label in
+/// each tuple.
+fn data_labels(data: &Data, all: &mut Vec<String>) -> Vec<String> {
+    let Ok(alternatives) = data.places() else {
+        return Vec::new();
+    };
+    let mut every: Option<Vec<String>> = None;
+    for places in &alternatives {
+        let mut labels = Vec::new();
+        for (atoms, many) in places {
+            let (leaves, boxes) = atoms.leaves_and_boxes();
+            let written: Vec<&str> = boxes
+                .iter()
+                .filter_map(|(label, _)| label.as_ref()?.as_ref()?.written())
+                .collect();
+            all.extend(written.iter().map(|label| (*label).to_owned()));
+            if let [label] = written.as_slice()
+                && boxes.len() == 1
+                && !*many
+                && leaves.is_nothing()
+            {
+                labels.push((*label).to_owned());
+            }
+        }
+        every = Some(match every {
+            None => labels,
+            Some(every) => every.into_iter().filter(|l| labels.contains(l)).collect(),
+        });
+    }
+    every.unwrap_or_default()
+}
+
 /// The record of `members` in order.
 pub fn record(members: &[(String, Value)]) -> Result<Value, nagelfluh_core::data::DataError> {
     let mut record = Value::known(Data::unit());

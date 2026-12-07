@@ -75,7 +75,7 @@ fn the_server_publishes_diagnostics_answers_hover_and_shuts_down() {
     assert_eq!(capabilities["hoverProvider"], json!(true));
     client.notify("initialized", json!({}));
 
-    let text = "x = given Num;\nprovide adopt x\n";
+    let text = "given x :: Num;\ndef main :: Any = adopt x;\n";
     let opened = json!({
         "textDocument": { "uri": URI, "languageId": "nagelfluh", "version": 1, "text": text }
     });
@@ -95,7 +95,11 @@ fn the_server_publishes_diagnostics_answers_hover_and_shuts_down() {
     );
 
     // Valid document: hover, definition, symbols, completions, semantic tokens.
-    let valid = "use math;\nx = given Num;\ny = math.sin x;\nprovide y\n";
+    let valid = "def identity :: Num -> Num = (a :: Num) => a;
+given x :: Num;
+def y :: Num = identity x;
+def main :: Num = y;
+";
     client.notify(
         "textDocument/didChange",
         json!({
@@ -107,14 +111,14 @@ fn the_server_publishes_diagnostics_answers_hover_and_shuts_down() {
     assert_eq!(clean.params["diagnostics"], json!([]));
 
     let at_x =
-        json!({ "textDocument": { "uri": URI }, "position": { "line": 2, "character": 13 } });
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 2, "character": 24 } });
     let hovered = client.request("textDocument/hover", at_x.clone());
     let contents = &hovered.response_result.expect("hover answered")["contents"];
     assert_eq!(contents["value"], json!("given x :: Num"));
 
     let found = client.request("textDocument/definition", at_x);
     let range = &found.response_result.expect("definition answered")["range"];
-    assert_eq!(range["start"], json!({ "line": 1, "character": 0 }));
+    assert_eq!(range["start"], json!({ "line": 1, "character": 6 }));
 
     let symbols = client.request(
         "textDocument/documentSymbol",

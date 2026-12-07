@@ -14,7 +14,7 @@ use crate::{
     host::Host,
     parse::{
         Environment, Parsed, Supply, SupplyError, SyntaxError, check_seen_parsed_until,
-        evaluate_until, parse_file_recovering,
+        evaluate_until, parse_file_recovering, parse_term_hosted,
     },
 };
 
@@ -52,16 +52,27 @@ impl Answer {
     }
 }
 
-/// `source`, a whole file, parsed with `host`, checked, and run when `asked` and the check finds
-/// nothing. A file with givens is checked only.
+/// Whether a source is a whole file or the session's term.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Written {
+    File,
+    Term,
+}
+
+/// `source`, written as `written`, parsed with `host`, checked, and run when `asked` and the
+/// check finds nothing. A file with givens is checked only.
 pub fn answer(
     source: String,
+    written: Written,
     environment: &Environment,
     host: &Host,
     asked: Asked,
     stop: &Stop,
 ) -> Result<Answer, SupplyError> {
-    let (parsed, errors) = parse_file_recovering(&source, environment, host);
+    let (parsed, errors) = match written {
+        Written::File => parse_file_recovering(&source, environment, host),
+        Written::Term => parse_term_hosted(&source, environment, host),
+    };
     let mut answer = Answer {
         source,
         parsed: None,

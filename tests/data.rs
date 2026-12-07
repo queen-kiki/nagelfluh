@@ -9,7 +9,9 @@ use nagelfluh::{
     host::Host,
     modules::data::buffer,
     native::{Member, NativeModule},
-    parse::{Severity, Supply, core_environment, evaluate_parsed, parse_file, print, severity},
+    parse::{
+        Severity, Supply, core_environment, evaluate_parsed, main_of, parse_file, print, severity,
+    },
 };
 use nagelfluh_core::findings::FindingKind;
 
@@ -34,11 +36,11 @@ fn host() -> Host {
     Host::new().with_std().with_native(fixtures)
 }
 
-/// `source` run after `use data; use fixtures;` and a 2 × 3 array `grid` of `six`: its value
-/// and the kinds of its error findings, of the check and then of the run.
+/// `source` run after `mod data; mod fixtures;` and a 2 × 3 array `grid` of `six`: the value
+/// of its `main` and the kinds of its error findings, of the check and then of the run.
 fn run(source: &str) -> (String, Vec<FindingKind>) {
-    let head = "use data;\nuse fixtures;\n\
-        grid = data.view fixtures.six (element: data.f64, shape: (2, 3), strides: (24, 8), offset: 0);\n";
+    let head = "mod data;\nmod fixtures;\n\
+        def grid :: Any = data.view fixtures.six (element: data.f64, shape: (2, 3), strides: (24, 8), offset: 0);\n";
     let parsed = parse_file(&format!("{head}{source}"), &core_environment(), &host()).unwrap();
     let errors = |findings: &[nagelfluh_core::findings::Finding]| -> Vec<FindingKind> {
         let errors = findings
@@ -51,7 +53,12 @@ fn run(source: &str) -> (String, Vec<FindingKind>) {
         return (String::new(), errors(&checked.findings));
     }
     let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
-    (print(&ran.value), errors(&ran.findings))
+    (print(&main(&ran.value)), errors(&ran.findings))
+}
+
+/// The entry `main` of the record `ran`.
+fn main(ran: &nagelfluh_core::value::Value) -> nagelfluh_core::value::Value {
+    main_of(ran).expect("the file has a main")
 }
 
 fn value(source: &str) -> String {
@@ -62,48 +69,68 @@ fn value(source: &str) -> String {
 
 #[test]
 fn an_array_gives_its_numbers_by_index_and_in_order() {
-    assert_eq!(value("provide data.get grid (1, 2)"), "5");
-    assert_eq!(value("provide data.values grid"), "0, 1, 2, 3, 4, 5");
-    assert_eq!(value("provide (data.open grid).array.layout.shape"), "2, 3");
+    assert_eq!(value("def main :: Any = data.get grid (1, 2);"), "5");
+    assert_eq!(
+        value("def main :: Any = data.values grid;"),
+        "0, 1, 2, 3, 4, 5"
+    );
+    assert_eq!(
+        value("def main :: Any = (data.open grid).array.layout.shape;"),
+        "2, 3"
+    );
 }
 
 #[test]
 fn a_layout_past_the_end_of_its_buffer_is_refused() {
-    let past =
-        "provide data.view fixtures.six (element: data.f64, shape: 7, strides: 8, offset: 0)";
-    assert_eq!(run(past).1, [FindingKind::ArgumentDropped]);
+    let past = "def main :: Any = data.view fixtures.six (element: data.f64, shape: 7, strides: 8, offset: 0);";
+    assert_eq!(
+        run(past).1,
+        [FindingKind::ArgumentDropped, FindingKind::Nothing]
+    );
 }
 
 #[test]
 fn rows_columns_transposes_and_slices_are_views() {
-    assert_eq!(value("provide data.values (data.row grid 1)"), "3, 4, 5");
-    assert_eq!(value("provide data.values (data.column grid 2)"), "2, 5");
     assert_eq!(
-        value("provide data.values (data.transpose grid)"),
+        value("def main :: Any = data.values (data.row grid 1);"),
+        "3, 4, 5"
+    );
+    assert_eq!(
+        value("def main :: Any = data.values (data.column grid 2);"),
+        "2, 5"
+    );
+    assert_eq!(
+        value("def main :: Any = data.values (data.transpose grid);"),
         "0, 3, 1, 4, 2, 5"
     );
-    let slice = "provide data.values (data.slice (data.row grid 0) 1 3)";
+    let slice = "def main :: Any = data.values (data.slice (data.row grid 0) 1 3);";
     assert_eq!(value(slice), "1, 2");
 }
 
 #[test]
 fn an_array_has_the_type_of_its_layout_and_no_other() {
     let layout = "(element: data.f64, shape: (2, 3), strides: (24, 8), offset: 0)";
-    let fits = format!("provide grid :: data.Array {layout}");
+    let fits = format!("def main :: Any = grid :: data.Array {layout};");
     assert!(run(&fits).1.is_empty(), "{:?}", run(&fits).1);
-    let other = "provide grid :: data.Array (element: data.f32, shape: (2, 3), strides: (24, 8), offset: 0)";
-    assert_eq!(run(other).1, [FindingKind::DoesNotFit]);
+    let other = "def main :: Any = grid :: data.Array (element: data.f32, shape: (2, 3), strides: (24, 8), offset: 0);";
+    assert_eq!(
+        run(other).1,
+        [FindingKind::DoesNotFit, FindingKind::Nothing]
+    );
 }
 
 #[test]
 fn a_buffer_cannot_be_made_in_a_program() {
-    let forged = "provide data.view (key.seal (buffer: (id: \"x\", bytes: 8))) (element: data.f64, shape: 1, strides: 8, offset: 0)";
-    assert_eq!(run(forged).1, [FindingKind::ArgumentDropped]);
+    let forged = "def main :: Any = data.view (key.seal (buffer: (id: \"x\", bytes: 8))) (element: data.f64, shape: 1, strides: 8, offset: 0);";
+    assert_eq!(
+        run(forged).1,
+        [FindingKind::ArgumentDropped, FindingKind::Nothing]
+    );
 }
 
 #[test]
 fn elements_of_every_kind_and_order_are_read() {
-    let big = "provide data.values (data.view fixtures.big (element: (kind: #int, bits: 32, order: #big), shape: 2, strides: 4, offset: 0))";
+    let big = "def main :: Any = data.values (data.view fixtures.big (element: (kind: #int, bits: 32, order: #big), shape: 2, strides: 4, offset: 0));";
     assert_eq!(value(big), "-1, 258");
 }
 
@@ -111,14 +138,20 @@ fn elements_of_every_kind_and_order_are_read() {
 fn an_array_of_boxed_records_is_the_record_of_the_arrays_of_their_fields() {
     let element = "{u: data.f64, v: data.f64, w: data.f64}";
     let flow = format!(
-        "flow = data.view fixtures.uvw (element: {element}, shape: 2, strides: 24, offset: 0);\n"
+        "def flow :: Any = data.view fixtures.uvw (element: {element}, shape: 2, strides: 24, offset: 0);\n"
     );
-    assert_eq!(value(&format!("{flow}provide data.values flow.v")), "1, 11");
-    assert_eq!(value(&format!("{flow}provide data.values flow.w")), "2, 12");
+    assert_eq!(
+        value(&format!("{flow}def main :: Any = data.values flow.v;")),
+        "1, 11"
+    );
+    assert_eq!(
+        value(&format!("{flow}def main :: Any = data.values flow.w;")),
+        "2, 12"
+    );
     let nested = "{u: data.f64, rest: {v: data.f64, w: data.f64}}";
     let inner = format!(
-        "flow = data.view fixtures.uvw (element: {nested}, shape: 2, strides: 24, offset: 0);\n\
-         provide data.values flow.rest.w"
+        "def flow :: Any = data.view fixtures.uvw (element: {nested}, shape: 2, strides: 24, offset: 0);\n\
+         def main :: Any = data.values flow.rest.w;"
     );
     assert_eq!(value(&inner), "2, 12");
 }
@@ -133,9 +166,9 @@ fn sizes_are_exact_past_where_f32_is_not() {
         members: vec![("bytes".into(), Member::Value(buffer(bytes)))],
     });
     let source = format!(
-        "use data;\nuse large;\n\
-         all = data.view large.bytes (element: data.u8, shape: {}, strides: 1, offset: 0);\n\
-         provide data.values (data.slice all {} {})",
+        "mod data;\nmod large;\n\
+         def all :: Any = data.view large.bytes (element: data.u8, shape: {}, strides: 1, offset: 0);\n\
+         def main :: Any = data.values (data.slice all {} {});",
         far + 8,
         far + 1,
         far + 2
@@ -143,5 +176,5 @@ fn sizes_are_exact_past_where_f32_is_not() {
     let parsed = parse_file(&source, &core_environment(), &host).unwrap();
     let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
     assert!(ran.findings.is_empty(), "{:?}", ran.findings);
-    assert_eq!(print(&ran.value), "42");
+    assert_eq!(print(&main(&ran.value)), "42");
 }

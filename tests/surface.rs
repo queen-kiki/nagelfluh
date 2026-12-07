@@ -2,7 +2,10 @@
 //! print as and the findings they give, for every former and every boundary of binding; that
 //! what is printed reads back; and the example file.
 
-use nagelfluh::parse::{SyntaxError, core_environment, format_term, parse_term};
+use nagelfluh::parse::{
+    Supply, SyntaxError, Warning, core_environment, evaluate_seen, format_term, parse_term,
+    warnings,
+};
 use nagelfluh_core::findings::FindingKind;
 
 mod support;
@@ -38,10 +41,14 @@ const CLEAN: &[(&str, &str, &str)] = &[
     ("Atom*", "Any", "Any"),
     ("(#a | #b)*", "(#a | #b)*", "(#a@1 | #b@1)*"),
     ("nat 2", "s: (s: (z: ()))", "s: (s: (z: ()))"),
-    ("x = 1; x + 2", "3", "Num"),
-    ("((x :: Num) => x * 2) 4", "8", "Num"),
+    ("let x = 1; (x, 2)", "1, 2", "Num, Num"),
+    ("((x :: Num) => (x, x)) 4", "4, 4", "Num, Num"),
     ("(x => x) #a", "#a", "#a@1"),
-    ("(x :: Num) => x * 2", "(x :: Num) => x * 2", "Num -> Num"),
+    (
+        "(x :: Num) => (x, x)",
+        "(x :: Num) => x, x",
+        "Num -> (Num, Num)",
+    ),
     ("x => y => (x, y)", "x => y => x, y", "Any -> Any -> Any"),
     (
         "(x :: Num | Text) => x",
@@ -50,16 +57,16 @@ const CLEAN: &[(&str, &str, &str)] = &[
     ),
     ("Num -> Num", "Num -> Num", "Num@2 -> Num@2"),
     (
-        "((x :: Num) => (y :: Num) => x + y) 1",
-        "(y :: Num) => 1 + y",
-        "Num -> Num",
+        "((x :: Num) => (y :: Num) => (x, y)) 1",
+        "(y :: Num) => 1, y",
+        "Num -> (1@1, Num)",
     ),
+    ("((f :: Num -> Num) => f 3) ((x :: Num) => x)", "3", "Num"),
     (
-        "((f :: Num -> Num) => f 3) ((x :: Num) => x + 1)",
-        "4",
-        "Num",
+        "let f = (x :: Any) => (x, x); f (f 1)",
+        "1, 1, 1, 1",
+        "Num, Num, Num, Num",
     ),
-    ("f = (x :: Num) => x + 1; f (f 1)", "3", "Num"),
     ("1 :: Num", "1", "Num"),
     ("(1, #a) :: (Num, Atom)", "1, #a", "Num, #a@1"),
 ];
@@ -80,8 +87,11 @@ const DROPPING: &[(&str, &str, &[FindingKind])] = &[
         "!",
         &[FindingKind::ArgumentDropped],
     ),
-    ("1 + \"a\"", "!", &[FindingKind::ArgumentDropped]),
-    ("(#a | #b) #c", "!", &[FindingKind::NotAFunction]),
+    (
+        "((x :: Num) => (y :: Num) => x) 1 \"a\"",
+        "!",
+        &[FindingKind::ArgumentDropped],
+    ),
     ("(#a).l", "!", &[FindingKind::NoSuchBox]),
     ("(#a).3", "!", &[FindingKind::PastTheEnd]),
 ];
@@ -119,8 +129,6 @@ fn the_formers_bind_as_the_spec_says() {
         ("#a | #b :: lift (#a | #b)", "(#a | #b) :: lift (#a | #b)"),
         ("l: #a, #b", "(l: #a), #b"),
         ("l: Num -> Num", "l: (Num -> Num)"),
-        ("-1 + 2 * 3", "(-1) + (2 * 3)"),
-        ("1 - 2 - 3", "(1 - 2) - 3"),
         ("lower Num & 1", "(lower Num) & 1"),
         ("#a* , #b", "(#a*), #b"),
         (
@@ -149,16 +157,23 @@ fn alternatives_of_functions_take_what_any_of_them_takes() {
     assert_eq!(type_of(source), ("#n@1 | #t@1".into(), vec![]));
 }
 
-/// A pair of functions is a record, not a function [12.8].
+/// Each part of a tuple is given the whole argument, and a constant, data or a box, gives
+/// itself: a file's root, definitions before a function, applies so.
 #[test]
-fn a_pair_of_functions_is_not_a_function() {
-    let (value, found) = value_of("(((x :: Num) => x), ((y :: Num) => y)) 1");
+fn a_tuple_applied_gives_each_part_the_argument() {
+    let pair = "(((x :: Num) => (x, x)), ((y :: Num) => {y})) 1";
+    assert_eq!(value_of(pair), ("1, 1, {1}".into(), vec![]));
+    let root = "(t: Num, ((x :: Num) => (a: x))) 1";
+    assert_eq!(value_of(root), ("t: Num, a: 1".into(), vec![]));
+    let labelled = "(f: ((x :: Num) => x), ((x :: Num) => (a: x))) 1";
+    assert_eq!(value_of(labelled).1, vec![]);
+    let constant = vec![FindingKind::AppliesConstant];
     assert_eq!(
-        (value.as_str(), found),
-        ("!", vec![FindingKind::NotAFunction])
+        value_of("(#a | #b) #c"),
+        ("#a | #b".into(), constant.clone())
     );
-    let pairing = "((x :: Num) => (x + 1, x * 2)) 3";
-    assert_eq!(value_of(pairing), ("4, 6".into(), vec![]));
+    assert_eq!(type_of("(#a | #b) #c").1, constant);
+    assert_eq!(value_of("#a !").1, vec![FindingKind::Nothing]);
 }
 
 /// A record is strict: with a part that is nothing it is nothing [22.11], also where it is
@@ -171,11 +186,11 @@ fn a_record_with_a_part_that_is_nothing_is_nothing() {
     for source in ["{!}", "l: !", "(a: !, f: (x => x))", "{!, 1}"] {
         assert_eq!(value_of(source), ("!".into(), nothing.clone()), "{source}");
     }
-    let both = "h = (n :: Num) => n + 1; \
-        f1 = (p :: (a: Num, g: Num -> Num)) => (x :: Num) => (p.g x, x); \
-        f2 = (p :: (a: Text, g: Num -> Num)) => (x :: Text) => (p.a, x); \
-        both = (f1 | f2) (a: 1, g: h);";
-    assert_eq!(value_of(&format!("{both} both 2")), ("3, 2".into(), vec![]));
+    let both = "let h = (n :: Num) => 7; \
+        let f1 = (p :: (a: Num, g: Num -> Num)) => (x :: Num) => (p.g x, x); \
+        let f2 = (p :: (a: Text, g: Num -> Num)) => (x :: Text) => (p.a, x); \
+        let both = (f1 | f2) (a: 1, g: h);";
+    assert_eq!(value_of(&format!("{both} both 2")), ("7, 2".into(), vec![]));
     let dropped = vec![FindingKind::ArgumentDropped];
     assert_eq!(
         value_of(&format!("{both} both \"t\"")),
@@ -199,9 +214,9 @@ fn a_function_that_takes_less_than_its_type_asks_does_not_fit() {
     assert_eq!(type_of(wide).1, vec![]);
     let not_every = "((h :: Any -> Any) => h 1) ((x :: Num) => x)";
     assert_eq!(value_of(not_every), ("1".into(), dropped));
-    let generic = "twice = (S :: Any) => (f :: S -> S) => (z :: S) => f (f z); \
-        twice Num ((x :: Num) => x + 1) 1";
-    assert_eq!(value_of(generic), ("3".into(), vec![]));
+    let generic = "let twice = (S :: Any) => (f :: S -> S) => (z :: S) => f (f z); \
+        twice (lift (#a | #b)) (((x :: lift #a) => #b) | ((x :: lift #b) => #a)) #a";
+    assert_eq!(value_of(generic), ("#a".into(), vec![]));
     assert_eq!(type_of(generic).1, vec![]);
 }
 
@@ -215,7 +230,7 @@ fn a_result_of_the_wrong_type_is_found_where_the_function_is_given() {
     assert_eq!(type_of(never_called).1, dropped);
     let ascribed = "((x :: Num) => \"a\") :: Num -> Num";
     assert_eq!(value_of(ascribed).1, vec![FindingKind::DoesNotFit]);
-    let fine = "((g :: Num -> Num) => 0) ((x :: Num) => x + 1)";
+    let fine = "((g :: Num -> Num) => 0) ((x :: Num) => 1)";
     assert_eq!(value_of(fine), ("0".into(), vec![]));
 }
 
@@ -249,15 +264,15 @@ fn a_function_that_shares_nothing_with_a_function_type_is_nothing() {
 /// fitted, and the result is settled at each call [25.11].
 #[test]
 fn a_result_type_that_depends_on_the_argument_is_settled_at_the_call() {
-    let same = "same = (g :: (x :: Num) -> x) => g;";
+    let same = "let same = (g :: (x :: Num) -> x) => g;";
     let kept = format!("{same} same ((x :: Num) => x) 3");
     assert_eq!(value_of(&kept), ("3".into(), vec![]));
-    let other = format!("{same} same ((x :: Num) => x + 1) 3");
+    let other = format!("{same} same ((x :: Num) => 0) 3");
     assert_eq!(
         value_of(&other),
         ("!".into(), vec![FindingKind::ResultDropped])
     );
-    let unused = format!("{same} same ((x :: Num) => x + 1)");
+    let unused = format!("{same} same ((x :: Num) => 0)");
     assert_eq!(value_of(&unused).1, vec![]);
 }
 
@@ -265,7 +280,7 @@ fn a_result_type_that_depends_on_the_argument_is_settled_at_the_call() {
 /// take all it takes, and what one of them does not take is not dropped.
 #[test]
 fn alternatives_of_functions_fit_a_function_type_together() {
-    let either = "either = ((x :: Num) => #n) | ((x :: Text) => #t);";
+    let either = "let either = ((x :: Num) => #n) | ((x :: Text) => #t);";
     let both = format!("{either} ((h :: (Num | Text) -> Any) => h (1 | \"a\")) either");
     assert_eq!(value_of(&both), ("#n | #t".into(), vec![]));
     assert_eq!(type_of(&both).1, vec![]);
@@ -297,22 +312,132 @@ fn fold_replaces_every_box_innermost_first() {
         value_of("fold ((b :: Any) => unbox b) {1, {2}}"),
         ("1, 2".into(), vec![])
     );
-    let size = "fold (((n :: (leaf: Num)) => 1) \
-        | ((n :: (node: (Num, Num))) => n.node.0 + n.node.1)) \
+    let leaves = "fold (((n :: (leaf: Num)) => n.leaf) | ((n :: (node: Any)) => n.node)) \
         (node: (leaf: 5, node: (leaf: 6, leaf: 7)))";
-    assert_eq!(value_of(size), ("3".into(), vec![]));
-    assert_eq!(type_of(size), ("Num".into(), vec![]));
+    assert_eq!(value_of(leaves), ("5, 6, 7".into(), vec![]));
+    assert_eq!(type_of(leaves).1, vec![]);
+}
+
+/// A name is the set of all its definitions in scope; none hides another, a parameter
+/// included, and a definition repeated changes nothing [2.6].
+#[test]
+fn a_name_is_all_its_definitions_in_scope() {
+    assert_eq!(
+        value_of("let x = 1; let x = 2; x"),
+        ("1 | 2".into(), vec![])
+    );
+    assert_eq!(value_of("let x = 1; let x = 1; x"), ("1".into(), vec![]));
+    assert_eq!(
+        value_of("let x = 1; ((x :: Num) => x) 2"),
+        ("1 | 2".into(), vec![])
+    );
+    let overloaded = "let f = (x :: Num) => #n; let f = (x :: Text) => #t;";
+    assert_eq!(
+        value_of(&format!("{overloaded} f \"a\"")),
+        ("#t".into(), vec![])
+    );
+    assert_eq!(
+        value_of(&format!("{overloaded} f 1")),
+        ("#n".into(), vec![])
+    );
+    assert_eq!(type_of(&format!("{overloaded} f (1 | \"a\")")).1, vec![]);
+}
+
+/// The warnings of the file `source`, without the standard library, in words.
+fn warned(source: &str) -> Vec<String> {
+    let parsed = file(&format!("#![no_std]\n{source}"));
+    let (_, seen) = evaluate_seen(&parsed, Supply::Types).unwrap();
+    warnings(&parsed, &seen)
+        .iter()
+        .map(Warning::message)
+        .collect()
+}
+
+/// A definition joining others is warned about when the join may not be what is meant:
+/// functions whose argument types are the same or overlap, along the whole curried chain; a
+/// constant; and a definition the others already hold.
+#[test]
+fn joins_that_may_not_be_meant_are_warned_about() {
+    let same = "multiple definitions with the same argument type";
+    let overlapping = "multiple definitions with overlapping argument types";
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            "def f :: Num -> Any = (x :: Num) => #n;\n\
+             def f :: Text -> Any = (x :: Text) => #t;",
+            &[],
+        ),
+        (
+            "def g :: Num -> Any = (x :: Num) => #a;\n\
+             def g :: Num -> Any = (x :: Num) => #b;",
+            &[same],
+        ),
+        (
+            "def h :: Num -> Any = (x :: Num) => #a;\n\
+             def h :: Int -> Any = (x :: Int) => #b;",
+            &[overlapping],
+        ),
+        (
+            "def k :: Num -> Num -> Any = (x :: Num) => (y :: Num) => #a;\n\
+             def k :: Num -> Text -> Any = (x :: Num) => (y :: Text) => #b;",
+            &[],
+        ),
+        (
+            "def c :: Any = 1;\ndef c :: Any = 2;",
+            &["multiple definitions of constant"],
+        ),
+        (
+            "def d :: Any = 1 | 2;\ndef d :: Any = 1;",
+            &["additional declaration does nothing"],
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(warned(source), expected, "{source}");
+    }
+}
+
+/// `use e.*` brings in the labels every value of `e` has, and says which it leaves out.
+#[test]
+fn use_of_a_record_says_what_it_leaves_out() {
+    let source = "def r :: Any = (a: 1) | (a: 2, b: 3);\nuse r.*;\ndef main :: Any = a;";
+    assert_eq!(warned(source), ["use leaves out b"]);
+    let main = ran(&file(&format!("#![no_std]\n{source}")));
+    assert_eq!(nagelfluh::parse::print(&main.value), "1 | 2");
 }
 
 #[test]
-fn a_former_written_as_an_application_is_not_a_value() {
-    for source in ["unbox", "fold", "fold (x => x)"] {
+fn a_former_without_its_operands_does_not_parse() {
+    for source in ["unbox", "fold", "fold (x => x)", "Univ"] {
         let errors = parse_term(source, &core_environment()).unwrap_err();
         assert!(
-            matches!(errors.as_slice(), [SyntaxError::FormerAlone { .. }]),
+            matches!(errors.as_slice(), [SyntaxError::Unexpected { .. }]),
             "{source}: {errors:?}"
         );
     }
+}
+
+#[test]
+fn a_keyword_is_never_a_name() {
+    for source in ["let unbox = 1; unbox", "(Num => Num)", "let key = 1; key"] {
+        assert!(parse_term(source, &core_environment()).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn an_atom_may_be_written_with_a_keyword() {
+    assert_eq!(
+        value_of("#fold, #Num, #mu, #μ"),
+        ("#fold, #Num, #mu, #μ".into(), vec![])
+    );
+}
+
+#[test]
+fn a_universe_holds_the_types_of_its_level() {
+    assert_eq!(value_of("(Num :: Univ 1)"), ("Num".into(), vec![]));
+    assert_eq!(
+        value_of("((Num, Text) :: Univ 1)"),
+        ("Num, Text".into(), vec![])
+    );
+    assert_eq!(value_of("(Univ 1 :: Univ 2)").1, vec![]);
 }
 
 /// What a value prints as is a term with that value.
@@ -351,39 +476,39 @@ fn the_example_runs_and_checks() {
 #[test]
 fn a_value_that_may_be_nothing_is_a_type_error() {
     let typed = |term: &str| {
-        let source = format!("in = given (x: Num);\nprovide {term}");
-        kinds(&support::checked(&file(&source)))
+        let source = format!("given in :: (x: Num);\ndef main :: Any = {term};");
+        let mut found = kinds(&support::checked(&file(&source)));
+        // The type of `main` asks again whether its value is something.
+        found.dedup();
+        found
     };
     assert_eq!(typed("in.x"), []);
-    assert_eq!(typed("in.x + 1"), []);
     assert_eq!(typed("((y :: Num) => (y, y)) in.x"), []);
     // What a number shares with the whole numbers may be nothing.
     assert_eq!(typed("in.x & lower Int"), [FindingKind::Nothing]);
     assert_eq!(
-        typed("((y :: Num) => y + 1) (in.x & lower Int)"),
+        typed("((y :: Num) => (y, y)) (in.x & lower Int)"),
         [FindingKind::Nothing]
     );
     // A function that does not take every number is not given one.
-    assert_eq!(
-        typed("((y :: Int) => y) in.x"),
-        [FindingKind::ArgumentDropped]
-    );
+    let dropped = typed("((y :: Int) => y) in.x");
+    assert_eq!(dropped.first(), Some(&FindingKind::ArgumentDropped));
 }
 
 /// Alternatives of functions that together take an argument give, for one that is not known,
 /// the join of what each gives.
 #[test]
 fn alternatives_that_take_an_argument_together_give_something() {
-    let source = "in = given (s: (circle: Num | square: Num));\n\
-        provide (((c :: (circle: Num)) => c.circle * 3) \
-        | ((q :: (square: Num)) => q.square * 4)) in.s";
+    let source = "given in :: (s: (circle: Num | square: Num));\n\
+        def main :: Any = (((c :: (circle: Num)) => {c.circle}) \
+        | ((q :: (square: Num)) => {q.square})) in.s;";
     let outcome = support::checked(&file(source));
     assert_eq!(
         (
             nagelfluh::parse::print_type(&outcome.value),
             kinds(&outcome)
         ),
-        ("Num".into(), vec![])
+        ("{Num}".into(), vec![])
     );
 }
 
@@ -394,8 +519,8 @@ fn alternatives_that_take_an_argument_together_give_something() {
 fn a_fold_has_the_type_its_function_gives() {
     let typed = |handlers: &str| {
         let source = format!(
-            "in = given (tree: μ T. leaf: Num | node: (T, T));\n\
-             provide fold ({handlers}) in.tree"
+            "given in :: (tree: μ T. leaf: Num | node: (T, T));\n\
+             def main :: Any = fold ({handlers}) in.tree;"
         );
         let outcome = support::checked(&file(&source));
         (
@@ -403,7 +528,7 @@ fn a_fold_has_the_type_its_function_gives() {
             kinds(&outcome),
         )
     };
-    let node = "((n :: (node: (Num, Num))) => n.node.0 + n.node.1)";
+    let node = "((n :: (node: (Num, Num))) => n.node.0)";
     let count = format!("((n :: (leaf: Num)) => 1) | {node}");
     assert_eq!(typed(&count), ("Num".into(), vec![]));
     let sum = format!("((n :: (leaf: Num)) => n.leaf) | {node}");
@@ -418,8 +543,8 @@ fn a_fold_has_the_type_its_function_gives() {
 fn a_fold_that_builds_a_tuple_has_a_type() {
     let typed = |of_layer: &str| {
         let source = format!(
-            "in = given (drink: (μ L. glass: () | layer: (Num, L)));\n\
-             provide fold (((g :: (glass: ())) => ()) | ({of_layer})) in.drink"
+            "given in :: (drink: (μ L. glass: () | layer: (Num, L)));\n\
+             def main :: Any = fold (((g :: (glass: ())) => ()) | ({of_layer})) in.drink;"
         );
         kinds(&support::checked(&file(&source)))
     };
@@ -427,46 +552,4 @@ fn a_fold_that_builds_a_tuple_has_a_type() {
     assert_eq!(typed("(l :: (layer: Any)) => l.layer"), []);
     // A function that takes less under a layer than is there is not given it.
     assert!(typed("(l :: (layer: (Num, Num))) => l.layer").contains(&FindingKind::ArgumentDropped));
-}
-
-/// A relation between values is a type [28.10]: `math.above x` is the numbers larger than `x`,
-/// and a function type whose result depends on its argument says what the function gives for
-/// each argument. It is settled at each call, where the argument is known.
-#[test]
-fn a_relation_between_the_argument_and_the_result_is_a_type() {
-    let ran = |term: &str| {
-        let source = format!("use math;\nprovide {term}");
-        let outcome = ran(&file(&source));
-        (nagelfluh::parse::print(&outcome.value), kinds(&outcome))
-    };
-    assert_eq!(ran("math.above 3"), ("above 3".into(), vec![]));
-    assert_eq!(
-        ran("math.above 3 & math.below 5"),
-        ("above 3 & below 5".into(), vec![])
-    );
-    assert_eq!(ran("4.5 & math.above 3"), ("4.5".into(), vec![]));
-    assert_eq!(
-        ran("3 & math.above 3"),
-        ("!".into(), vec![FindingKind::Nothing])
-    );
-    assert_eq!(
-        ran("math.above 2 & math.below 6 & lower Int"),
-        ("3 | 4 | 5".into(), vec![])
-    );
-    let grows = "grows = (g :: (x :: Num) -> math.above x) => g;";
-    assert_eq!(
-        ran(&format!("{grows} grows ((x :: Num) => x + 1) 3")),
-        ("4".into(), vec![])
-    );
-    let shrinks = format!("{grows} grows ((x :: Num) => x - 1) 3");
-    assert_eq!(
-        ran(&shrinks),
-        ("!".into(), vec![FindingKind::ResultDropped])
-    );
-    // The pairs whose second is larger than the argument.
-    let pairs = "after = (g :: (x :: Num) -> (Num, math.above x)) => g;";
-    let kept = format!("{pairs} after ((x :: Num) => (x, x * 2)) 3");
-    assert_eq!(ran(&kept), ("3, 6".into(), vec![]));
-    let lost = format!("{pairs} after ((x :: Num) => (x, x)) 3");
-    assert_eq!(ran(&lost), ("!".into(), vec![FindingKind::ResultDropped]));
 }

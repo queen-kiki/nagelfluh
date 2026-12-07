@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use super::lines::{Lines, Place};
 use super::{CompletionKind, Document, Highlight, PreviewLines, SymbolKind, TokenKind};
-use crate::parse::{Span, format_file};
+use crate::parse::{Severity, Span, format_file};
 
 /// What the diagnostics are said to come from.
 const SOURCE: &str = "nagelfluh";
@@ -292,7 +292,10 @@ fn diagnostics(document: &Document) -> Vec<Diagnostic> {
         .iter()
         .map(|diagnostic| Diagnostic {
             range: range(&lines, diagnostic.span.clone()),
-            severity: Some(DiagnosticSeverity::ERROR),
+            severity: Some(match diagnostic.severity {
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+            }),
             source: Some(SOURCE.to_string()),
             message: diagnostic.message.clone(),
             ..Diagnostic::default()
@@ -376,10 +379,22 @@ fn rows(row: &PreviewLines) -> Vec<Vec<(String, Option<String>)>> {
     rows
 }
 
+/// Every definition of the name at `offset`: a name is all of them.
 fn definition(document: &Document, offset: usize, uri: Uri) -> Option<GotoDefinitionResponse> {
-    let span = document.definition(offset)?;
-    let range = range(&Lines::new(document.text()), span);
-    Some(GotoDefinitionResponse::Scalar(Location { uri, range }))
+    let lines = Lines::new(document.text());
+    let mut locations: Vec<Location> = document
+        .definitions(offset)
+        .into_iter()
+        .map(|span| Location {
+            uri: uri.clone(),
+            range: range(&lines, span),
+        })
+        .collect();
+    match locations.len() {
+        0 => None,
+        1 => locations.pop().map(GotoDefinitionResponse::Scalar),
+        _ => Some(GotoDefinitionResponse::Array(locations)),
+    }
 }
 
 fn completions(document: &Document, offset: usize) -> CompletionResponse {

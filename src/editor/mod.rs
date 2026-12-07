@@ -1,10 +1,9 @@
-//! A program as the language server reads it: per given, definition and the result its checked
+//! A program as the language server reads it: per given, definition and `main` its checked
 //! type, shown as people read types, and the findings in its statement; a function's parameters;
-//! what the program provides and what each place is.
+//! what `main` is and what each place is.
 
 use nagelfluh_core::{
     findings::{Finding, FindingKind},
-    program::Program,
     run::Seen,
     value::Value,
 };
@@ -12,14 +11,12 @@ use nagelfluh_core::{
 use crate::{
     host::Host,
     parse::{
-        OutlineFunction, Parsed, Ran, Severity, Span, Supply, SyntaxError, core_environment,
-        evaluate_seen, message_with, outline, parse_file_recovering, print_type, result_type,
-        severity,
+        OutlineFunction, Parsed, Ran, Severity, Span, StatementKind, Supply, SyntaxError,
+        core_environment, evaluate_seen, main_type_of, message_with, outline,
+        parse_file_recovering, print_type, result_type, severity, warnings,
     },
 };
 
-/// The key of the provided result, and of a function's.
-pub const RESULT: &str = "result";
 /// The keys of input nodes start so: `given p`.
 pub const GIVEN: &str = "given ";
 
@@ -29,8 +26,10 @@ pub struct EditorGraph {
     pub parameters: Vec<(String, String)>,
     pub errors: Vec<SyntaxError>,
     pub findings: Vec<NodeFinding>,
-    /// What the file provides.
+    /// What the file's `main` is.
     pub provided: Option<Preview>,
+    /// The warnings, in words, each where it is.
+    pub warnings: Vec<(Span, String)>,
     /// What each place of the file is, where it was reached.
     pub previews: Vec<(Span, Preview)>,
 }
@@ -94,42 +93,41 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
         });
     }
 
-    let all_types = definition_types(parsed.body(), &types);
-    // The program defines the module of each `use` first, then the file's definitions.
-    let def_types = all_types.get(outline.uses.len()..).unwrap_or_default();
-    for (index, def) in outline.definitions.iter().enumerate() {
-        let type_of = def_types.get(index).and_then(Option::as_ref);
+    for def in &outline.definitions {
+        if def.kind == StatementKind::Given {
+            continue;
+        }
+        let type_of = value_type(&parsed, &def.value.span, &types);
         let node_findings = take_findings(&mut all_findings, &def.statement_span);
         let function = def.value.function.as_ref();
         nodes.push(EditorNode {
             key: def.name.clone(),
-            ty: type_of.map(shown).unwrap_or_default(),
-            inner: function.map(|function| inner_graph(function, type_of)),
+            ty: type_of.as_ref().map(shown).unwrap_or_default(),
+            inner: function.map(|function| inner_graph(function, type_of.as_ref())),
             findings: node_findings,
         });
     }
 
-    let result_span = outline
-        .provided
-        .as_ref()
-        .map(|p| p.statement_span.clone())
-        .unwrap_or(0..source.len());
-    let result_findings = take_findings(&mut all_findings, &result_span);
-    nodes.push(EditorNode {
-        key: RESULT.to_owned(),
-        ty: shown(&checked.value),
-        inner: None,
-        findings: result_findings,
-    });
-
+    let main = main_type_of(&checked.value);
     Some(EditorGraph {
         nodes,
         parameters: Vec::new(),
         errors,
         findings: all_findings,
-        provided: Some(Preview::of(&checked.value)),
+        provided: main.as_ref().map(Preview::of),
+        warnings: warnings(&parsed, &types)
+            .into_iter()
+            .map(|warning| (warning.span.clone(), warning.message()))
+            .collect(),
         previews: previews(&parsed, &types),
     })
+}
+
+/// What the check saw of the value written at `span`: the place there, when there is one.
+fn value_type(parsed: &Parsed, span: &Span, types: &Seen) -> Option<Value> {
+    let place = parsed.places.iter().rposition(|at| at == span)?;
+    let place = nagelfluh_core::program::Place(u32::try_from(place).ok()?);
+    types.get(&place).cloned()
 }
 
 /// What each place of the program is, where the check reached it.
@@ -161,21 +159,6 @@ fn inner_graph(func: &OutlineFunction, fn_type: Option<&Value>) -> EditorGraph {
         parameters,
         ..EditorGraph::default()
     }
-}
-
-/// The checked type of each top-level definition, in order: what the check saw at the place
-/// of its value. `None` for one the check did not reach.
-fn definition_types(program: &Program, types: &Seen) -> Vec<Option<Value>> {
-    let mut out = Vec::new();
-    let mut current = program;
-    while let Program::Define { value, body, .. } = current {
-        out.push(match value.as_ref() {
-            Program::At(place, _) => types.get(&place.0).cloned(),
-            _ => None,
-        });
-        current = body;
-    }
-    out
 }
 
 /// A finding where it is, its types written with the names in scope there.

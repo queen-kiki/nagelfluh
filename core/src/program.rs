@@ -332,6 +332,43 @@ impl Program {
         })
     }
 
+    /// The variables the program reads from outside it, counted from its outside, each once
+    /// and in order.
+    pub fn free_variables(&self) -> std::collections::BTreeSet<usize> {
+        let mut found = std::collections::BTreeSet::new();
+        self.free_under(0, &mut found);
+        found
+    }
+
+    /// The variables bound `binders` or more binders out, counted from there, into `found`.
+    fn free_under(&self, binders: usize, found: &mut std::collections::BTreeSet<usize>) {
+        crate::deep::deep(|| match self {
+            Program::Variable(index) => {
+                if *index >= binders {
+                    found.insert(index - binders);
+                }
+            }
+            Program::Recursive { description, .. } => description.free_under(binders + 1, found),
+            Program::Define { value, body, .. } => {
+                value.free_under(binders, found);
+                body.free_under(binders + 1, found);
+            }
+            Program::Lambda { domain, body, .. } => {
+                domain.free_under(binders, found);
+                body.free_under(binders + 1, found);
+            }
+            // The other formers bind nothing: each part is read under the same binders.
+            other => {
+                let parts = std::cell::RefCell::new(std::mem::take(found));
+                other.rebuilt(&|part| {
+                    part.free_under(binders, &mut parts.borrow_mut());
+                    Program::Variable(0)
+                });
+                *found = parts.into_inner();
+            }
+        })
+    }
+
     /// The program with every variable bound `from` or more binders out bound `by` further
     /// out: room for `by` new binders around it, inside the nearest `from`.
     pub fn raised(&self, from: usize, by: usize) -> Program {

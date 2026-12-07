@@ -115,15 +115,15 @@ something the type takes, the function must take it, drop nothing, and give what
 the result takes. Where the type of the result depends on the argument it is not known there;
 the function stays restricted to the type, and its result is checked at each call.
 
-A finding is a value that does not fit (`model/Core/Evaluator.lean`, `Drops`, `Unfit`), or a
-value that may be nothing:
+A finding is a value that does not fit (`model/Core/Evaluator.lean`, `Drops`, `Unfit`), a value
+that may be nothing, or a warning:
 
 | finding | where |
 |---|---|
 | `ArgumentDropped` | an argument does not fit the domain; alternatives of functions take what any takes; a function given where a function type is wanted does not keep its contract |
 | `ResultDropped` | the result of a restricted function does not fit its result type |
 | `DoesNotFit` | `e :: T`, also for a function that does not keep the contract of `T`; `a & b` asks and drops nothing |
-| `NotAFunction` | something that is not a function is applied |
+| `AppliesConstant` | a warning, nothing dropped: something with no function in it is applied, and gives itself |
 | `NotData` | an operation, `T*`, a recursive type or `fold` is given something that is not data |
 | `NoSuchBox`, `PastTheEnd` | a label or position is read in a tuple that does not have it |
 | `Nothing` | a term is nothing, or cannot be shown to be something: `!` is failure |
@@ -175,8 +175,11 @@ part by part, so they do not overflow the stack.
 - A label or a position read in data that is not known, where a tuple is dropped, gives what
   is left "or nothing".
 - `a | !` is `a`, also when `a` is a function.
-- What holds no function, applied, is found once, as `NotAFunction`; the rules also count its
-  argument as dropped [25.6], [25.7].
+- A tuple applied gives each part the whole argument, `(f, g) z = (f z, g z)`; data and a box,
+  labelled or not, are constants and give themselves, or nothing when the argument is nothing.
+  What holds no function, applied, is found once, as the warning `AppliesConstant`. The Lean
+  rules make these nothing and count the argument as dropped [12.7], [12.8], [25.6].
+- `a | a` is `a` for any value, functions too [2.6].
 - An operation of a host may say it has no result for some arguments, such as vectors of
   different widths; that is an `ArgumentDropped`. In the Lean rules an operation has a result
   for everything.

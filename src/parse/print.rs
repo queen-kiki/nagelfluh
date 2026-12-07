@@ -16,7 +16,7 @@ use nagelfluh_core::{
     value::{Closure, Environment, Value},
 };
 
-use super::{BINARY, NEGATION, format::format_value};
+use super::format::format_value;
 
 /// Wide enough that a value is written on one line.
 const ONE_LINE: usize = usize::MAX / 2;
@@ -308,7 +308,7 @@ impl Writer<'_> {
             Program::Define { name, value, body } => {
                 let value = self.text(value);
                 let body = self.under(&name.0, body);
-                format!("({} = {value}; {body})", name.0)
+                format!("(let {} = {value}; {body})", name.0)
             }
             Program::Lambda {
                 parameter,
@@ -358,7 +358,7 @@ impl Writer<'_> {
         }
     }
 
-    /// `f a`; an operator of the host applied to all it takes as it is written, `a + b`.
+    /// `f a b`
     fn application(&mut self, function: &Program, argument: &Program) -> String {
         let mut applied = vec![argument];
         let mut head = unplaced(function);
@@ -369,12 +369,7 @@ impl Writer<'_> {
         applied.reverse();
         let arguments: Vec<String> = applied.iter().map(|a| self.text(a)).collect();
         let head = self.text(head);
-        let written_as_operator = head == NEGATION && arguments.len() == 1
-            || BINARY.iter().any(|(name, _, _)| *name == head) && arguments.len() == 2;
-        match written_as_operator {
-            true => operation_text(&head, &arguments),
-            false => format!("({head} {})", arguments.join(" ")),
-        }
+        operation_text(&head, &arguments)
     }
 }
 
@@ -390,15 +385,9 @@ fn operator_of(closure: &Closure) -> Option<&str> {
     }
 }
 
-/// An operation of the host on its arguments: an operator as it is written, else its name
-/// applied.
+/// `name` applied to its arguments.
 fn operation_text(name: &str, arguments: &[String]) -> String {
-    let sign = BINARY.iter().find(|(found, _, _)| *found == name);
-    match (sign, arguments) {
-        (Some((_, sign, _)), [first, second]) => format!("({first} {sign} {second})"),
-        (None, [of]) if name == NEGATION => format!("(-{of})"),
-        _ => format!("({name} {})", arguments.join(" ")),
-    }
+    format!("({name} {})", arguments.join(" "))
 }
 
 fn unplaced(program: &Program) -> &Program {

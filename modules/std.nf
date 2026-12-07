@@ -1,6 +1,5 @@
 // The standard library: its parts by name.
+#![no_std]
 
-use math;
-use data;
-
-provide (math: math, data: data)
+mod prelude;
+mod data;

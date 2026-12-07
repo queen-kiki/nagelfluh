@@ -1,7 +1,8 @@
-//! Names to de Bruijn indices: an `Ast` becomes a program of the core. A name is the innermost
-//! lambda parameter, recursive type or definition of that name, else the environment's; every
+//! Names to de Bruijn indices: an `Ast` becomes a program of the core. A name is every lambda
+//! parameter, recursive type and definition of that name in scope, and the environment's, joined
+//! by `|` (`scope.rs`); every
 //! application, projection, label lookup, ascription, label, lambda and given is wrapped in a place
-//! whose span is kept. `unbox a` and `fold f a` are the formers, not applications.  The program's
+//! whose span is kept. A keyword is its former, a base type its data, `key` the scope's key. The program's
 //! free variables are what it reads from around it: the modules it uses and the values of the
 //! environment that are not plain data; plain data is a constant. A given is the field of the
 //! parameter `givens.rs` makes for it; a given in the type of a given is an error. Knows the AST,
@@ -11,25 +12,29 @@
 use std::sync::Arc;
 
 use nagelfluh_core::{
-    data::{Data, Leaf, Token},
+    data::{Data, Leaf, Seal, Token},
     deep,
     program::{Place, Program, Written},
     value::Value,
 };
 
-use crate::host::{Host, ModuleError};
+use crate::{
+    host::{Host, ModuleError},
+    modules::universe::universe,
+};
 
 use super::{
-    ANY, Environment, FOLD, REPETITION, SyntaxError, UNBOX, core_type,
-    format::ascribed_type,
-    grammar::{Ast, Span},
-    key::{self, KEY},
-    names::Scopes,
+    ANY, Environment, SyntaxError, core_type,
+    grammar::{Ast, Span, Statement, StatementKind},
+    key, record,
+    scope::{Known, Scope, Scopes},
+    warnings::{Warning, WarningKind},
 };
 
 /// What resolving gave: the program, its places and the names in scope at each, what it reads
 /// from around it, and the errors.
 pub struct Resolved {
+    pub warnings: Vec<Warning>,
     pub program: Program,
     pub places: Vec<Span>,
     pub scopes: Scopes,
@@ -37,38 +42,39 @@ pub struct Resolved {
     pub errors: Vec<SyntaxError>,
 }
 
-/// `ast` as a program, which is a scope: the keys written in it are sealed by its digest.
-pub fn resolve(ast: &Ast, environment: &Environment, host: Option<&Host>) -> Resolved {
+/// `ast` as a program, which is a scope, its `key` sealed by `seal`: under `key::pending()`,
+/// by the digest of the scope it is written in.
+pub fn resolve(ast: &Ast, environment: &Environment, host: Option<&Host>, seal: Seal) -> Resolved {
     let mut resolver = Resolver {
         environment,
         host,
-        scope: Vec::new(),
-        scopes: Scopes::default(),
-        chain: None,
+        seal,
+        scope: Scope::default(),
         places: Vec::new(),
         read: Vec::new(),
         failed: Vec::new(),
         errors: Vec::new(),
+        warnings: Vec::new(),
     };
     let program = key::sealed_program(resolver.resolve(ast));
     Resolved {
+        warnings: resolver.warnings,
         program,
         places: resolver.places,
-        scopes: resolver.scopes,
+        scopes: resolver.scope.recorded(),
         read: resolver.read.into_iter().map(|(_, value)| value).collect(),
         errors: resolver.errors,
     }
 }
 
-struct Resolver<'a, 's> {
+struct Resolver<'a> {
     environment: &'a Environment,
     host: Option<&'a Host>,
-    /// The names in scope: parameters of lambdas, recursive types and definitions.
-    scope: Vec<&'s str>,
-    /// The same, with where each definition's value is, for each place (`names.rs`).
-    scopes: Scopes,
-    /// The innermost entry of `scopes` in scope here.
-    chain: Option<usize>,
+    /// What `key` is sealed by.
+    seal: Seal,
+    /// The binders around what is being resolved: parameters of lambdas, recursive types and
+    /// definitions (`scope.rs`).
+    scope: Scope,
     places: Vec<Span>,
     /// What the program reads from around it, each under the name it is read by.
     read: Vec<(String, Value)>,
@@ -76,6 +82,7 @@ struct Resolver<'a, 's> {
     /// given and in the program's body.
     failed: Vec<String>,
     errors: Vec<SyntaxError>,
+    warnings: Vec<Warning>,
 }
 
 fn leaf(token: Token, level: i64) -> Program {
@@ -93,7 +100,7 @@ fn moved(by: i64, of: Program) -> Program {
     }
 }
 
-impl<'a, 's> Resolver<'a, 's> {
+impl<'a, 's> Resolver<'a> {
     /// `ast` as a program: a walk as deep as the tree, so each level through `deep`.
     fn resolve(&mut self, ast: &'a Ast<'s>) -> Program {
         deep(|| self.resolved(ast))
@@ -105,7 +112,11 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Number(x, level, _, _) => leaf(Token::number(*x), *level),
             Ast::Text(text, level, _) => leaf(Token::text(text), *level),
             Ast::Name(name, span) => self.name(name, span),
-            Ast::Levelled(name, level, span) => match core_type(name, Some(*level)) {
+            Ast::Levelled(name, _, span) => self.error(SyntaxError::NoLevels {
+                name: (*name).into(),
+                span: span.clone(),
+            }),
+            Ast::Base(name, level, span) => match core_type(name, *level) {
                 Some(value) => Program::Constant(value),
                 None => self.error(SyntaxError::NoLevels {
                     name: (*name).into(),
@@ -113,6 +124,36 @@ impl<'a, 's> Resolver<'a, 's> {
                 }),
             },
             Ast::Bare(name, level) => leaf(Token::name(name), *level),
+            Ast::Key(_) => key::pair(&self.seal),
+            Ast::Unbox(of, span) => {
+                let opened = Program::Unbox {
+                    label: None,
+                    of: self.arc(of),
+                };
+                self.at(span, opened)
+            }
+            Ast::Fold(function, of, span) => {
+                let folded = Program::Fold {
+                    function: self.arc(function),
+                    of: self.arc(of),
+                };
+                self.at(span, folded)
+            }
+            Ast::Univ(level, span) => {
+                let universe = universe(self.resolve(level));
+                self.at(span, universe)
+            }
+            Ast::Ascribed(value, type_of, span) => {
+                let fit = Program::Fit {
+                    value: self.arc(value),
+                    to: Arc::new(moved(-1, self.resolve(type_of))),
+                };
+                self.at(span, fit)
+            }
+            Ast::Many(of, span) => {
+                let many = Program::Many(self.arc(of));
+                self.at(span, many)
+            }
             Ast::Boxed(inside) => Program::Boxed {
                 label: None,
                 content: self.arc(inside),
@@ -124,11 +165,9 @@ impl<'a, 's> Resolver<'a, 's> {
                 let name = Written(Arc::from(*name));
                 self.at(span, Program::Recursive { name, description })
             }
-            Ast::Given(_, span) => self.error(SyntaxError::GivenInGivenType { span: span.clone() }),
-            Ast::Use(name, span, native) => self.used(name, span, *native),
+            Ast::Module(name, span, native) => self.module(name, span, *native).0,
             Ast::Lambda { .. } => self.lambda(ast),
             Ast::Apply(function, argument, span) => self.application(function, argument, span),
-            Ast::Operator(name, span, operands) => self.operator(name, span, operands),
             Ast::Project(inside, position, span) => {
                 let projected = Program::Project {
                     index: *position,
@@ -153,20 +192,127 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Tuple(parts, _) => self.joined(parts, Data::unit(), Program::Tuple),
             Ast::Sum(parts) => self.joined(parts, Data::nothing(), Program::Sum),
             Ast::Meet(parts) => self.joined(parts, Data::nothing(), Program::Meet),
-            Ast::Define(statement, body) => {
-                let value = self.placed(&statement.value, &statement.value_span);
-                let place = match &value {
-                    Program::At(place, _) => Some(place.0),
-                    _ => None,
+            Ast::Define(statement, body) => self.statement(statement, body),
+        }
+    }
+
+    /// `statement` in front of `body`: what it binds in scope over `body`.
+    fn statement(&mut self, statement: &'a Statement<'s>, body: &'a Ast<'s>) -> Program {
+        let (value, known) = match statement.kind {
+            StatementKind::UseAll => return self.use_all(statement, body),
+            StatementKind::Mod => {
+                let (program, value) = match &statement.value {
+                    Ast::Module(name, span, native) => self.module(name, span, *native),
+                    other => (self.resolve(other), None),
                 };
-                let value = Arc::new(value);
-                let body = Arc::new(self.under_valued(statement.name, place, body));
-                Program::Define {
-                    name: Written(statement.name.into()),
-                    value,
-                    body,
-                }
+                (program, value.map_or(Known::Nothing, Known::Value))
             }
+            StatementKind::Use => {
+                let program = self.resolve(&statement.value);
+                (program.clone(), Known::Program(program))
+            }
+            StatementKind::Def | StatementKind::Let | StatementKind::Given => {
+                let program = self.defined(statement);
+                (program.clone(), Known::Program(program))
+            }
+        };
+        let place = match &value {
+            Program::At(place, _) => Some(place.0),
+            _ => None,
+        };
+        let body = Arc::new(self.under_known(statement.name, place, known, body));
+        Program::Define {
+            name: Written(statement.name.into()),
+            value: Arc::new(value),
+            body,
+        }
+    }
+
+    /// The value of a `def` or a `let`, tested against its type when it has one, at its place.
+    fn defined(&mut self, statement: &'a Statement<'s>) -> Program {
+        let Some(type_of) = &statement.type_of else {
+            return self.placed(&statement.value, &statement.value_span);
+        };
+        let fit = Program::Fit {
+            value: self.arc(&statement.value),
+            to: Arc::new(moved(-1, self.resolve(type_of))),
+        };
+        self.at(&statement.value_span, fit)
+    }
+
+    /// `use e.*` in front of `body`: every label every value of `e` has, bound to what `e` holds
+    /// under it. The labels must be known where the `use` is written.
+    fn use_all(&mut self, statement: &'a Statement<'s>, body: &'a Ast<'s>) -> Program {
+        let record = self.resolve(&statement.value);
+        let depth = self.scope.depth();
+        let Some(known) = self.static_value(&record, depth) else {
+            self.errors.push(SyntaxError::UnknownLabels {
+                span: statement.value_span.clone(),
+            });
+            return self.resolve(body);
+        };
+        let (labels, left_out) = record::labels_every_value_has(&known);
+        if !left_out.is_empty() {
+            self.warnings.push(Warning {
+                kind: WarningKind::UseLeavesOut(left_out),
+                span: statement.value_span.clone(),
+            });
+        }
+        let fields: Vec<(String, Value)> = labels
+            .into_iter()
+            .filter_map(|label| {
+                let value = known.got(&Some(label.as_str().into())).ok()?;
+                Some((label, value))
+            })
+            .collect();
+        self.scope.enter(USED, None, Known::Value(known.clone()));
+        for (label, value) in &fields {
+            self.scope.enter(label, None, Known::Value(value.clone()));
+        }
+        let mut program = self.resolve(body);
+        for (position, (label, _)) in fields.iter().enumerate().rev() {
+            self.scope.leave();
+            program = Program::Define {
+                name: Written(Arc::from(label.as_str())),
+                value: Arc::new(Program::Get {
+                    label: label.as_str().into(),
+                    of: Arc::new(Program::Variable(position)),
+                }),
+                body: Arc::new(program),
+            };
+        }
+        self.scope.leave();
+        Program::Define {
+            name: Written(Arc::from(USED)),
+            value: Arc::new(record),
+            body: Arc::new(program),
+        }
+    }
+
+    /// The value `program` has, resolved under `depth` binders, when what it reads is known
+    /// where it is written: what a `use e.*` asks of `e`.
+    fn static_value(&self, program: &Program, depth: usize) -> Option<Value> {
+        let reads = self.read.len();
+        let total = depth + reads;
+        let mut inputs = vec![Value::nothing(); total];
+        for variable in program.free_variables() {
+            let value = match variable < depth {
+                true => self.known_value(depth - 1 - variable)?,
+                false => self.read.get(variable - depth)?.1.clone(),
+            };
+            inputs[total - 1 - variable] = value;
+        }
+        let ran = nagelfluh_core::run::run(&program.without_places(), &inputs).ok()?;
+        Some(ran.value)
+    }
+
+    /// What the binder at `position`, counted from the outermost, is known to be.
+    fn known_value(&self, position: usize) -> Option<Value> {
+        match self.scope.known(position).clone() {
+            Known::Nothing => None,
+            Known::Value(value) => Some(value),
+            Known::Program(program) => self.static_value(&program, position),
+            Known::Within(domain) => self.static_value(&domain, position)?.bounded().ok(),
         }
     }
 
@@ -219,7 +365,7 @@ impl<'a, 's> Resolver<'a, 's> {
             };
             return self.at(span, arrow);
         }
-        let body = self.under(parameter, body);
+        let body = self.under_known(parameter, None, Known::Within(domain.clone()), body);
         let lambda = key::sealed(Program::Lambda {
             parameter: Written(Arc::from(*parameter)),
             domain: Arc::new(domain),
@@ -228,47 +374,18 @@ impl<'a, 's> Resolver<'a, 's> {
         self.at(span, lambda)
     }
 
-    /// `f a`; `e :: T`, which the grammar writes as an application; and the formers written
-    /// as applications, `unbox a` and `fold f a`.
+    /// `f a`
     fn application(
         &mut self,
         function: &'a Ast<'s>,
         argument: &'a Ast<'s>,
         span: &Span,
     ) -> Program {
-        if let Some(type_of) = ascribed_type(function) {
-            let fit = Program::Fit {
-                value: self.arc(argument),
-                to: Arc::new(moved(-1, self.resolve(type_of))),
-            };
-            return self.at(span, fit);
-        }
-        if self.is_former(function, UNBOX) {
-            let opened = Program::Unbox {
-                label: None,
-                of: self.arc(argument),
-            };
-            return self.at(span, opened);
-        }
-        if let Ast::Apply(former, handler, _) = function
-            && self.is_former(former, FOLD)
-        {
-            let folded = Program::Fold {
-                function: self.arc(handler),
-                of: self.arc(argument),
-            };
-            return self.at(span, folded);
-        }
         let applied = Program::Apply {
             function: self.arc(function),
             argument: self.arc(argument),
         };
         self.at(span, applied)
-    }
-
-    /// Whether `ast` is the name `former`, with nothing in scope of that name.
-    fn is_former(&self, ast: &Ast, former: &str) -> bool {
-        matches!(ast, Ast::Name(name, _) if *name == former) && !self.scope.contains(&former)
     }
 
     /// `ast` at a place of its own written at `span`, unless it is at one already.
@@ -285,17 +402,20 @@ impl<'a, 's> Resolver<'a, 's> {
 
     /// `ast` with `name` in scope, a name whose value is not known here.
     fn under(&mut self, name: &'s str, ast: &'a Ast<'s>) -> Program {
-        self.under_valued(name, None, ast)
+        self.under_known(name, None, Known::Nothing, ast)
     }
 
-    /// `ast` with `name` in scope, its value at `value` when it is defined.
-    fn under_valued(&mut self, name: &'s str, value: Option<Place>, ast: &'a Ast<'s>) -> Program {
-        self.scope.push(name);
-        let outer = self.chain;
-        self.chain = Some(self.scopes.bind(name, value, outer));
+    /// `ast` with `name` in scope, its value at `value` when it is defined, known as `known`.
+    fn under_known(
+        &mut self,
+        name: &'s str,
+        value: Option<Place>,
+        known: Known,
+        ast: &'a Ast<'s>,
+    ) -> Program {
+        self.scope.enter(name, value, known);
         let program = self.resolve(ast);
-        self.chain = outer;
-        self.scope.pop();
+        self.scope.leave();
         program
     }
 
@@ -303,36 +423,34 @@ impl<'a, 's> Resolver<'a, 's> {
     fn at(&mut self, span: &Span, program: Program) -> Program {
         let place = u32::try_from(self.places.len()).expect("fewer places than characters");
         self.places.push(span.clone());
-        self.scopes.place(self.chain);
+        self.scope.place();
         Program::At(Written(Place(place)), Arc::new(program))
     }
 
-    /// A name: the nearest binder of it by its de Bruijn index, else the environment's value.
+    /// A name: every definition of it in scope joined, each binder by its de Bruijn index and
+    /// the environment's value when it has one (`scope.rs`).
     fn name(&mut self, name: &str, span: &Span) -> Program {
-        match self.scope.iter().rev().position(|bound| *bound == name) {
-            Some(index) => Program::Variable(index),
-            None => self.environment_value(name, span),
+        let mut definitions: Vec<Program> = self
+            .scope
+            .variables(name)
+            .into_iter()
+            .map(Program::Variable)
+            .collect();
+        if definitions.is_empty() || self.environment.contains_key(name) {
+            definitions.push(self.environment_value(name, span));
         }
+        let mut definitions = definitions.into_iter();
+        let first = definitions
+            .next()
+            .expect("a name is defined, or its error is recorded");
+        definitions.fold(first, |joined, next| {
+            Program::Sum(Arc::new(joined), Arc::new(next))
+        })
     }
 
     /// The environment's `name`: plain data as a constant, anything else read from around the
-    /// program. `key`, unless the environment has one, is the key of the scope.
+    /// program.
     fn environment_value(&mut self, name: &str, span: &Span) -> Program {
-        if name == KEY && self.environment.get(name).is_none() {
-            return key::pair(&key::pending());
-        }
-        let takes = match name {
-            UNBOX => Some("unbox a"),
-            FOLD => Some("fold f a"),
-            _ => None,
-        };
-        if let Some(takes) = takes {
-            return self.error(SyntaxError::FormerAlone {
-                name: name.into(),
-                takes,
-                span: span.clone(),
-            });
-        }
         match self.environment.get(name) {
             Some(Value::Data { data, known: true }) => Program::Constant(data.clone()),
             Some(value) => self.read_from_around(name, value.clone()),
@@ -360,7 +478,7 @@ impl<'a, 's> Resolver<'a, 's> {
                 self.read.len() - 1
             }
         };
-        Program::Variable(self.scope.len() + position)
+        Program::Variable(self.scope.depth() + position)
     }
 
     /// Records `error`; the program goes on with `!` in its place.
@@ -369,55 +487,50 @@ impl<'a, 's> Resolver<'a, 's> {
         nothing()
     }
 
-    /// `T*`, or the environment's function `name` applied to the operands one at a time.
-    fn operator(&mut self, name: &str, span: &Span, operands: &'a [Ast<'s>]) -> Program {
-        if let (REPETITION, [of]) = (name, operands) {
-            let many = Program::Many(self.arc(of));
-            return self.at(span, many);
-        }
-        let function = self.environment_value(name, span);
-        let applied = operands
-            .iter()
-            .fold(function, |function, operand| Program::Apply {
-                function: Arc::new(function),
-                argument: self.arc(operand),
-            });
-        self.at(span, applied)
-    }
-
-    /// The value of the module `name` from the host, or of its native side.
-    fn used(&mut self, name: &str, span: &Span, native: bool) -> Program {
+    /// The root of the module `name` from the host, or its native side, and its value when it
+    /// has one.
+    fn module(&mut self, name: &str, span: &Span, native: bool) -> (Program, Option<Value>) {
         let Some(host) = self.host else {
-            return self.error(SyntaxError::UnknownModule {
+            let unknown = SyntaxError::UnknownModule {
                 name: name.into(),
                 span: span.clone(),
                 known: Vec::new(),
-            });
+            };
+            return (self.error(unknown), None);
         };
         let value = match native {
             true => host.native_side(name),
             false => host.module(name),
         };
-        let side = if native { "native use" } else { "use" };
+        let side = if native { "native mod" } else { "mod" };
         let read = format!("{side} {name}");
         if self.failed.contains(&read) {
-            return nothing();
+            return (nothing(), None);
         }
         if value.is_err() {
             self.failed.push(read.clone());
         }
         match value {
-            Ok(value) => self.read_from_around(&read, value),
-            Err(ModuleError::Unknown { known, .. }) => self.error(SyntaxError::UnknownModule {
-                name: name.into(),
-                span: span.clone(),
-                known,
-            }),
-            Err(error) => self.error(SyntaxError::Module {
-                name: name.into(),
-                span: span.clone(),
-                error: Box::new(error),
-            }),
+            Ok(value) => (self.read_from_around(&read, value.clone()), Some(value)),
+            Err(ModuleError::Unknown { known, .. }) => {
+                let unknown = SyntaxError::UnknownModule {
+                    name: name.into(),
+                    span: span.clone(),
+                    known,
+                };
+                (self.error(unknown), None)
+            }
+            Err(error) => {
+                let failed = SyntaxError::Module {
+                    name: name.into(),
+                    span: span.clone(),
+                    error: Box::new(error),
+                };
+                (self.error(failed), None)
+            }
         }
     }
 }
+
+/// The name `use e.*` binds `e` to while it binds its labels; no source text can write it.
+const USED: &str = "‹use›";

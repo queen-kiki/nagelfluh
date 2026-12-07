@@ -1,7 +1,8 @@
 //! The tokens of the surface syntax, lexed by logos. `//` starts a comment, a token of its own
 //! to the end of the line, which the parser does not see and the formatter keeps; `↦` is `=>`,
-//! `→` is `->` and `mu` is `μ`. A number is kept as written: after a dot, `0.1` is two indices. Knows
-//! nothing of the grammar.
+//! `→` is `->` and `mu` is `μ`. A number is kept as written: after a dot, `0.1` is two indices.
+//! A keyword is never a name: what the language gives a meaning of its own is not something a
+//! definition can be in scope for. Knows nothing of the grammar.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -13,32 +14,50 @@ pub enum Token<'s> {
     /// `// text`, as written, to the end of its line.
     #[regex(r"//[^\n]*", allow_greedy = true)]
     Comment(&'s str),
-    #[regex(r"[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")]
+    #[regex(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")]
     Number(&'s str),
     /// A text literal, its escapes resolved.
     #[regex(r#""([^"\\]|\\.)*""#, |lex| unescape(lex.slice()))]
     Text(String),
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Name(&'s str),
+    /// One of the base types, `Num`, `Int`, `Text`, `Atom` and `Any`, as written.
+    #[token("Num", |lex| lex.slice())]
+    #[token("Int", |lex| lex.slice())]
+    #[token("Text", |lex| lex.slice())]
+    #[token("Atom", |lex| lex.slice())]
+    #[token("Any", |lex| lex.slice())]
+    Base(&'s str),
+    #[token("Univ")]
+    Univ,
+    #[token("unbox")]
+    Unbox,
+    #[token("fold")]
+    Fold,
+    #[token("key")]
+    Key,
     #[token("lift")]
     Lift,
     #[token("lower")]
     Lower,
-    #[token("μ")]
-    #[token("mu")]
-    Mu,
+    /// `μ`, or `mu`, as written.
+    #[token("μ", |lex| lex.slice())]
+    #[token("mu", |lex| lex.slice())]
+    Mu(&'s str),
     #[token("given")]
     Given,
-    #[token("provide")]
-    Provide,
+    #[token("def")]
+    Def,
+    #[token("let")]
+    Let,
+    #[token("mod")]
+    Mod,
     #[token("use")]
     Use,
     #[token("native")]
     Native,
     #[token("private")]
     Private,
-    #[token("intrinsic")]
-    Intrinsic,
     #[token("#")]
     Hash,
     #[token("!")]
@@ -67,14 +86,8 @@ pub enum Token<'s> {
     Comma,
     #[token(".")]
     Dot,
-    #[token("+")]
-    Plus,
-    #[token("-")]
-    Minus,
     #[token("*")]
     Star,
-    #[token("/")]
-    Slash,
     #[token("(")]
     Open,
     #[token(")")]
@@ -83,6 +96,10 @@ pub enum Token<'s> {
     OpenBrace,
     #[token("}")]
     CloseBrace,
+    #[token("[")]
+    OpenBracket,
+    #[token("]")]
+    CloseBracket,
     /// Anything the lexer could not match.
     Error,
 }
@@ -129,17 +146,27 @@ pub fn quoted(text: &str) -> String {
 impl Display for Token<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let fixed = match self {
-            Token::Number(n) | Token::Name(n) | Token::Comment(n) => return f.write_str(n),
+            Token::Number(n)
+            | Token::Name(n)
+            | Token::Comment(n)
+            | Token::Base(n)
+            | Token::Mu(n) => {
+                return f.write_str(n);
+            }
             Token::Text(t) => return write!(f, "{t:?}"),
+            Token::Univ => "Univ",
+            Token::Unbox => "unbox",
+            Token::Fold => "fold",
+            Token::Key => "key",
             Token::Lift => "lift",
             Token::Lower => "lower",
-            Token::Mu => "μ",
             Token::Given => "given",
-            Token::Provide => "provide",
+            Token::Def => "def",
+            Token::Let => "let",
+            Token::Mod => "mod",
             Token::Use => "use",
             Token::Native => "native",
             Token::Private => "private",
-            Token::Intrinsic => "intrinsic",
             Token::Hash => "#",
             Token::Bang => "!",
             Token::At => "@",
@@ -153,14 +180,13 @@ impl Display for Token<'_> {
             Token::Ampersand => "&",
             Token::Comma => ",",
             Token::Dot => ".",
-            Token::Plus => "+",
-            Token::Minus => "-",
             Token::Star => "*",
-            Token::Slash => "/",
             Token::Open => "(",
             Token::Close => ")",
             Token::OpenBrace => "{",
             Token::CloseBrace => "}",
+            Token::OpenBracket => "[",
+            Token::CloseBracket => "]",
             Token::Error => "an unknown character",
         };
         f.write_str(fixed)

@@ -93,10 +93,20 @@ fn nothing_applied_is_nothing() {
     assert!(data(&ran).holds_nothing().unwrap());
 }
 
+/// Data is a constant: applied, it gives itself, and that is said once.
 #[test]
-fn data_applied_is_not_a_function() {
+fn data_applied_gives_itself() {
     let ran = run(&apply(constant(name("f")), constant(name("a"))), &[]).unwrap();
-    assert_eq!(kinds(&ran), [FindingKind::NotAFunction]);
+    assert_eq!(kinds(&ran), [FindingKind::AppliesConstant]);
+    same(&data(&ran), &name("f"));
+}
+
+/// A constant given nothing gives nothing: what fails stays failed.
+#[test]
+fn a_constant_given_nothing_is_nothing() {
+    let ran = run(&apply(constant(name("f")), constant(Data::nothing())), &[]).unwrap();
+    assert!(kinds(&ran).contains(&FindingKind::Nothing));
+    assert!(data(&ran).holds_nothing().unwrap());
 }
 
 #[test]
@@ -106,11 +116,16 @@ fn a_function_given_where_data_is_wanted_is_dropped() {
     assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
 }
 
+/// Each part of a pair is given the whole argument: `(f, g) z = (f z, g z)`.
 #[test]
-fn a_pair_of_functions_is_not_a_function() {
-    let pair = tuple(identity(name("a")), identity(name("a")));
+fn a_pair_of_functions_gives_each_the_argument() {
+    let pair = tuple(
+        identity(name("a")),
+        lambda(constant(name("a")), constant(name("b"))),
+    );
     let ran = run(&apply(pair, constant(name("a"))), &[]).unwrap();
-    assert_eq!(kinds(&ran), [FindingKind::NotAFunction]);
+    assert_eq!(kinds(&ran), []);
+    same(&data(&ran), &name("a").tuple(&name("b")).unwrap());
 }
 
 #[test]
