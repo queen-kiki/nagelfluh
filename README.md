@@ -261,7 +261,9 @@ Arrays are the standard module `data`: a buffer of bytes seen through a layout, 
 data.f64, shape: (2, 3), strides: (24, 8), offset: 0)`, which is a type like any other, so the
 check sees shapes. Only Rust makes a buffer, `nagelfluh::modules::data::buffer(bytes)`, in a
 module that reads one or in a host that gives one; `data.view buffer layout` makes an array when
-the layout fits the buffer, and rows, columns and slices are views of the same bytes. The bytes
+the layout fits the buffer, and rows, columns and slices are views of the same bytes. An
+element may be a boxed record, `{u: data.f64, v: data.f64}`, its fields side by side; the view of
+such an array is the record of the arrays of its fields, `flow.u`, `flow.v`. The bytes
 stay outside the language; `data.get` and `data.values` read numbers out of them.
 
 Every source file opens with what it is for and what it must not know, so start there. The

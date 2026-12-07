@@ -9,9 +9,14 @@ Kind = lift (#float | #int | #uint);
 Order = lift (#little | #big);
 Scalar = (kind: Kind, bits: Int, order: Order);
 
+// An element: a scalar, or a boxed record of elements, `{u: f64, v: f64}`, stored side by
+// side in the order written. The view of a boxed record is the record of the arrays of its
+// fields.
+Element = Scalar | {Any};
+
 // Where the elements are: `shape` elements along each dimension, `strides` bytes apart, the
 // first `offset` bytes into the buffer.
-Layout = (element: Scalar, shape: Int*, strides: Int*, offset: Int);
+Layout = (element: Element, shape: Int*, strides: Int*, offset: Int);
 Layout1 = (element: Scalar, shape: Int, strides: Int, offset: Int);
 Layout2 = (element: Scalar, shape: (Int, Int), strides: (Int, Int), offset: Int);
 
@@ -71,6 +76,7 @@ provide (
     Kind: Kind,
     Order: Order,
     Scalar: Scalar,
+    Element: Element,
     Layout: Layout,
     Layout1: Layout1,
     Layout2: Layout2,

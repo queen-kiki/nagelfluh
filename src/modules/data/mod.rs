@@ -1,6 +1,7 @@
 //! Arrays: a buffer of bytes and a layout that says where its elements are (`layout.rs`). A
 //! buffer is made only in Rust, by a module that reads one or by a host that gives one
-//! (`buffer`); an array only by `view`, which checks that the layout fits the buffer. Both are
+//! (`buffer`); an array only by `view`, which checks that the layout fits the buffer; of an
+//! element that is a boxed record, the record of the arrays of its fields (`records.rs`). Both are
 //! sealed with the module's key (`sealed.rs`), whose `open` is a member; the bytes stay in the
 //! store (`store.rs`) and never become data of the core. Members of the native module `data`:
 //! `Buffer`, the type of buffers; `view`; `open`; `get` and `values` (`read.rs`). Its types and
@@ -8,6 +9,7 @@
 
 mod layout;
 mod read;
+mod records;
 mod sealed;
 mod store;
 mod view;

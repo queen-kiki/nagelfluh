@@ -2,7 +2,7 @@
 //! numbers by index and in order; a layout past the buffer's end is refused; rows, columns, a
 //! transpose and a slice are views of the same buffer; an array has the type of its layout and
 //! no other; a buffer cannot be made in a program; elements of every kind and byte order are
-//! read.
+//! read; an array of boxed records is the record of the arrays of their fields.
 
 use nagelfluh::{
     host::Host,
@@ -13,15 +13,21 @@ use nagelfluh::{
 use nagelfluh_core::findings::FindingKind;
 
 /// A host serving the standard library and `fixtures`: `six`, the numbers 0 to 5 as f64, and
-/// `big`, the numbers -1 and 258 as big-endian i32.
+/// `big`, the numbers -1 and 258 as big-endian i32, and `uvw`, two records of three f64,
+/// `(0, 1, 2)` and `(10, 11, 12)`, side by side.
 fn host() -> Host {
     let six: Vec<u8> = (0..6).flat_map(|n| f64::from(n).to_le_bytes()).collect();
     let big: Vec<u8> = [-1_i32, 258].iter().flat_map(|n| n.to_be_bytes()).collect();
+    let uvw: Vec<u8> = [0.0, 1.0, 2.0, 10.0, 11.0, 12.0_f64]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect();
     let fixtures = NativeModule {
         name: "fixtures".into(),
         members: vec![
             ("six".into(), Member::Value(buffer(six))),
             ("big".into(), Member::Value(buffer(big))),
+            ("uvw".into(), Member::Value(buffer(uvw))),
         ],
     };
     Host::new().with_std().with_native(fixtures)
@@ -98,4 +104,20 @@ fn a_buffer_cannot_be_made_in_a_program() {
 fn elements_of_every_kind_and_order_are_read() {
     let big = "provide data.values (data.view fixtures.big (element: (kind: #int, bits: 32, order: #big), shape: 2, strides: 4, offset: 0))";
     assert_eq!(value(big), "-1, 258");
+}
+
+#[test]
+fn an_array_of_boxed_records_is_the_record_of_the_arrays_of_their_fields() {
+    let element = "{u: data.f64, v: data.f64, w: data.f64}";
+    let flow = format!(
+        "flow = data.view fixtures.uvw (element: {element}, shape: 2, strides: 24, offset: 0);\n"
+    );
+    assert_eq!(value(&format!("{flow}provide data.values flow.v")), "1, 11");
+    assert_eq!(value(&format!("{flow}provide data.values flow.w")), "2, 12");
+    let nested = "{u: data.f64, rest: {v: data.f64, w: data.f64}}";
+    let inner = format!(
+        "flow = data.view fixtures.uvw (element: {nested}, shape: 2, strides: 24, offset: 0);\n\
+         provide data.values flow.rest.w"
+    );
+    assert_eq!(value(&inner), "2, 12");
 }
