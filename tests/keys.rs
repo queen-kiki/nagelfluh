@@ -2,14 +2,14 @@
 //! only its `open` reads; the same function gives the same key on every call, another scope
 //! another key; sealing a type gives the type of the sealed values; a module's sealed values
 //! are opened through what it provides; a native module has a key of its own; a sealed box is
-//! no field of a record; the type of a given is a scope of its own.
+//! no field of a record; the type of a given is outside the program's body.
 
 use nagelfluh::{
     host::Host,
     native::{Member, NativeModule, key},
     parse::{
-        Severity, Supply, core_environment, evaluate_parsed, parse_file, print, record::labels,
-        severity,
+        Severity, Supply, SyntaxError, core_environment, evaluate_parsed, parse_file, print,
+        record::labels, severity,
     },
 };
 use nagelfluh_core::findings::FindingKind;
@@ -141,11 +141,17 @@ fn a_sealed_box_is_no_field_of_a_record() {
 }
 
 #[test]
-fn the_type_of_a_given_is_a_scope_of_its_own() {
+fn the_type_of_a_given_is_outside_the_program_s_body() {
     let host = Host::new();
-    let own = "x = given key.seal Num;\nprovide x";
+    let own = "x = given (key.seal Num);\nprovide x";
     let parsed = parse_file(own, &core_environment(), &host).unwrap();
     assert!(errors(&evaluate_parsed(&parsed, Supply::Types).unwrap().findings).is_empty());
-    let files_key = "k = key;\nx = given k.seal Num;\nprovide k.open x";
-    assert_eq!(check(&host, files_key), [FindingKind::NoSuchBox]);
+    let bodys_key = "x = given (key.seal Num);\nprovide key.open x";
+    assert_eq!(check(&host, bodys_key), [FindingKind::NoSuchBox]);
+    let definition = "k = key;\nx = given (k.seal Num);\nprovide k.open x";
+    let errors = parse_file(definition, &core_environment(), &host).unwrap_err();
+    assert!(
+        matches!(errors.as_slice(), [SyntaxError::Unbound { name, .. }] if name == "k"),
+        "{errors:?}"
+    );
 }

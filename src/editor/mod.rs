@@ -86,14 +86,14 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
     let mut nodes = Vec::new();
     for given in &parsed.givens {
         nodes.push(EditorNode {
-            key: format!("{GIVEN}{}", given.label.as_deref().unwrap_or("")),
+            key: format!("{GIVEN}{}", given.label),
             ty: shown(&given.type_of),
             inner: None,
             findings: Vec::new(),
         });
     }
 
-    let all_types = definition_types(&parsed.program, &types);
+    let all_types = definition_types(parsed.body(), &types);
     // The program defines the module of each `use` first, then the file's definitions.
     let def_types = all_types.get(outline.uses.len()..).unwrap_or_default();
     for (index, def) in outline.definitions.iter().enumerate() {

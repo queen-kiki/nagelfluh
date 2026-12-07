@@ -79,6 +79,14 @@ pub fn sealed(scope: Program) -> Program {
     }
 }
 
+/// A whole program sealed: its scope, then the keys left outside every function in it, those
+/// of the domain of a program that is a function, by the digest of the whole.
+pub fn sealed_program(program: Program) -> Program {
+    let scoped = sealed(program);
+    let seal = digest(&scoped);
+    scoped.resealed(&pending(), &seal)
+}
+
 /// The digest of a program: BLAKE3 over what equality compares.
 fn digest(program: &Program) -> Seal {
     let mut hasher = Blake3(blake3::Hasher::new());

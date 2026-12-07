@@ -136,7 +136,7 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
 
 /// `ast`, which has no source and so no comments, laid out to `width`; the statements of a
 /// body share a line where they fit.
-fn written(ast: &Ast, width: usize) -> String {
+pub(super) fn written(ast: &Ast, width: usize) -> String {
     let mut printer = Printer::new("");
     printer.between = Doc::Line;
     let doc = printer.body(ast, At::TOP);

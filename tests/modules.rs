@@ -117,7 +117,7 @@ fn givens_with_one_label_are_one_input() {
     let source = "a = given (x: Num);\nb = given (x: Num, y: Num);\nprovide a.x + b.x + b.y";
     let parsed = parse_file(source, &core_environment(), &Host::new()).unwrap();
     let labels: Vec<_> = parsed.givens.iter().map(|g| g.label.clone()).collect();
-    assert_eq!(labels, [Some("x".into()), Some("y".into())]);
+    assert_eq!(labels, ["x", "y"]);
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn a_native_definition_that_fails_is_its_modules_error() {
         matches!(&unparsed, Err(ModuleError::Syntax { name, .. }) if name == "broken.wrong"),
         "{unparsed:?}"
     );
-    let given = broken("given Num");
+    let given = broken("given (x: Num)");
     assert!(
         matches!(&given, Err(ModuleError::NativeGiven { name, .. }) if name == "broken.wrong"),
         "{given:?}"

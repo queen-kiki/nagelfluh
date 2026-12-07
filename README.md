@@ -205,6 +205,9 @@ Things that surprise people:
 - A function takes one value. A pair of functions is a record, not a function. A record with
   a part that is `!` is `!`.
 - Numbers are `f32`, computed the way a shader computes them. `1 / 0` is `inf`.
+- A file with givens is a function of the record of them, `x = given T` its field `x`. A
+  given's type is that function's domain: it sees the modules the file uses and the names that
+  are already there, not the file's definitions.
 - A key belongs to the function written around it, by what that function is: the same function
   gives the same key on every call, and so does one written alike elsewhere. A module that keeps
   its `key.seal` to itself and provides `key.open`, a type made with `key.seal` and functions

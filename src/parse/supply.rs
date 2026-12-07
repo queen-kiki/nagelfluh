@@ -1,13 +1,15 @@
 //! Running a parsed program with its givens supplied as values (a run) or as their types (a
-//! check, one level up [28.6]). The values a program reads from around it, modules and the
-//! names of its environment, are known in both.
+//! check, one level up [28.6]). A program with givens is a function: its body is run on the
+//! record of their values, or checked on the type of that record, as the core runs and checks
+//! the body of any function. The values a program reads from around it, modules and the names
+//! of its environment, are known in both.
 
 use nagelfluh_core::{
     run::{EvalError, Given as CheckGiven, Outcome, Seen, check, check_seen, run, run_seen},
     value::Value,
 };
 
-use super::Parsed;
+use super::{Parsed, record::record};
 
 /// How the givens of a program are supplied.
 pub enum Supply<'a> {
@@ -23,26 +25,28 @@ pub enum SupplyError {
     Count { expected: usize, supplied: usize },
     #[error(transparent)]
     Stopped(#[from] EvalError),
+    #[error(transparent)]
+    Record(nagelfluh_core::data::DataError),
 }
 
 /// `parsed` run with its givens supplied by `supply`. For `Types` the value is the checked type.
 pub fn evaluate_parsed(parsed: &Parsed, supply: Supply) -> Result<Outcome, SupplyError> {
     match supply {
-        Supply::Values(values) => Ok(run(&parsed.program, &values_of(parsed, values)?)?),
-        Supply::Types => Ok(check(&parsed.program, &types_of(parsed))?),
+        Supply::Values(values) => Ok(run(parsed.body(), &values_of(parsed, values)?)?),
+        Supply::Types => Ok(check(parsed.body(), &types_of(parsed)?)?),
     }
 }
 
 /// `evaluate_parsed`, and the value at each place, or for `Types` the type.
 pub fn evaluate_seen(parsed: &Parsed, supply: Supply) -> Result<(Outcome, Seen), SupplyError> {
     match supply {
-        Supply::Values(values) => Ok(run_seen(&parsed.program, &values_of(parsed, values)?)?),
-        Supply::Types => Ok(check_seen(&parsed.program, &types_of(parsed))?),
+        Supply::Values(values) => Ok(run_seen(parsed.body(), &values_of(parsed, values)?)?),
+        Supply::Types => Ok(check_seen(parsed.body(), &types_of(parsed)?)?),
     }
 }
 
 /// What a run is given, outermost first: what the program reads from around it, then the
-/// values of its givens.
+/// record of the values of its givens, one per field in order.
 fn values_of(parsed: &Parsed, values: &[Value]) -> Result<Vec<Value>, SupplyError> {
     if values.len() != parsed.givens.len() {
         return Err(SupplyError::Count {
@@ -50,15 +54,31 @@ fn values_of(parsed: &Parsed, values: &[Value]) -> Result<Vec<Value>, SupplyErro
             supplied: values.len(),
         });
     }
-    Ok(parsed.around().chain(values.iter().cloned()).collect())
+    let fields = parsed.givens.iter().zip(values);
+    let fields: Vec<(String, Value)> = fields
+        .map(|(given, value)| (given.label.clone(), value.clone()))
+        .collect();
+    Ok(parsed.around().chain(givens_record(&fields)?).collect())
 }
 
-/// What a check is given: what the program reads from around it as it is, each given as its
-/// type.
-fn types_of(parsed: &Parsed) -> Vec<CheckGiven> {
+/// What a check is given, outermost first: what the program reads from around it as it is,
+/// then the type of the record of its givens.
+fn types_of(parsed: &Parsed) -> Result<Vec<CheckGiven>, SupplyError> {
+    let fields: Vec<(String, Value)> = parsed
+        .givens
+        .iter()
+        .map(|given| (given.label.clone(), given.type_of.clone()))
+        .collect();
     let around = parsed.around().map(CheckGiven::Value);
-    let givens = parsed.givens.iter();
-    around
-        .chain(givens.map(|given| CheckGiven::Type(given.type_of.clone())))
-        .collect()
+    Ok(around
+        .chain(givens_record(&fields)?.map(CheckGiven::Type))
+        .collect())
+}
+
+/// The record of `fields`, when there are any.
+fn givens_record(fields: &[(String, Value)]) -> Result<Option<Value>, SupplyError> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    record(fields).map(Some).map_err(SupplyError::Record)
 }

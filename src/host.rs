@@ -15,15 +15,9 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     path::PathBuf,
-    sync::Arc,
 };
 
-use nagelfluh_core::{
-    data::DataError,
-    findings::Finding,
-    program::{Program, Written},
-    value::{Closure, Environment as Bound, Value},
-};
+use nagelfluh_core::{data::DataError, findings::Finding, run::run, value::Value};
 
 use crate::{
     native::{Member, NativeModule},
@@ -60,8 +54,6 @@ pub enum ModuleError {
     },
     #[error("{name}: {error}")]
     Supply { name: String, error: SupplyError },
-    #[error("{name}: a given without a label")]
-    Unlabelled { name: String, span: Span },
     #[error("{name}: a given in a native definition")]
     NativeGiven { name: String, span: Span },
     #[error("{name}: {error}")]
@@ -492,45 +484,15 @@ fn failing(name: &str, findings: &[Finding]) -> Result<(), ModuleError> {
     Ok(())
 }
 
-/// What a file with givens offers: the function `(x :: (l0: T0, ..)) => (l0 = x.l0; ..;
-/// program)` from the record of its givens, each given bound to its field, made among what the
-/// file reads from around it.
+/// What a file with givens offers: the function of the record of its givens that its program
+/// is, made among what the file reads from around it.
 fn offered(name: &str, parsed: &Parsed) -> Result<Value, ModuleError> {
-    let mut fields = Vec::new();
-    for given in &parsed.givens {
-        let label = given.label.clone().ok_or_else(|| ModuleError::Unlabelled {
+    let around: Vec<Value> = parsed.around().collect();
+    let made =
+        run(&parsed.program.without_places(), &around).map_err(|error| ModuleError::Supply {
             name: name.into(),
-            span: given.span.clone(),
+            error: error.into(),
         })?;
-        fields.push((label, given.type_of.clone()));
-    }
-    let domain = record(&fields).map_err(|error| ModuleError::Record {
-        name: name.into(),
-        error,
-    })?;
-    // Inside the function its parameter stands between what the file reads and its givens.
-    let body = parsed.program.without_places().raised(fields.len(), 1);
-    let bound = fields
-        .iter()
-        .enumerate()
-        .rev()
-        .fold(body, |body, (index, (label, _))| Program::Define {
-            name: Written(label.as_str().into()),
-            value: Arc::new(Program::Get {
-                label: label.as_str().into(),
-                of: Arc::new(Program::Variable(index)),
-            }),
-            body: Arc::new(body),
-        });
-    Ok(Value::Closure(Arc::new(Closure {
-        parameter: Written(GIVENS.into()),
-        domain: domain.shifted(-1),
-        body: Arc::new(bound),
-        environment: parsed
-            .around()
-            .fold(Bound::default(), |rest, value| rest.with(value)),
-    })))
+    failing(name, &made.findings)?;
+    Ok(made.value)
 }
-
-/// The name of the parameter of the function a file with givens offers.
-const GIVENS: &str = "givens";

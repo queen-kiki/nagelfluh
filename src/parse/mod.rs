@@ -1,14 +1,16 @@
 //! The surface syntax: source text to a program of the core, its givens and the spans of its
 //! places, and values back to text. logos lexes (`lex.rs`), chumsky parses into an AST
-//! (`grammar.rs`, which holds the grammar), `resolve.rs` turns names into de Bruijn indices
-//! and the formers of the core. `print.rs` writes values so they read back where that is
-//! possible; `supply.rs` runs a parsed program on values or types of its givens;
-//! `render.rs` renders errors and findings with ariadne, the one place that makes text of them;
-//! `outline.rs` gives the spans an editor rewrites, from the syntax tree alone.
-//! Knows the core; the core knows nothing of it. Over 300 lines: the environment of the core,
-//! what parsing gives, its errors, and the four ways to parse.
+//! (`grammar.rs`, which holds the grammar), `givens.rs` makes a program with givens a function of
+//! them, `resolve.rs` turns names into de Bruijn indices and the formers of the core, and `key.rs`
+//! seals the keys of each scope. `print.rs` writes values so they read back where that is possible;
+//! `supply.rs` runs a parsed program on values or types of its givens; `render.rs` renders errors
+//! and findings with ariadne, the one place that makes text of them; `outline.rs` gives the spans
+//! an editor rewrites, from the syntax tree alone. Knows the core; the core knows nothing of it.
+//! Over 300 lines: the environment of the core, what parsing gives, its errors, and the four ways
+//! to parse.
 
 mod format;
+mod givens;
 mod grammar;
 pub mod key;
 mod layout;
@@ -31,7 +33,7 @@ use chumsky::{
 use nagelfluh_core::{
     data::{Data, Kind},
     program::{Place, Program},
-    run::EvalError,
+    run::{EvalError, run},
     value::Value,
 };
 
@@ -101,17 +103,18 @@ pub fn core_type(name: &str, level: Option<Level>) -> Option<Data> {
     }
 }
 
-/// An input of a program: its label, its type, and where it is first written. A `given` of a record type gives one input per label, shared by every `given`
-/// with that label; a `given` of another type is an input of its own, without a label.
+/// A field of the record of a program's givens: its label, its type, and where it is first
+/// written (`givens.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Given {
-    pub label: Option<String>,
+    pub label: String,
     pub type_of: Value,
     pub span: Span,
 }
 
-/// A parsed program. Its free variables are, outermost first, what it reads from around it,
-/// the last read outermost, then its givens; place `p` is written at `places[p]`.
+/// A parsed program. Its free variables are what it reads from around it, the last read
+/// outermost; place `p` is written at `places[p]`. With givens it is a function of the record
+/// of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub program: Program,
@@ -126,6 +129,22 @@ impl Parsed {
     /// What the program reads from around it, outermost first.
     pub fn around(&self) -> impl Iterator<Item = Value> + '_ {
         self.read.iter().rev().cloned()
+    }
+
+    /// What is run: the program, or with givens the body of the function it is, whose
+    /// parameter, the record of the givens, is the innermost input.
+    pub fn body(&self) -> &Program {
+        let mut program = &self.program;
+        if self.givens.is_empty() {
+            return program;
+        }
+        loop {
+            match program {
+                Program::At(_, inside) => program = inside,
+                Program::Lambda { body, .. } => return body,
+                other => return other,
+            }
+        }
     }
 
     /// Where `place` is written.
@@ -200,8 +219,8 @@ pub enum SyntaxError {
     NoProvide { span: Span },
     #[error("given in the type of a given")]
     GivenInGivenType { span: Span },
-    #[error("type of a given uses parameter {name}")]
-    GivenTypeUsesParameter { name: String, span: Span },
+    #[error("given without a label")]
+    UnlabelledGiven { span: Span },
 }
 
 impl SyntaxError {
@@ -219,7 +238,7 @@ impl SyntaxError {
             | SyntaxError::GivenType { span, .. }
             | SyntaxError::NoProvide { span }
             | SyntaxError::GivenInGivenType { span }
-            | SyntaxError::GivenTypeUsesParameter { span, .. } => span.clone(),
+            | SyntaxError::UnlabelledGiven { span } => span.clone(),
         }
     }
 }
@@ -230,7 +249,7 @@ pub fn parse_term(source: &str, environment: &Environment) -> Result<Parsed, Vec
         .parse(input(source))
         .into_result()
         .map_err(syntax_errors)?;
-    resolved(&ast, environment, None)
+    resolved(Vec::new(), ast, environment, None)
 }
 
 /// A file: `use` lines, definitions, each name once among both, then `provide` and the term it
@@ -251,8 +270,7 @@ pub fn parse_file(
         });
         return Err(errors);
     };
-    let ast = grammar::definitions(file.statements, provided.term);
-    match resolved(&ast, environment, Some(host)) {
+    match resolved(file.statements, provided.term, environment, Some(host)) {
         Ok(parsed) if errors.is_empty() => Ok(parsed),
         Ok(_) => Err(errors),
         Err(more) => Err(errors.into_iter().chain(more).collect()),
@@ -284,15 +302,8 @@ pub fn parse_file_recovering(
             grammar::Ast::Sum(Vec::new())
         }
     };
-    let ast = grammar::definitions(file.statements, provided);
-    let resolved = resolve::resolve(&ast, environment, Some(host));
-    errors.extend(resolved.errors);
-    let parsed = Parsed {
-        program: resolved.program,
-        givens: resolved.givens,
-        places: resolved.places,
-        read: resolved.read,
-    };
+    let (parsed, more) = parsed(file.statements, provided, environment, Some(host));
+    errors.extend(more);
     (Some(parsed), errors)
 }
 
@@ -305,9 +316,9 @@ pub fn parse_line(source: &str, environment: &Environment) -> Result<Line, Vec<S
     match line {
         grammar::Line::Definition(statement) => Ok(Line::Definition {
             name: statement.name.to_owned(),
-            value: resolved(&statement.value, environment, None)?,
+            value: resolved(Vec::new(), statement.value, environment, None)?,
         }),
-        grammar::Line::Term(ast) => Ok(Line::Term(resolved(&ast, environment, None)?)),
+        grammar::Line::Term(ast) => Ok(Line::Term(resolved(Vec::new(), ast, environment, None)?)),
     }
 }
 
@@ -331,20 +342,63 @@ fn defined_twice(statements: &[grammar::Statement]) -> Vec<SyntaxError> {
 }
 
 fn resolved(
-    ast: &grammar::Ast,
+    statements: Vec<grammar::Statement>,
+    provided: grammar::Ast,
     environment: &Environment,
     host: Option<&Host>,
 ) -> Result<Parsed, Vec<SyntaxError>> {
-    let resolved = resolve::resolve(ast, environment, host);
-    if !resolved.errors.is_empty() {
-        return Err(resolved.errors);
+    let (parsed, errors) = parsed(statements, provided, environment, host);
+    match errors.is_empty() {
+        true => Ok(parsed),
+        false => Err(errors),
     }
-    Ok(Parsed {
+}
+
+/// `statements`, then the term `provided`, as one program: a function of the record of its
+/// givens when it has any (`givens.rs`), resolved as any function is. With every error.
+fn parsed(
+    statements: Vec<grammar::Statement>,
+    provided: grammar::Ast,
+    environment: &Environment,
+    host: Option<&Host>,
+) -> (Parsed, Vec<SyntaxError>) {
+    let (ast, fields, mut errors) = givens::as_function(statements, provided);
+    let resolved = resolve::resolve(&ast, environment, host);
+    errors.extend(resolved.errors);
+    let mut parsed = Parsed {
         program: resolved.program,
-        givens: resolved.givens,
+        givens: Vec::new(),
         places: resolved.places,
         read: resolved.read,
-    })
+    };
+    parsed.givens = given_types(&parsed, &fields);
+    (parsed, errors)
+}
+
+/// The fields of the givens with their types, read off the domain of the function `parsed` is;
+/// `!` for a type that has errors.
+fn given_types(parsed: &Parsed, fields: &[givens::Field]) -> Vec<Given> {
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    let around: Vec<Value> = parsed.around().collect();
+    let domain = match run(&parsed.program.without_places(), &around).map(|ran| ran.value) {
+        Ok(Value::Closure(function)) => function.domain.shifted(1),
+        _ => Value::nothing(),
+    };
+    let types = record::fields(&domain).unwrap_or_default();
+    let type_of = |label: &str| {
+        let found = types.iter().find(|(field, _)| field == label);
+        found.map_or_else(Value::nothing, |(_, type_of)| type_of.clone())
+    };
+    fields
+        .iter()
+        .map(|field| Given {
+            label: field.label.to_owned(),
+            type_of: type_of(field.label),
+            span: field.span.clone(),
+        })
+        .collect()
 }
 
 /// The tokens of `source` as the parser's input.
