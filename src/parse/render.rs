@@ -92,22 +92,29 @@ fn words(kind: FindingKind) -> &'static str {
     }
 }
 
-/// Syntax errors of `source`.
-pub fn render_errors(source: &str, errors: &[SyntaxError]) -> String {
+/// Syntax errors of `source`, written in what is called `name`.
+pub fn render_errors(name: &str, source: &str, errors: &[SyntaxError]) -> String {
     let reports = errors
         .iter()
         .map(|e| (ReportKind::Error, e.span(), e.to_string()));
-    render(source, reports)
+    render(name, source, reports)
 }
 
-/// Findings of a run of `parsed`, parsed from `source`.
-pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding], ran: Ran) -> String {
-    render_findings_with(source, parsed, findings, ran, None)
+/// Findings of a run of `parsed`, parsed from `source`, written in what is called `name`.
+pub fn render_findings(
+    name: &str,
+    source: &str,
+    parsed: &Parsed,
+    findings: &[Finding],
+    ran: Ran,
+) -> String {
+    render_findings_with(name, source, parsed, findings, ran, None)
 }
 
 /// `render_findings`, each finding's types written with the names in scope at its place, as
 /// `seen`, the places of a check of `parsed`, says they are.
 pub fn render_findings_with(
+    name: &str,
     source: &str,
     parsed: &Parsed,
     findings: &[Finding],
@@ -130,28 +137,30 @@ pub fn render_findings_with(
             message_with(finding.kind, finding.misfit.as_ref(), ran, &names),
         )
     });
-    render(source, reports)
+    render(name, source, reports)
 }
 
-/// `warnings` of a program parsed from `source`, each where it is.
-pub fn render_warnings(source: &str, warnings: &[Warning]) -> String {
+/// `warnings` of a program parsed from `source`, each where it is, written in what is called
+/// `name`.
+pub fn render_warnings(name: &str, source: &str, warnings: &[Warning]) -> String {
     let reports = warnings
         .iter()
         .map(|warning| (ReportKind::Warning, warning.span.clone(), warning.message()));
-    render(source, reports)
+    render(name, source, reports)
 }
 
 fn render<'k>(
+    name: &str,
     source: &str,
     reports: impl Iterator<Item = (ReportKind<'k>, Span, String)>,
 ) -> String {
     let mut out = Vec::new();
     for (kind, span, text) in reports {
-        let _ = Report::build(kind, span.clone())
+        let _ = Report::build(kind, (name, span.clone()))
             .with_message(&text)
-            .with_label(Label::new(span).with_message(&text))
+            .with_label(Label::new((name, span)).with_message(&text))
             .finish()
-            .write(Source::from(source), &mut out);
+            .write((name, Source::from(source)), &mut out);
     }
     String::from_utf8_lossy(&out).into_owned()
 }

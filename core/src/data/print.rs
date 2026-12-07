@@ -205,6 +205,12 @@ impl Writer<'_> {
                 level,
             } => vec![between_text(after, before, level)],
             Described::Every => vec!["Leaf".into()],
+            Described::Mixed { kinds, leaves } => {
+                let kinds = kinds
+                    .iter()
+                    .flat_map(|(kinds, level)| base_types(kinds, *level));
+                kinds.chain(leaves.iter().map(leaf_text)).collect()
+            }
             Described::Other => vec!["<leaves>".into()],
         });
         for (label, content) in boxes {

@@ -188,6 +188,9 @@ fn panel_text(bottom: &Bottom) -> Paragraph<'static> {
     ))
 }
 
+/// What reports call the session's file, whose lines count those of the loaded file first.
+const SESSION: &str = "session";
+
 /// An entered line as the scrollback keeps it.
 pub fn entered(input: &str, highlights: &[(Range<usize>, TokenKind)]) -> Text<'static> {
     Text::from(input_lines(input, input.len(), highlights).0)
@@ -269,7 +272,7 @@ fn answered(name: Option<&str>, answer: &Answer) -> Text<'static> {
 
 /// The warnings of an answer, as the renderer writes them.
 fn warned(answer: &Answer) -> Text<'static> {
-    let rendered = render_warnings(&answer.source, &answer.warnings);
+    let rendered = render_warnings(SESSION, &answer.source, &answer.warnings);
     rendered.into_text().unwrap_or_else(|_| Text::raw(rendered))
 }
 
@@ -304,17 +307,28 @@ fn ran(answer: &Answer) -> Text<'static> {
 }
 
 /// `value :: Type`, after `name =` for a definition.
+/// A value that is a function is shown by its type alone, `name :: Type`: its body is how it
+/// was written, which the line above shows.
 fn value_line(name: Option<&str>, answer: &Answer) -> Line<'static> {
+    let shown = answer
+        .value
+        .as_ref()
+        .filter(|value| !value.takes_arguments());
     let mut spans = Vec::new();
-    if let Some(name) = name {
-        spans.push(Span::styled(format!("{name} = "), Style::new().blue()));
+    match (name, shown) {
+        (Some(name), Some(_)) => {
+            spans.push(Span::styled(format!("{name} = "), Style::new().blue()))
+        }
+        (Some(name), None) => spans.push(Span::styled(name.to_owned(), Style::new().blue())),
+        (None, _) => {}
     }
-    if let Some(value) = &answer.value {
+    if let Some(value) = shown {
         spans.push(Span::raw(print_with(value, &answer.names())));
     }
     if let Some(type_of) = &answer.type_of {
         let type_text = print_type_with(type_of, &answer.names());
-        spans.push(Span::styled(format!(" :: {type_text}"), quiet()));
+        let gap = if spans.is_empty() { "" } else { " " };
+        spans.push(Span::styled(format!("{gap}:: {type_text}"), quiet()));
     }
     Line::from(spans)
 }
@@ -384,13 +398,14 @@ fn changes_text(changes: &[Change]) -> Text<'static> {
 fn answer_problems(answer: &Answer) -> Text<'static> {
     let rendered = match &answer.parsed {
         Some(parsed) if answer.errors.is_empty() => render_findings_with(
+            SESSION,
             &answer.source,
             parsed,
             &answer.findings,
             Ran::OnTypes,
             Some(&answer.seen),
         ),
-        _ => render_errors(&answer.source, &answer.errors),
+        _ => render_errors(SESSION, &answer.source, &answer.errors),
     };
     rendered.into_text().unwrap_or_else(|_| Text::raw(rendered))
 }

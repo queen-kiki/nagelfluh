@@ -57,7 +57,7 @@ fn format_files(paths: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(formatted) => std::fs::write(path, formatted)?,
             Err(errors) => {
                 eprintln!("{path}:");
-                eprint!("{}", render_errors(&source, &errors));
+                eprint!("{}", render_errors(path, &source, &errors));
                 failed += 1;
             }
         }
@@ -78,7 +78,7 @@ fn parsed_file(path: &Path) -> Result<(String, Parsed), Box<dyn Error>> {
     match parse_file(&source, &core_environment(), &host) {
         Ok(parsed) => Ok((source, parsed)),
         Err(errors) => {
-            eprint!("{}", render_errors(&source, &errors));
+            eprint!("{}", render_errors(&named(path), &source, &errors));
             Err(format!("{} does not parse", path.display()).into())
         }
     }
@@ -87,7 +87,7 @@ fn parsed_file(path: &Path) -> Result<(String, Parsed), Box<dyn Error>> {
 /// Checks the file at `path` and prints its givens, then its definitions, each with its type.
 fn check_file(path: &Path) -> Result<(), Box<dyn Error>> {
     let (source, parsed) = parsed_file(path)?;
-    let Some((checked, seen)) = checked(&source, &parsed) else {
+    let Some((checked, seen)) = checked(&named(path), &source, &parsed) else {
         return Err(format!("{} does not check", path.display()).into());
     };
     let names = parsed.result_names(&seen);
@@ -101,7 +101,7 @@ fn check_file(path: &Path) -> Result<(), Box<dyn Error>> {
 /// says when it has none. A file with givens is not run: no values can be supplied yet.
 fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
     let (source, parsed) = parsed_file(path)?;
-    let Some((_, seen)) = checked(&source, &parsed) else {
+    let Some((_, seen)) = checked(&named(path), &source, &parsed) else {
         return Err(format!("{} does not check", path.display()).into());
     };
     if let Some(given) = parsed.givens.first() {
@@ -113,7 +113,7 @@ fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    let Some(record) = show(&source, &parsed, &seen) else {
+    let Some(record) = show(&named(path), &source, &parsed, &seen) else {
         return Err(format!("{} did not run", path.display()).into());
     };
     if main_of(&record).is_none() {
@@ -124,13 +124,17 @@ fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
 
 /// The type at each place, when the check of `parsed` finds nothing; what it finds is
 /// printed, its types written with the names in scope where it is.
-fn checked(source: &str, parsed: &Parsed) -> Option<(Value, Seen)> {
+fn checked(name: &str, source: &str, parsed: &Parsed) -> Option<(Value, Seen)> {
     match evaluate_seen(parsed, Supply::Types) {
         Ok((outcome, seen)) => {
             let found = &outcome.findings;
-            let findings = render_findings_with(source, parsed, found, Ran::OnTypes, Some(&seen));
+            let findings =
+                render_findings_with(name, source, parsed, found, Ran::OnTypes, Some(&seen));
             eprint!("{findings}");
-            eprint!("{}", render_warnings(source, &warnings(parsed, &seen)));
+            eprint!(
+                "{}",
+                render_warnings(name, source, &warnings(parsed, &seen))
+            );
             let errors = found.iter().any(|f| severity(f.kind) == Severity::Error);
             (!errors).then_some((outcome.value, seen))
         }
@@ -147,7 +151,7 @@ fn prompt(file: Option<std::path::PathBuf>) -> Result<(), Box<dyn Error>> {
 
 /// Runs `parsed`, prints its `main` and its findings, written with the names in scope as `seen`,
 /// the places of its check, says they are; returns the file's record.
-fn show(source: &str, parsed: &Parsed, seen: &Seen) -> Option<Value> {
+fn show(name: &str, source: &str, parsed: &Parsed, seen: &Seen) -> Option<Value> {
     match evaluate_parsed(parsed, Supply::Values(&[])) {
         Ok(outcome) => {
             let names = parsed.result_names(seen);
@@ -156,7 +160,14 @@ fn show(source: &str, parsed: &Parsed, seen: &Seen) -> Option<Value> {
             }
             eprint!(
                 "{}",
-                render_findings_with(source, parsed, &outcome.findings, Ran::OnValues, Some(seen))
+                render_findings_with(
+                    name,
+                    source,
+                    parsed,
+                    &outcome.findings,
+                    Ran::OnValues,
+                    Some(seen)
+                )
             );
             Some(outcome.value)
         }
@@ -165,4 +176,9 @@ fn show(source: &str, parsed: &Parsed, seen: &Seen) -> Option<Value> {
             None
         }
     }
+}
+
+/// The name a file is called by in what is printed of it.
+fn named(path: &Path) -> String {
+    path.display().to_string()
 }

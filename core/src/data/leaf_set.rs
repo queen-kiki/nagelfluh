@@ -154,6 +154,11 @@ pub enum Described {
     },
     /// Every leaf.
     Every,
+    /// All leaves of some kinds on some levels, and finitely many leaves besides: `Int | #a`.
+    Mixed {
+        kinds: Vec<(Vec<Kind>, Level)>,
+        leaves: Vec<Leaf>,
+    },
     /// Anything else.
     Other,
 }
@@ -391,13 +396,55 @@ impl LeafSet {
         let (Some((level, leaves)), None, [false, false, false, false]) =
             (levels.next(), levels.next(), self.elsewhere)
         else {
-            return Described::Other;
+            return self.described_mixed().unwrap_or(Described::Other);
         };
         if let Some(all) = leaves.whole_kinds() {
             let kinds = Kind::ALL.into_iter().filter(|kind| all[kind.index()]);
             return Described::Kinds(kinds.collect(), *level);
         }
-        self.described_between(leaves, *level)
+        match self.described_between(leaves, *level) {
+            Described::Other => self.described_mixed().unwrap_or(Described::Other),
+            between => between,
+        }
+    }
+
+    /// The set as whole kinds on some levels and finitely many leaves besides, when it is that:
+    /// each kind on each level all there, none, or a few.
+    fn described_mixed(&self) -> Option<Described> {
+        if self.elsewhere != [false; 4] {
+            return None;
+        }
+        let mut kinds = Vec::new();
+        let mut leaves = Vec::new();
+        for (level, here) in &self.levels {
+            let mut whole = Vec::new();
+            for (kind, cut) in [(Kind::Name, &here.names), (Kind::Text, &here.texts)] {
+                match cut {
+                    Cut::AllBut(none) if none.is_empty() => whole.push(kind),
+                    Cut::Only(few) => {
+                        leaves.extend(few.iter().map(|token| Leaf::new(token.clone(), *level)))
+                    }
+                    Cut::AllBut(_) => return None,
+                }
+            }
+            let numbers = [
+                (Kind::Whole, &here.whole, true),
+                (Kind::Fraction, &here.fractions, false),
+            ];
+            for (kind, numbers, whole_numbers) in numbers {
+                if *numbers == Numbers::filled(whole_numbers, true) {
+                    whole.push(kind);
+                } else {
+                    let few = numbers.few(MAX_LISTED)?;
+                    let tokens = few.into_iter().map(Token::Number);
+                    leaves.extend(tokens.map(|token| Leaf::new(token, *level)));
+                }
+            }
+            if !whole.is_empty() {
+                kinds.push((whole, *level));
+            }
+        }
+        Some(Described::Mixed { kinds, leaves })
     }
 
     /// The numbers after a number or before one, when the set is that.

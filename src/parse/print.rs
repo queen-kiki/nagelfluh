@@ -128,18 +128,40 @@ fn value_text(value: &Value, names: &Names) -> String {
         // What may be nothing, as it would be written: the value, or nothing.
         Value::Maybe(inside) => format!("({} | !)", value_text(inside, names)),
         Value::Closure(closure) => closure_text(closure),
-        // A function restricted to a type, written as it comes about: `f :: T`.
-        Value::Cast { function, to } => format!(
-            "({} :: {})",
-            value_text(function, names),
-            value_text(&to.shifted(1), names)
-        ),
+        // A function restricted to a type: a lambda on the domain it is restricted to, else
+        // as it comes about, `f :: T`.
+        Value::Cast { function, to } => match (restricted_closure(function), value.domain()) {
+            (Some(closure), Ok(domain)) => closure_text_on(closure, &domain),
+            _ => format!(
+                "({} :: {})",
+                value_text(function, names),
+                value_text(&to.shifted(1), names)
+            ),
+        },
         Value::Arrow { from, to } => {
             format!("({} -> {})", value_text(from, names), value_text(to, names))
         }
         // Some function of a type is known by its type only.
         Value::Some(of) => value_text(&of.shifted(1), names),
     })
+}
+
+/// The lambda a restricted function is made of, through every restriction around it.
+fn restricted_closure(function: &Value) -> Option<&Closure> {
+    match function {
+        Value::Closure(closure) => Some(closure),
+        Value::Cast { function, .. } => restricted_closure(function),
+        _ => None,
+    }
+}
+
+/// `(x :: D) => body`, the lambda of `closure` on the domain `domain`, which it takes.
+fn closure_text_on(closure: &Closure, domain: &Value) -> String {
+    let restricted = Closure {
+        domain: domain.clone(),
+        ..closure.clone()
+    };
+    closure_text(&restricted)
 }
 
 /// `(x :: D) => body`: the domain as it is written, one level above what the function takes.
@@ -180,13 +202,7 @@ fn type_text(value: &Value, names: &Names) -> String {
             label: None,
             content,
         } => format!("{{{}}}", type_text(content, names)),
-        Value::Alternatives(first, second) => {
-            format!(
-                "({} | {})",
-                type_text(first, names),
-                type_text(second, names)
-            )
-        }
+        Value::Alternatives(..) => alternatives_type_text(value, names),
         Value::Maybe(inside) => format!("({} | !)", type_text(inside, names)),
         Value::Arrow { from, to } => {
             format!("({} -> {})", type_text(from, names), type_text(to, names))
@@ -194,6 +210,49 @@ fn type_text(value: &Value, names: &Names) -> String {
         Value::Closure(_) | Value::Cast { .. } => arrow_text(value, names),
         Value::Some(of) => type_text(of, names),
     })
+}
+
+/// Alternatives as a type: functions that give one type are one arrow from what any of them
+/// takes, `(A | B) -> R`; the other alternatives as they are.
+fn alternatives_type_text(value: &Value, names: &Names) -> String {
+    let mut parts = Vec::new();
+    flattened(value, &mut parts);
+    let mut arrows: Vec<(String, Value)> = Vec::new();
+    let mut others = Vec::new();
+    for part in parts {
+        let arrow = part
+            .is_function()
+            .then(|| Some((part.domain().ok()?, result_type(part)?)));
+        match arrow.flatten() {
+            Some((domain, result)) => {
+                let result = type_text(&result, names);
+                match arrows.iter_mut().find(|(given, _)| *given == result) {
+                    Some((_, taken)) => *taken = taken.clone().sum(domain),
+                    None => arrows.push((result, domain)),
+                }
+            }
+            None => others.push(type_text(part, names)),
+        }
+    }
+    let arrows = arrows
+        .into_iter()
+        .map(|(result, domain)| format!("({} -> {result})", type_text(&domain, names)));
+    let all: Vec<String> = others.into_iter().chain(arrows).collect();
+    match all.as_slice() {
+        [one] => one.clone(),
+        _ => format!("({})", all.join(" | ")),
+    }
+}
+
+/// The alternatives of `value`, each once, into `parts`.
+fn flattened<'v>(value: &'v Value, parts: &mut Vec<&'v Value>) {
+    match value {
+        Value::Alternatives(first, second) => {
+            flattened(first, parts);
+            flattened(second, parts);
+        }
+        other => parts.push(other),
+    }
 }
 
 /// A function of a checked type, which is over types, as the arrow from the type it takes to
