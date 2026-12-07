@@ -20,7 +20,7 @@ pub use text::{Statement, StatementKind, Typed, typed};
 
 use crate::{
     host::Host,
-    parse::{Environment, SupplyError, core_environment},
+    parse::{Environment, SupplyError, SyntaxError, core_environment},
 };
 
 /// See the module comment.
@@ -98,6 +98,9 @@ pub enum SessionError {
     GivenAtPrompt,
     #[error("no line {name}")]
     NoLine { name: String },
+    /// A name read is that of a stale line; `answer` is what that line's check said.
+    #[error("{name} is stale")]
+    Stale { name: String, answer: Box<Answer> },
     #[error(transparent)]
     Supply(#[from] SupplyError),
 }
@@ -184,6 +187,7 @@ impl Session {
         match typed(line) {
             Typed::Term(term) => {
                 let answer = self.answer(&self.text(&term), Asked::Value, stop)?;
+                self.reads_stale(&answer)?;
                 Ok(Entered::Term(Box::new(answer)))
             }
             Typed::Statement(statement) => self.keep(statement, stop),
@@ -192,7 +196,9 @@ impl Session {
 
     /// The type of `term`, checked and not run.
     pub fn type_of(&self, term: &str, stop: &Stop) -> Result<Answer, SessionError> {
-        self.answer(&self.text(term), Asked::Type, stop)
+        let answer = self.answer(&self.text(term), Asked::Type, stop)?;
+        self.reads_stale(&answer)?;
+        Ok(answer)
     }
 
     /// Removes the line `name`; the lines after it are checked again.
@@ -257,6 +263,7 @@ impl Session {
             if answer.parsed.as_ref().is_some_and(|p| !p.givens.is_empty()) {
                 return Err(SessionError::GivenAtPrompt);
             }
+            self.reads_stale(&answer)?;
             return Ok(Entered::Refused(answer));
         }
         let statements = self.statements(Some(position + 1));
@@ -296,6 +303,25 @@ impl Session {
             self.lines[position].status = status;
         }
         Ok(changes)
+    }
+
+    /// `Stale` when `answer` has a name not defined that is a stale line's: the line is there,
+    /// left out because it does not check.
+    fn reads_stale(&self, answer: &Answer) -> Result<(), SessionError> {
+        let unbound = answer.errors.iter().filter_map(|error| match error {
+            SyntaxError::Unbound { name, .. } => Some(name),
+            _ => None,
+        });
+        for name in unbound {
+            let line = self.lines.iter().find(|line| &line.statement.name == name);
+            if let Some(Status::Stale(answer)) = line.map(|line| &line.status) {
+                return Err(SessionError::Stale {
+                    name: name.clone(),
+                    answer: answer.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The file at `path` read and checked: its statements, or why not.

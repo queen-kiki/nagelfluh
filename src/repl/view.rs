@@ -333,6 +333,12 @@ fn answer_problems(answer: &Answer) -> Text<'static> {
 fn session_error(error: &SessionError) -> Text<'static> {
     match error {
         SessionError::Broken { answer, .. } => answer_problems(answer),
+        SessionError::Stale { name, answer } => {
+            let head = format!("{name} is stale: it no longer checks");
+            let mut text = Text::styled(head, Style::new().red());
+            text.lines.extend(answer_problems(answer).lines);
+            text
+        }
         other => Text::styled(other.to_string(), Style::new().red()),
     }
 }

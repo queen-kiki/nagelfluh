@@ -1,8 +1,9 @@
-//! Sessions: a term is answered with its value and type; a line is kept and read by the lines
-//! after it, replaces the line of its name, and is refused when it does not check; a line that
-//! a change before it breaks is stale and checks again; the loaded file's names are committed,
-//! and win over a line's on reload; a file that no longer checks keeps the last version that
-//! did; a file with givens is not loaded; `use` works at the prompt; a session can be stopped.
+//! Sessions: a term is answered with its value and type; a line is kept and read by the lines after
+//! it, replaces the line of its name, and is refused when it does not check; a line that a change
+//! before it breaks is stale, says so where it is read, and checks again; the loaded file's names
+//! are committed, and win over a line's on reload; a file that no longer checks keeps the last
+//! version that did; a file with givens is not loaded; `use` works at the prompt; a session can be
+//! stopped.
 
 use std::path::{Path, PathBuf};
 
