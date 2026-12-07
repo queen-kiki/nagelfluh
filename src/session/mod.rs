@@ -143,6 +143,11 @@ impl Session {
         text::file(self.statements(None), term)
     }
 
+    /// The statements of `text`, without a `provide`: what a term typed next is read after.
+    pub fn statements_text(&self) -> String {
+        text::written(self.statements(None))
+    }
+
     /// Loads the file at `path` in place of the one loaded; the lines are checked again.
     pub fn load(&mut self, path: &Path, stop: &Stop) -> Result<Vec<Change>, SessionError> {
         self.host.serve_beside(path);
@@ -199,10 +204,20 @@ impl Session {
         self.refresh(stop)
     }
 
-    /// Every name in the session with its type: the check of the record of them.
-    pub fn browse(&self, stop: &Stop) -> Result<Answer, SessionError> {
-        let names: Vec<String> = self
+    /// The modules the session uses, by the names they are used under.
+    pub fn modules(&self) -> Vec<String> {
+        let used = self
             .statements(None)
+            .filter(|s| s.kind == StatementKind::Use);
+        used.map(|statement| statement.name.clone()).collect()
+    }
+
+    /// Every name the session defines with its type: the check of the record of them.
+    pub fn browse(&self, stop: &Stop) -> Result<Answer, SessionError> {
+        let defined = self
+            .statements(None)
+            .filter(|statement| statement.kind == StatementKind::Definition);
+        let names: Vec<String> = defined
             .map(|statement| format!("{0}: {0}", statement.name))
             .collect();
         let record = match names.is_empty() {

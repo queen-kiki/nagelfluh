@@ -57,14 +57,16 @@ pub fn typed(line: &str) -> Typed {
 
 /// `statements`, `use`s before definitions, then `provide term;`.
 pub fn file<'a>(statements: impl IntoIterator<Item = &'a Statement>, term: &str) -> String {
+    format!("{}provide {term};\n", written(statements))
+}
+
+/// `statements`, `use`s before definitions, a line each.
+pub fn written<'a>(statements: impl IntoIterator<Item = &'a Statement>) -> String {
     let (uses, definitions): (Vec<&Statement>, Vec<&Statement>) = statements
         .into_iter()
         .partition(|statement| statement.kind == StatementKind::Use);
-    let lines = uses
-        .iter()
-        .chain(&definitions)
-        .map(|statement| statement.text.as_str());
-    let mut text: String = lines.map(|line| format!("{line}\n")).collect();
-    text.push_str(&format!("provide {term};\n"));
-    text
+    let lines = uses.iter().chain(&definitions);
+    lines
+        .map(|statement| format!("{}\n", statement.text))
+        .collect()
 }
