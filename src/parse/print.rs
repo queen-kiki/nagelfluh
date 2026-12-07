@@ -35,12 +35,27 @@ pub fn print(value: &Value) -> String {
 
 /// Writes `value` in surface syntax laid out to `width`.
 pub fn print_lines(value: &Value, width: usize) -> String {
-    laid_out(value_text(value), width)
+    laid_out(value_text(value, &Names::default()), width)
+}
+
+/// `print`, the parts that have a name in `names` written by it: the names in scope where the
+/// value is (`Parsed::result_names`). The value as a whole is written out, never as a name.
+pub fn print_with(value: &Value, names: &Names) -> String {
+    let names = match value {
+        Value::Data { data, .. } => names.except(data),
+        _ => names.clone(),
+    };
+    laid_out(value_text(value, &names), ONE_LINE)
 }
 
 /// `print`, cut to `most` characters and marked with `…` when cut: for a line of text.
 pub fn print_cut(value: &Value, most: usize) -> String {
-    let text = print(value);
+    print_cut_with(value, most, &Names::default())
+}
+
+/// `print_with`, cut to `most` characters and marked with `…` when cut.
+pub fn print_cut_with(value: &Value, most: usize, names: &Names) -> String {
+    let text = print_with(value, names);
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
@@ -87,33 +102,43 @@ fn named_text(data: &Data, names: &Names) -> String {
     }
 }
 
-fn value_text(value: &Value) -> String {
+fn value_text(value: &Value, names: &Names) -> String {
     deep(|| match value {
-        Value::Data { data, .. } => data_text(data),
-        Value::Pair(first, second) => format!("({}, {})", value_text(first), value_text(second)),
+        Value::Data { data, .. } => named_text(data, names),
+        Value::Pair(first, second) => format!(
+            "({}, {})",
+            value_text(first, names),
+            value_text(second, names)
+        ),
         Value::Box {
             label: Some(label),
             content,
-        } => format!("({label}: {})", value_text(content)),
+        } => format!("({label}: {})", value_text(content, names)),
         Value::Box {
             label: None,
             content,
-        } => format!("{{{}}}", value_text(content)),
+        } => format!("{{{}}}", value_text(content, names)),
         Value::Alternatives(first, second) => {
-            format!("({} | {})", value_text(first), value_text(second))
+            format!(
+                "({} | {})",
+                value_text(first, names),
+                value_text(second, names)
+            )
         }
         // What may be nothing, as it would be written: the value, or nothing.
-        Value::Maybe(inside) => format!("({} | !)", value_text(inside)),
+        Value::Maybe(inside) => format!("({} | !)", value_text(inside, names)),
         Value::Closure(closure) => closure_text(closure),
         // A function restricted to a type, written as it comes about: `f :: T`.
         Value::Cast { function, to } => format!(
             "({} :: {})",
-            value_text(function),
-            value_text(&to.shifted(1))
+            value_text(function, names),
+            value_text(&to.shifted(1), names)
         ),
-        Value::Arrow { from, to } => format!("({} -> {})", value_text(from), value_text(to)),
+        Value::Arrow { from, to } => {
+            format!("({} -> {})", value_text(from, names), value_text(to, names))
+        }
         // Some function of a type is known by its type only.
-        Value::Some(of) => value_text(&of.shifted(1)),
+        Value::Some(of) => value_text(&of.shifted(1), names),
     })
 }
 
@@ -131,7 +156,7 @@ fn closure_text(closure: &Closure) -> String {
         }
         domain => format!(
             "(({parameter} :: {}) => {body})",
-            value_text(&domain.shifted(1))
+            value_text(&domain.shifted(1), &Names::default())
         ),
     }
 }
@@ -182,7 +207,7 @@ fn arrow_text(function: &Value, names: &Names) -> String {
                 type_text(&result, names)
             )
         }
-        _ => value_text(function),
+        _ => value_text(function, names),
     }
 }
 

@@ -8,7 +8,7 @@ use nagelfluh_core::{
     run::Seen,
 };
 
-use super::{Parsed, Span, SyntaxError, print_cut, print_type_with};
+use super::{Parsed, Span, SyntaxError, print_cut_with, print_type_with};
 
 /// The most characters of a value a message shows; a longer one is cut.
 const MAX_SHOWN: usize = 80;
@@ -58,7 +58,7 @@ pub fn message_with(kind: FindingKind, misfit: Option<&Misfit>, ran: Ran, names:
 fn misfit_text(misfit: &Misfit, ran: Ran, names: &Names) -> String {
     let (value, to) = match ran {
         Ran::OnValues => (
-            print_cut(&misfit.value, MAX_SHOWN),
+            print_cut_with(&misfit.value, MAX_SHOWN, names),
             cut(&print_type_with(&misfit.to.shifted(1), names), MAX_SHOWN),
         ),
         Ran::OnTypes => (

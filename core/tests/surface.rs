@@ -42,11 +42,13 @@ fn named_pieces_print_by_their_names() {
     let names = Names::new([
         ("Fruit".to_owned(), fruit.clone()),
         ("Blendable".to_owned(), blendable.clone()),
-        ("one".to_owned(), name_on("stone", 1)),
+        ("rock".to_owned(), name_on("stone", 1)),
     ]);
     assert_eq!(blendable.many().unwrap().written_with(&names), "Blendable*");
     let more = sum_of(&[blendable.clone(), name_on("stone", 1)]);
-    assert_eq!(more.written_with(&names), "Blendable | #stone@1");
+    assert_eq!(more.written_with(&names), "Blendable | rock");
+    let without_rock = names.except(&name_on("stone", 1));
+    assert_eq!(more.written_with(&without_rock), "Blendable | #stone@1");
     let pair = tuple_of(&[fruit, num(1)]);
     assert_eq!(pair.written_with(&names), "Fruit, Num");
     assert_eq!(

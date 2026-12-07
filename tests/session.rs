@@ -3,13 +3,13 @@
 //! before it breaks is stale, says so where it is read, and checks again; the loaded file's names
 //! are committed, and win over a line's on reload; a file that no longer checks keeps the last
 //! version that did; a file with givens is not loaded; `use` works at the prompt; a session can be
-//! stopped; a type is written with the names in scope.
+//! stopped; a type and the parts of a value are written with the names in scope.
 
 use std::path::{Path, PathBuf};
 
 use nagelfluh::{
     host::Host,
-    parse::{SupplyError, print, print_type, print_type_with},
+    parse::{SupplyError, print, print_type, print_type_with, print_with},
     session::{Change, Entered, Session, SessionError, Status},
 };
 use nagelfluh_core::run::{EvalError, Stop};
@@ -238,4 +238,16 @@ fn a_type_is_written_with_the_names_in_scope() {
     };
     assert_eq!(typed("smoothie: (#banana | #apple)").0, "smoothie: Fruit");
     assert_eq!(typed("(1, 2)"), ("math.Vec2".into(), "Num, Num".into()));
+}
+
+#[test]
+fn a_value_is_written_with_the_names_in_scope_but_not_as_one() {
+    let mut session = session();
+    keep(&mut session, "tau = 6.25;");
+    let value = |session: &mut Session, term: &str| match session.enter(term, &Stop::new()) {
+        Ok(Entered::Term(answer)) => print_with(answer.value.as_ref().unwrap(), &answer.names()),
+        other => panic!("{term}: {other:?}"),
+    };
+    assert_eq!(value(&mut session, "(tau, 1)"), "tau, 1");
+    assert_eq!(value(&mut session, "tau"), "6.25");
 }

@@ -33,8 +33,8 @@ impl Data {
     }
 }
 
-/// Pieces of data with names, for a printer to write in their place. A name is kept for a
-/// piece that is something and not one leaf: a single value written as a name hides it.
+/// Pieces of data with names, for a printer to write in their place. A name for nothing is
+/// not kept.
 #[derive(Clone, Debug, Default)]
 pub struct Names {
     named: Vec<(String, Data)>,
@@ -42,7 +42,7 @@ pub struct Names {
 
 impl Names {
     pub fn new(named: impl IntoIterator<Item = (String, Data)>) -> Names {
-        let worth = |(_, data): &(String, Data)| !data.is_nothing() && !is_one_leaf(data);
+        let worth = |(_, data): &(String, Data)| !data.is_nothing();
         let mut named: Vec<(String, Data)> = named.into_iter().filter(worth).collect();
         named.sort_by_key(|(name, _)| name.len());
         Names { named }
@@ -50,6 +50,14 @@ impl Names {
 
     pub fn is_empty(&self) -> bool {
         self.named.is_empty()
+    }
+
+    /// These names but those of pieces the same as `data`: what writes the parts of `data`,
+    /// not `data` itself, by name.
+    pub fn except(&self, data: &Data) -> Names {
+        let other = |(_, named): &&(String, Data)| !named.same(data).unwrap_or(false);
+        let named = self.named.iter().filter(other).cloned().collect();
+        Names { named }
     }
 
     /// The shortest name of a piece that is the same as `data`.
@@ -65,11 +73,8 @@ impl Names {
             .iter()
             .filter_map(|(name, data)| Some((name.as_str(), only_leaves(data)?)))
             .collect();
-        sets.sort_by(|(_, a), (_, b)| match (a.within(b), b.within(a)) {
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            _ => std::cmp::Ordering::Equal,
-        });
+        let size = |set: &LeafSet| set.finite().map_or(usize::MAX, |leaves| leaves.len());
+        sets.sort_by_key(|(_, set)| std::cmp::Reverse(size(set)));
         sets
     }
 }
@@ -86,12 +91,6 @@ fn only_leaves(data: &Data) -> Option<LeafSet> {
         },
         _ => None,
     }
-}
-
-fn is_one_leaf(data: &Data) -> bool {
-    only_leaves(data)
-        .and_then(|leaves| leaves.finite())
-        .is_some_and(|leaves| leaves.len() == 1)
 }
 
 /// Writes data. A recursive type is named in the order it is met, `T`, `T1`, `T2`, so that

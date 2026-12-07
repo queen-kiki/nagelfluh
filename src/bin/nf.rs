@@ -9,12 +9,12 @@ use std::{error::Error, path::Path, process::ExitCode};
 use nagelfluh::{
     host::Host,
     parse::{
-        Parsed, Ran, Supply, core_environment, evaluate_seen, format_file, parse_file, print,
-        print_type_with, render_errors, render_findings_with,
+        Parsed, Ran, Supply, core_environment, evaluate_parsed, evaluate_seen, format_file,
+        parse_file, print_type_with, print_with, render_errors, render_findings_with,
     },
     repl,
 };
-use nagelfluh_core::value::Value;
+use nagelfluh_core::{run::Seen, value::Value};
 
 /// The option that opens the prompt inside a file.
 const INSIDE: &str = "-i";
@@ -75,31 +75,31 @@ fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
             return Err(format!("{} does not parse", path.display()).into());
         }
     };
-    if !checks(&source, &parsed) {
+    let Some(seen) = checked(&source, &parsed) else {
         return Err(format!("{} does not check", path.display()).into());
-    }
+    };
     let supply = if parsed.givens.is_empty() {
         Supply::Values(&[])
     } else {
         Supply::Types
     };
-    show(&source, &parsed, supply);
+    show(&source, &parsed, supply, &seen);
     Ok(())
 }
 
-/// Whether the check of `parsed` finds nothing; what it finds is printed, its types written
-/// with the names in scope where it is.
-fn checks(source: &str, parsed: &Parsed) -> bool {
+/// The type at each place, when the check of `parsed` finds nothing; what it finds is
+/// printed, its types written with the names in scope where it is.
+fn checked(source: &str, parsed: &Parsed) -> Option<Seen> {
     match evaluate_seen(parsed, Supply::Types) {
         Ok((outcome, seen)) => {
             let found = &outcome.findings;
             let findings = render_findings_with(source, parsed, found, Ran::OnTypes, Some(&seen));
             eprint!("{findings}");
-            outcome.findings.is_empty()
+            outcome.findings.is_empty().then_some(seen)
         }
         Err(error) => {
             eprintln!("{error}");
-            false
+            None
         }
     }
 }
@@ -108,23 +108,24 @@ fn prompt(file: Option<std::path::PathBuf>) -> Result<(), Box<dyn Error>> {
     Ok(repl::run(file)?)
 }
 
-/// Runs `parsed`, prints its value, a type as people read one, and its findings, and returns
-/// the value.
-fn show(source: &str, parsed: &Parsed, supply: Supply) -> Option<Value> {
+/// Runs `parsed`, prints its value, a type as people read one, and its findings, written with
+/// the names in scope as `seen`, the places of its check, says they are; returns the value.
+fn show(source: &str, parsed: &Parsed, supply: Supply, seen: &Seen) -> Option<Value> {
     let ran = match supply {
         Supply::Types => Ran::OnTypes,
         Supply::Values(_) => Ran::OnValues,
     };
-    match evaluate_seen(parsed, supply) {
-        Ok((outcome, seen)) => {
+    match evaluate_parsed(parsed, supply) {
+        Ok(outcome) => {
+            let names = parsed.result_names(seen);
             let printed = match ran {
-                Ran::OnTypes => print_type_with(&outcome.value, &parsed.result_names(&seen)),
-                Ran::OnValues => print(&outcome.value),
+                Ran::OnTypes => print_type_with(&outcome.value, &names),
+                Ran::OnValues => print_with(&outcome.value, &names),
             };
             println!("{printed}");
             eprint!(
                 "{}",
-                render_findings_with(source, parsed, &outcome.findings, ran, Some(&seen))
+                render_findings_with(source, parsed, &outcome.findings, ran, Some(seen))
             );
             Some(outcome.value)
         }

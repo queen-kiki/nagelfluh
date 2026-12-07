@@ -23,7 +23,9 @@ use nagelfluh_core::data::Names;
 
 use crate::{
     language::{Completion, TokenKind},
-    parse::{Ran, print, print_type, print_type_with, record, render_errors, render_findings_with},
+    parse::{
+        Ran, print_type, print_type_with, print_with, record, render_errors, render_findings_with,
+    },
     session::{Answer, Change, Entered, Line as SessionLine, SessionError, StatementKind, Status},
 };
 
@@ -262,7 +264,7 @@ fn answered(name: Option<&str>, answer: &Answer) -> Text<'static> {
         spans.push(Span::styled(format!("{name} = "), Style::new().blue()));
     }
     if let Some(value) = &answer.value {
-        spans.push(Span::raw(print(value)));
+        spans.push(Span::raw(print_with(value, &answer.names())));
     }
     if let Some(type_of) = &answer.type_of {
         let type_text = print_type_with(type_of, &answer.names());

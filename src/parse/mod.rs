@@ -52,7 +52,8 @@ pub use outline::{
     OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
 };
 pub use print::{
-    print, print_cut, print_lines, print_type, print_type_lines, print_type_with, result_type,
+    print, print_cut, print_cut_with, print_lines, print_type, print_type_lines, print_type_with,
+    print_with, result_type,
 };
 pub use render::{
     Ran, Severity, message, message_with, render_errors, render_findings, render_findings_with,
