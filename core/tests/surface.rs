@@ -6,7 +6,7 @@ mod support;
 use std::sync::Arc;
 
 use nagelfluh_core::{
-    data::{Data, DataError, Kind, Leaf, Token},
+    data::{Data, DataError, Kind, Leaf, Names, Token},
     findings::FindingKind,
     program::{Operation, Operator, Place, Program, Written},
     run::{check, run},
@@ -28,6 +28,30 @@ fn data_prints_as_it_is_written() {
     assert_eq!(
         sum_of(&[tuple_of(&[name("a"), name("b")]), name("c")]).to_string(),
         "(#a, #b) | #c"
+    );
+}
+
+#[test]
+fn named_pieces_print_by_their_names() {
+    let fruit = sum_of(&[
+        name_on("banana", 1),
+        name_on("apple", 1),
+        name_on("berry", 1),
+    ]);
+    let blendable = sum_of(&[fruit.clone(), name_on("chocolate", 1)]);
+    let names = Names::new([
+        ("Fruit".to_owned(), fruit.clone()),
+        ("Blendable".to_owned(), blendable.clone()),
+        ("one".to_owned(), name_on("stone", 1)),
+    ]);
+    assert_eq!(blendable.many().unwrap().written_with(&names), "Blendable*");
+    let more = sum_of(&[blendable.clone(), name_on("stone", 1)]);
+    assert_eq!(more.written_with(&names), "Blendable | #stone@1");
+    let pair = tuple_of(&[fruit, num(1)]);
+    assert_eq!(pair.written_with(&names), "Fruit, Num");
+    assert_eq!(
+        blendable.written_with(&Names::default()),
+        blendable.to_string()
     );
 }
 

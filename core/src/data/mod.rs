@@ -22,6 +22,7 @@ pub use hedge::{Data, MAX_ALTERNATIVES, Variable};
 pub use label::{Label, LabelName, Seal};
 pub use leaf::{Kind, Leaf, Level, Token};
 pub use leaf_set::{Described, LeafSet};
+pub use print::Names;
 pub use tuples::{Atom, Tuple};
 
 /// What stops a piece of data from being built.

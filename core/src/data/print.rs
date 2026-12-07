@@ -1,7 +1,10 @@
 //! Data as text, for a person. Alternatives are joined by `|`, the places of a tuple by `,`;
 //! `#x` is a name, `label: content` and `{content}` are boxes, `T*` is a run, `μ T. d` a
 //! recursive type. A base type prints by its name, with its level when that is not 1; a leaf
-//! with its level when that is not 0; `Any`, `Atom` and `Atom@n` by their names.
+//! with its level when that is not 0; `Any`, `Atom` and `Atom@n` by their names. Given
+//! `Names`, a piece that is the same as a named one is written by its name, and the leaves of a
+//! set by the named sets that cover them, the largest first, then the rest. Over 300 lines: the
+//! writer, one method per part of data, and the names it writes by.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -9,25 +12,100 @@ use super::{
     atoms::Atoms,
     hedge::{Data, Item, Later, Name, Place, Variable},
     leaf::{Kind, Leaf, Level, Token},
-    leaf_set::Described,
+    leaf_set::{Described, LeafSet},
 };
 use crate::deep::deep;
 
 impl Display for Data {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(&Writer::default().data(self))
+        f.write_str(&self.written_with(&Names::default()))
     }
+}
+
+impl Data {
+    /// The data as text, its pieces that have a name in `names` written by it.
+    pub fn written_with(&self, names: &Names) -> String {
+        Writer {
+            met: Vec::new(),
+            names,
+        }
+        .data(self)
+    }
+}
+
+/// Pieces of data with names, for a printer to write in their place. A name is kept for a
+/// piece that is something and not one leaf: a single value written as a name hides it.
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    named: Vec<(String, Data)>,
+}
+
+impl Names {
+    pub fn new(named: impl IntoIterator<Item = (String, Data)>) -> Names {
+        let worth = |(_, data): &(String, Data)| !data.is_nothing() && !is_one_leaf(data);
+        let mut named: Vec<(String, Data)> = named.into_iter().filter(worth).collect();
+        named.sort_by_key(|(name, _)| name.len());
+        Names { named }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.named.is_empty()
+    }
+
+    /// The shortest name of a piece that is the same as `data`.
+    fn of(&self, data: &Data) -> Option<&str> {
+        let same = |(_, named): &&(String, Data)| named.same(data).unwrap_or(false);
+        self.named.iter().find(same).map(|(name, _)| name.as_str())
+    }
+
+    /// The named pieces that are a set of leaves, largest first: what covers leaves.
+    fn leaf_sets(&self) -> Vec<(&str, LeafSet)> {
+        let mut sets: Vec<(&str, LeafSet)> = self
+            .named
+            .iter()
+            .filter_map(|(name, data)| Some((name.as_str(), only_leaves(data)?)))
+            .collect();
+        sets.sort_by(|(_, a), (_, b)| match (a.within(b), b.within(a)) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Equal,
+        });
+        sets
+    }
+}
+
+/// The leaves of `data` when it is one place of leaves and nothing else.
+fn only_leaves(data: &Data) -> Option<LeafSet> {
+    match data.alternatives().iter().collect::<Vec<_>>().as_slice() {
+        [alternative] => match alternative.as_slice() {
+            [Item::Now(Place::One(atoms))] => {
+                let (leaves, boxes) = atoms.leaves_and_boxes();
+                boxes.is_empty().then_some(leaves)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_one_leaf(data: &Data) -> bool {
+    only_leaves(data)
+        .and_then(|leaves| leaves.finite())
+        .is_some_and(|leaves| leaves.len() == 1)
 }
 
 /// Writes data. A recursive type is named in the order it is met, `T`, `T1`, `T2`, so that
 /// one piece of data is written the same every time.
-#[derive(Default)]
-struct Writer {
+struct Writer<'n> {
     met: Vec<Variable>,
+    names: &'n Names,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn data(&mut self, data: &Data) -> String {
+        if let Some(name) = self.names.of(data) {
+            return name.to_owned();
+        }
         match data.known_as() {
             Name::Anything => return "Any".to_owned(),
             Name::Atom => return "Atom".to_owned(),
@@ -99,8 +177,12 @@ impl Writer {
     /// The parts of a set of atoms joined by `|`, in brackets when there are several and
     /// `tight`.
     fn atoms(&mut self, atoms: &Atoms, tight: bool) -> String {
+        if let Some(name) = self.names.of(&Data::atoms(atoms.clone())) {
+            return name.to_owned();
+        }
         let (leaves, boxes) = atoms.leaves_and_boxes();
-        let mut parts: Vec<String> = match leaves.described() {
+        let (mut parts, leaves) = self.covered(leaves);
+        parts.extend(match leaves.described() {
             Described::Leaves(leaves) => leaves.iter().map(leaf_text).collect(),
             Described::Kinds(kinds, level) => base_types(&kinds, level),
             Described::Between {
@@ -110,7 +192,7 @@ impl Writer {
             } => vec![between_text(after, before, level)],
             Described::Every => vec!["Leaf".into()],
             Described::Other => vec!["<leaves>".into()],
-        };
+        });
         for (label, content) in boxes {
             parts.push(match label {
                 Some(Some(label)) => format!("{label}: {}", self.in_brackets(&content)),
@@ -123,6 +205,20 @@ impl Writer {
             _ if tight => format!("({})", parts.join(" | ")),
             _ => parts.join(" | "),
         }
+    }
+
+    /// The names of named sets of leaves that cover part of `leaves`, the largest first, and
+    /// the leaves left.
+    fn covered(&self, leaves: LeafSet) -> (Vec<String>, LeafSet) {
+        let mut names = Vec::new();
+        let mut left = leaves;
+        for (name, set) in self.names.leaf_sets() {
+            if !set.is_nothing() && set.within(&left) {
+                left = left.meet(&set.complement());
+                names.push(name.to_owned());
+            }
+        }
+        (names, left)
     }
 
     /// What a labelled box holds, in brackets unless it is `()`, a type known by a name, one
