@@ -19,11 +19,6 @@ use nagelfluh_core::{
     value::Value,
 };
 
-/// The number `x` on level 0, as a value.
-pub fn number(x: f64) -> Value {
-    Value::known(Data::leaf(&Leaf::new(Token::number(x), 0)))
-}
-
 /// The name `#name` on level 0, as a value.
 pub fn name(name: &str) -> Value {
     Value::known(Data::leaf(&Leaf::new(Token::name(name), 0)))

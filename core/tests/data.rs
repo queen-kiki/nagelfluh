@@ -4,9 +4,9 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use nagelfluh_core::data::{Atom, Atoms, Data, DataError, Kind, Leaf, LeafSet, Token, Tuple};
+use nagelfluh_core::data::{Atom, Data, DataError, Leaf, Token, Tuple};
 use proptest::prelude::*;
-use support::{label, model, name, name_on, num, number, of_model, sum_of, tuple_of, tuples};
+use support::{label, leaves_on, model, name, name_on, of_model, sum_of, tuple_of, tuples};
 
 proptest! {
     #[test]
@@ -96,9 +96,11 @@ fn a_run_of_tuples_is_not_a_type() {
 
 #[test]
 fn a_base_type_holds_its_leaves_on_its_level() {
-    assert!(number(3.0).shifted(1).within(&num(1)).unwrap());
-    assert!(!number(3.0).within(&num(1)).unwrap());
-    assert!(!name_on("x", 1).within(&num(1)).unwrap());
+    assert!(name("x").shifted(1).within(&leaves_on(1)).unwrap());
+    assert!(name_on("y", 1).within(&leaves_on(1)).unwrap());
+    assert!(!name("x").within(&leaves_on(1)).unwrap());
+    assert!(!name_on("x", 2).within(&leaves_on(1)).unwrap());
+    assert!(!name_on("x", 1).boxed(None).within(&leaves_on(1)).unwrap());
 }
 
 #[test]
@@ -111,8 +113,8 @@ fn two_run_types_share_the_runs_of_what_their_atoms_share() {
 
 #[test]
 fn a_tuple_type_meets_a_run_type() {
-    let pair = tuple_of(&[num(1), num(1)]);
-    let runs = num(1).many().unwrap();
+    let pair = tuple_of(&[leaves_on(1), leaves_on(1)]);
+    let runs = leaves_on(1).many().unwrap();
     assert!(pair.meet(&runs).unwrap().same(&pair).unwrap());
     assert!(pair.within(&runs).unwrap());
     assert!(!runs.within(&pair).unwrap());
@@ -200,6 +202,19 @@ fn the_types_known_by_a_name_print_by_it_and_keep_it_as_the_laws_say() {
     assert_eq!(Data::atom_on(1).unwrap().shifted(1).to_string(), "Atom@2");
     assert!(any.is_anything().unwrap());
     assert!(!name("a").is_anything().unwrap());
+}
+
+#[test]
+fn whole_levels_of_atoms_print_by_their_name_inside_tuples_and_sums() {
+    let atoms = Data::atom_on(1).unwrap();
+    let pair = name("a").tuple(&atoms).unwrap();
+    assert_eq!(pair.to_string(), "#a, Atom@1");
+    let boxed = name("c").boxed(label("x"));
+    let either = atoms.sum(&Data::atom_on(2).unwrap()).sum(&boxed);
+    assert_eq!(
+        name("a").tuple(&either).unwrap().to_string(),
+        "#a, (Atom@1 | Atom@2 | x: #c)"
+    );
 }
 
 #[test]
@@ -307,65 +322,6 @@ proptest! {
             prop_assert!(a.within(&c).unwrap());
         }
     }
-}
-
-/// A number on a grid of halves, small enough to list.
-fn half(steps: i32) -> f64 {
-    f64::from(steps) / 2.0
-}
-
-proptest! {
-    /// The numbers above one number and below another are those between them, the ends left
-    /// out; with the numbers at or outside the ends they are all the numbers.
-    #[test]
-    fn numbers_beyond_a_number_are_those_the_order_says(
-        a in -8..=8i32, b in -8..=8i32, p in -10..=10i32,
-    ) {
-        let (above, below) = (number(half(a)).beyond(true), number(half(b)).beyond(false));
-        let between = above.meet(&below).unwrap();
-        let point = number(half(p));
-        prop_assert_eq!(point.within(&above).unwrap(), p > a);
-        prop_assert_eq!(point.within(&below).unwrap(), p < b);
-        prop_assert_eq!(point.within(&between).unwrap(), a < p && p < b);
-        prop_assert_eq!(between.holds_nothing().unwrap(), a >= b);
-        // Above, below and the number itself are every finite number, and no two overlap.
-        let all = above.sum(&number(half(a))).sum(&number(half(a)).beyond(false));
-        prop_assert!(number(1.0e300).within(&all).unwrap());
-        prop_assert!(between.within(&all).unwrap());
-        prop_assert!(!all.within(&above.sum(&number(half(a)).beyond(false))).unwrap());
-        prop_assert_eq!(above.within(&number(half(b)).beyond(true)).unwrap(), a >= b);
-    }
-}
-
-/// The whole numbers between two numbers are listed; `0` and `-0` are one number, and nothing
-/// is above or below what is not a number.
-#[test]
-fn numbers_between_are_listed_and_zero_is_one_number() {
-    let whole = Data::atoms(Atoms::leaves(LeafSet::kinds(&[Kind::Whole], 0)));
-    let between = number(1.5).beyond(true).meet(&number(5.0).beyond(false));
-    let listed = between.unwrap().meet(&whole).unwrap();
-    let expected: BTreeSet<Tuple> = [2.0, 3.0, 4.0]
-        .map(|x| vec![Atom::Leaf(Leaf::new(Token::number(x), 0))])
-        .into();
-    assert_eq!(model(&listed), expected);
-    assert!(!number(0.0).within(&number(-0.0).beyond(true)).unwrap());
-    assert!(!number(-0.0).within(&number(0.0).beyond(false)).unwrap());
-    assert!(number(f64::NAN).beyond(true).holds_nothing().unwrap());
-    assert!(name("x").beyond(true).holds_nothing().unwrap());
-    // On its own level only.
-    assert!(
-        !number(4.0)
-            .shifted(1)
-            .within(&number(3.0).beyond(true))
-            .unwrap()
-    );
-    assert!(
-        number(4.0)
-            .shifted(1)
-            .within(&number(3.0).shifted(1).beyond(true))
-            .unwrap()
-    );
-    assert_eq!(number(3.0).beyond(true).to_string(), "above 3");
 }
 
 /// Data nested many boxes deep asks about what the same boxes hold again and again; `within`

@@ -9,7 +9,7 @@ use super::{
     atoms::Atoms,
     hedge::{Data, Item, Later, Name, Place},
     label::Label,
-    leaf::{Kind, Level},
+    leaf::Level,
     leaf_set::LeafSet,
 };
 use crate::deep::deep;
@@ -54,19 +54,6 @@ impl Data {
             atoms = atoms.union(one);
         }
         Ok(Data::from_alternatives([vec![Item::many(atoms)]]))
-    }
-
-    /// The numbers after some number of the data, on its level, or before some number of it.
-    /// What in the data is not one number has none. A relation between numbers, as data:
-    /// what is larger than `x`.
-    pub fn beyond(&self, after: bool) -> Data {
-        let single = self.alternatives().iter().filter_map(|alternative| {
-            let [Item::Now(Place::One(atoms))] = alternative.as_slice() else {
-                return None;
-            };
-            Some(vec![Item::one(Atoms::leaves(atoms.leaves.beyond(after)))])
-        });
-        Data::from_alternatives(single)
     }
 
     /// The data with every leaf moved `by` levels: `lift` is one level up.
@@ -141,11 +128,6 @@ impl Data {
             atoms = atoms.union(&atoms_at(&alternative, index));
         }
         Ok(Data::atoms(atoms))
-    }
-
-    /// Every leaf of the kinds `kinds` on `level`: a base type.
-    pub fn kinds(kinds: &[Kind], level: Level) -> Data {
-        Data::atoms(Atoms::leaves(LeafSet::kinds(kinds, level)))
     }
 
     /// `Atom@n`: every single atom on `level`: a leaf on it, or a box of atoms on it.

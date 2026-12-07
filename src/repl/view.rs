@@ -128,7 +128,6 @@ fn style(kind: TokenKind) -> Style {
     match kind {
         TokenKind::Keyword => Style::new().magenta(),
         TokenKind::Comment => quiet(),
-        TokenKind::Text => Style::new().green(),
         TokenKind::Number => Style::new().cyan(),
         TokenKind::Operator => Style::new(),
         TokenKind::Given | TokenKind::Parameter => Style::new().add_modifier(Modifier::ITALIC),

@@ -18,10 +18,7 @@ use nagelfluh_core::{
     value::Value,
 };
 
-use crate::{
-    host::{Host, ModuleError},
-    modules::universe::universe,
-};
+use crate::host::{Host, ModuleError};
 
 use super::{
     ANY, Environment, SyntaxError, core_type,
@@ -109,8 +106,6 @@ impl<'a, 's> Resolver<'a> {
     /// Over 60 lines: one arm per construct of the syntax.
     fn resolved(&mut self, ast: &'a Ast<'s>) -> Program {
         match ast {
-            Ast::Number(x, level, _, _) => leaf(Token::number(*x), *level),
-            Ast::Text(text, level, _) => leaf(Token::text(text), *level),
             Ast::Name(name, span) => self.name(name, span),
             Ast::Levelled(name, _, span) => self.error(SyntaxError::NoLevels {
                 name: (*name).into(),
@@ -118,7 +113,7 @@ impl<'a, 's> Resolver<'a> {
             }),
             Ast::Base(name, level, span) => match core_type(name, *level) {
                 Some(value) => Program::Constant(value),
-                None => self.error(SyntaxError::NoLevels {
+                None => self.error(SyntaxError::Level {
                     name: (*name).into(),
                     span: span.clone(),
                 }),
@@ -138,10 +133,6 @@ impl<'a, 's> Resolver<'a> {
                     of: self.arc(of),
                 };
                 self.at(span, folded)
-            }
-            Ast::Univ(level, span) => {
-                let universe = universe(self.resolve(level));
-                self.at(span, universe)
             }
             Ast::Ascribed(value, type_of, span) => {
                 let fit = Program::Fit {

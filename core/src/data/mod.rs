@@ -13,14 +13,13 @@ mod leaf;
 mod leaf_set;
 mod meet;
 mod print;
-mod ranges;
 mod recursive;
 mod tuples;
 
 pub use atoms::Atoms;
 pub use hedge::{Data, MAX_ALTERNATIVES, Variable};
 pub use label::{Label, LabelName, Seal};
-pub use leaf::{Kind, Leaf, Level, Token};
+pub use leaf::{Leaf, Level, Token};
 pub use leaf_set::{Described, LeafSet};
 pub use print::Names;
 pub use tuples::{Atom, Tuple};

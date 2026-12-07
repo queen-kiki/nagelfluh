@@ -49,10 +49,10 @@ fn value(host: &Host, source: &str) -> String {
 /// A module that makes vectors under its own key and gives their type and `open`.
 const VECTORS: &str = "
 private def k :: (seal: Any -> key.seal Any, open: key.seal Any -> Any) = key;
-def Vec :: Int -> Univ 1 = (n :: Int) => k.seal (length: lift n);
-def zeros :: Int -> k.seal (length: Int) = (n :: Int) => k.seal (length: n);
+def Vec :: Atom@1 -> Univ@1 = (n :: Atom@1) => k.seal (length: lift n);
+def zeros :: Atom@1 -> k.seal (length: Atom@1) = (n :: Atom@1) => k.seal (length: n);
 def open :: k.seal Any -> Any = k.open;
-def secret :: k.seal Num = k.seal 42;
+def secret :: k.seal Atom@1 = k.seal #secret;
 ";
 
 #[test]
@@ -61,38 +61,38 @@ fn what_a_key_seals_its_open_reads() {
     assert_eq!(
         value(
             &host,
-            "def main :: Any = let k = key; k.open (k.seal (a: 1));"
+            "def main :: Any = let k = key; k.open (k.seal (a: #a));"
         ),
-        "a: 1"
+        "a: #a"
     );
 }
 
 #[test]
 fn a_label_does_not_read_a_sealed_box() {
     let host = Host::new();
-    let (_, errors) = run(&host, "def main :: Any = let k = key; (k.seal (a: 1)).a;");
+    let (_, errors) = run(&host, "def main :: Any = let k = key; (k.seal (a: #a)).a;");
     assert_eq!(errors, [FindingKind::NoSuchBox, FindingKind::Nothing]);
 }
 
 #[test]
 fn a_key_does_not_open_a_written_label() {
     let host = Host::new();
-    let (_, errors) = run(&host, "def main :: Any = let k = key; k.open (seal: 1);");
+    let (_, errors) = run(&host, "def main :: Any = let k = key; k.open (seal: #a);");
     assert_eq!(errors, [FindingKind::NoSuchBox, FindingKind::Nothing]);
 }
 
 #[test]
 fn a_function_gives_the_same_key_on_every_call() {
     let host = Host::new();
-    let source = "def main :: Any = let f = (x :: Num) => key; (f 1).open ((f 2).seal 7);";
-    assert_eq!(value(&host, source), "7");
+    let source = "def main :: Any = let f = (x :: Atom@1) => key; (f #a).open ((f #b).seal #c);";
+    assert_eq!(value(&host, source), "#c");
 }
 
 #[test]
 fn another_scope_has_another_key() {
     let host = Host::new();
-    let source = "def main :: Any = let k = key; let inner = (x :: Num) => key;\n\
-        (inner 1).open (k.seal 7);";
+    let source = "def main :: Any = let k = key; let inner = (x :: Atom@1) => key;\n\
+        (inner #a).open (k.seal #c);";
     let (_, errors) = run(&host, source);
     assert_eq!(errors, [FindingKind::NoSuchBox, FindingKind::Nothing]);
 }
@@ -100,9 +100,9 @@ fn another_scope_has_another_key() {
 #[test]
 fn a_sealed_type_is_the_type_of_the_sealed_values() {
     let host = Host::new().with_source("vectors", VECTORS);
-    let fits = "mod vectors;\ndef main :: vectors.Vec 3 = vectors.zeros 3;";
+    let fits = "mod vectors;\ndef main :: vectors.Vec #three = vectors.zeros #three;";
     assert!(check(&host, fits).is_empty());
-    let longer = "mod vectors;\ndef main :: vectors.Vec 4 = vectors.zeros 3;";
+    let longer = "mod vectors;\ndef main :: vectors.Vec #four = vectors.zeros #three;";
     assert_eq!(
         check(&host, longer),
         [FindingKind::DoesNotFit, FindingKind::Nothing]
@@ -112,9 +112,9 @@ fn a_sealed_type_is_the_type_of_the_sealed_values() {
 #[test]
 fn a_module_s_sealed_values_are_opened_through_its_entries() {
     let host = Host::new().with_source("vectors", VECTORS);
-    let read = "mod vectors;\ndef main :: Any = (vectors.open (vectors.zeros 3)).length;";
-    assert_eq!(value(&host, read), "3");
-    let own_key = "mod vectors;\ndef main :: Any = key.open (vectors.zeros 3);";
+    let read = "mod vectors;\ndef main :: Any = (vectors.open (vectors.zeros #three)).length;";
+    assert_eq!(value(&host, read), "#three");
+    let own_key = "mod vectors;\ndef main :: Any = key.open (vectors.zeros #three);";
     assert_eq!(
         run(&host, own_key).1,
         [FindingKind::NoSuchBox, FindingKind::Nothing]
@@ -124,7 +124,7 @@ fn a_module_s_sealed_values_are_opened_through_its_entries() {
 #[test]
 fn a_value_sealed_elsewhere_does_not_have_a_module_s_type() {
     let host = Host::new().with_source("vectors", VECTORS);
-    let forged = "mod vectors;\ndef main :: vectors.Vec 3 = key.seal (length: 3);";
+    let forged = "mod vectors;\ndef main :: vectors.Vec #three = key.seal (length: #three);";
     assert_eq!(
         check(&host, forged),
         [FindingKind::DoesNotFit, FindingKind::Nothing]
@@ -138,12 +138,12 @@ fn a_native_module_seals_with_a_key_of_its_own() {
         name: "data".into(),
         members: vec![
             ("key".into(), Member::Value(made)),
-            ("one".into(), Member::Definition("key.seal 1".into())),
+            ("one".into(), Member::Definition("key.seal #one".into())),
             ("open".into(), Member::Definition("key.open".into())),
         ],
     });
     let read = "mod data;\ndef main :: Any = data.open data.one;";
-    assert_eq!(value(&host, read), "1");
+    assert_eq!(value(&host, read), "#one");
     let own_key = "mod data;\ndef main :: Any = key.open data.one;";
     assert_eq!(
         run(&host, own_key).1,
@@ -156,7 +156,7 @@ fn a_sealed_box_is_no_field_of_a_record() {
     let host = Host::new().with_source("vectors", VECTORS);
     let members = host.members("vectors").unwrap();
     assert_eq!(members, ["Vec", "zeros", "open", "secret"]);
-    let (main, errors) = ran(&host, "def main :: Any = let k = key; (a: 1, k.seal 2);");
+    let (main, errors) = ran(&host, "def main :: Any = let k = key; (a: #a, k.seal #b);");
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(labels(&main), ["a"]);
 }
@@ -166,15 +166,15 @@ fn a_sealed_box_is_no_field_of_a_record() {
 #[test]
 fn the_type_of_a_given_is_outside_the_function_it_makes() {
     let host = Host::new();
-    let own = "given x :: key.seal Num;\ndef main :: Any = x;";
+    let own = "given x :: key.seal Atom@1;\ndef main :: Any = x;";
     assert!(check(&host, own).is_empty());
-    let functions_key = "given x :: key.seal Num;\ndef main :: Any = key.open x;";
+    let functions_key = "given x :: key.seal Atom@1;\ndef main :: Any = key.open x;";
     assert_eq!(
         check(&host, functions_key),
         [FindingKind::NoSuchBox, FindingKind::Nothing]
     );
     let before = "private def k :: (seal: Any -> key.seal Any, open: key.seal Any -> Any) = key;
-given x :: k.seal Num;
-def main :: Num = k.open x;";
+given x :: k.seal Atom@1;
+def main :: Atom@1 = k.open x;";
     assert!(check(&host, before).is_empty());
 }

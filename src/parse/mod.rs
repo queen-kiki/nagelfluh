@@ -33,7 +33,7 @@ use chumsky::{
 };
 
 use nagelfluh_core::{
-    data::{Data, Kind, Names},
+    data::{Data, Names},
     program::{Place, Program},
     run::{Seen, run},
     value::Value,
@@ -68,8 +68,8 @@ pub use warnings::{Warning, WarningKind, warnings};
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Value>;
 
-/// The environment of the core: `NatTree` and `nat`. Built once per process, so every
-/// program's `nat` is one function. The base types are keywords.
+/// The environment of the core: `NatTree`, the type of chains of boxes that count. Built once per
+/// process. The core's types are keywords.
 pub fn core_environment() -> Environment {
     CORE.clone()
 }
@@ -81,28 +81,25 @@ fn core() -> Environment {
         counting::NAT_TREE.to_owned(),
         Value::known(counting::nat_tree()),
     );
-    let nat = (counting::NAT.to_owned(), counting::nat());
-    [nat_tree, nat].into_iter().collect()
+    [nat_tree].into_iter().collect()
 }
 
 /// `Any`, made once: every use of it is the same data.
 pub(crate) static ANY: std::sync::LazyLock<Data> =
     std::sync::LazyLock::new(|| Data::anything().expect("Any is a type"));
 
-/// The base types, which are keywords.
-pub const BASE_TYPES: &[&str] = &["Num", "Int", "Text", "Atom", "Any"];
+/// The core's types, which are keywords.
+pub const BASE_TYPES: &[&str] = &["Atom", "Any", "Univ"];
 
-/// The core's base type `name`: as it is without a level, or written `name@level`, which the
-/// base types and `Atom` have [6.13], [10.3]. `None` for `Any@n`.
+/// The core's type `name`: as it is without a level, or written `name@level` [10.3], [10.6].
+/// `Atom` without a level is every atom; `Any` has no level; `Univ` has one, `Univ@n` being
+/// the type of the values on level `n`, `Atom@(n+1)*` [10.9]. `None` for one written otherwise.
 pub fn core_type(name: &str, level: Option<Level>) -> Option<Data> {
-    let base_type = |kinds: &[Kind]| Some(Data::kinds(kinds, level.unwrap_or(1)));
     match (name, level) {
-        ("Num", _) => base_type(&[Kind::Whole, Kind::Fraction]),
-        ("Int", _) => base_type(&[Kind::Whole]),
-        ("Text", _) => base_type(&[Kind::Text]),
         ("Atom", None) => Data::atom().ok(),
         ("Atom", Some(level)) => Data::atom_on(level).ok(),
         ("Any", None) => Some(ANY.clone()),
+        ("Univ", Some(level)) => Data::atom_on(level + 1).ok()?.many().ok(),
         _ => None,
     }
 }
@@ -197,8 +194,10 @@ pub enum SyntaxError {
     UnknownLabels { span: Span },
     #[error("no attribute {name}")]
     UnknownAttribute { name: String, span: Span },
-    #[error("{name} has no levels; Num, Int, Text and Atom do")]
+    #[error("{name} has no levels; Atom and Univ do")]
     NoLevels { name: String, span: Span },
+    #[error("{}", if .name == "Univ" { "Univ has a level: Univ@n".to_owned() } else { format!("{} has no levels", .name) })]
+    Level { name: String, span: Span },
     /// A name that is not defined, and why, as the host's owner says (`Host::set_absent`).
     #[error("{why}")]
     Absent {
@@ -219,6 +218,7 @@ impl SyntaxError {
             | SyntaxError::UnknownLabels { span }
             | SyntaxError::UnknownAttribute { span, .. }
             | SyntaxError::NoLevels { span, .. }
+            | SyntaxError::Level { span, .. }
             | SyntaxError::Absent { span, .. } => span.clone(),
         }
     }

@@ -91,7 +91,6 @@ pub struct Highlight {
 pub enum TokenKind {
     Keyword,
     Comment,
-    Text,
     Number,
     Operator,
     Given,
@@ -495,7 +494,6 @@ fn highlights(text: &str, name: impl Fn(&str) -> Option<TokenKind>) -> Vec<Highl
             | Token::Unbox
             | Token::Fold
             | Token::Key
-            | Token::Univ
             | Token::Given
             | Token::Def
             | Token::Let
@@ -504,7 +502,6 @@ fn highlights(text: &str, name: impl Fn(&str) -> Option<TokenKind>) -> Vec<Highl
             | Token::Native
             | Token::Private => TokenKind::Keyword,
             Token::Number(_) => TokenKind::Number,
-            Token::Text(_) => TokenKind::Text,
             Token::Star
             | Token::Assign
             | Token::FatArrow

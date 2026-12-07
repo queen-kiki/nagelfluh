@@ -20,14 +20,14 @@ a file is.
 | written | former |
 |---|---|
 | `!`   `()` | nothing; the empty tuple |
-| `#x`   `#x@n`   `1.5`   `"a"` | a name, a number, a text on level 0, or on level `n`; `n` may be negative; after `#` any word, a keyword too |
+| `#x`   `#x@n` | a name on level 0, or on level `n`; `n` may be negative; after `#` any word, a keyword too |
 | `a \| b`   `a & b`   `a, b` | sum, meet, tuple |
 | `{a}`   `l: a` | a box; a box labelled `l` |
 | `unbox a`   `a.l`   `a.i` | what an unlabelled box holds; what the boxes labelled `l` hold; the atom at position `i` |
 | `lift a`   `lower a` | `a` one level up; one level down |
 | `T*` | every run of atoms of `T` |
-| `Num`   `Int`   `Text`   `Atom`   `Any` | the base types on level 1, or on level `n` written `Num@n`; any atom of data, any on level `n`; any data |
-| `Univ n` | the type of the values on level `n`, `Atom@(n+1)*`; `n` may be computed |
+| `Atom`   `Atom@n`   `Any` | any atom of data, any on level `n`; any data |
+| `Univ@n` | the type of the values on level `n`, `Atom@(n+1)*` |
 | `e :: T` | the part of `e` that has the type `T` |
 | `let x = v; e`   `let x :: T = v; e` | `e` with `v`, of the type `T`, for `x` |
 | `(x :: D) => e`   `x => e` | a function; without a type its domain is `Any` |
@@ -40,7 +40,9 @@ a file is.
 From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, `T*`, `lift` and `lower`,
 application, `.l` and `.i`. So `a, b & c, d | e` is `((a, b) & (c, d)) | e`. A lambda and a `μ`
 reach as far to the right as they can. A keyword is never a name: `def let given mod use native
-private lift lower μ mu unbox fold key Univ Num Int Text Atom Any`.
+private lift lower μ mu unbox fold key Univ Atom Any`. A leaf is a name: the kernel has no
+numbers and no texts, and no base type but the names on a level; a base type `P@n` of the Lean
+core is one the kernel does not make.
 
 ### Scope
 

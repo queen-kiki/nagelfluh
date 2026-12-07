@@ -12,7 +12,8 @@ use std::fmt::{self, Display, Formatter};
 use super::{
     atoms::Atoms,
     hedge::{Data, Item, Later, Name, Place, Variable},
-    leaf::{Kind, Leaf, Level, Token},
+    label::Label,
+    leaf::{Leaf, Token},
     leaf_set::{Described, LeafSet},
 };
 use crate::deep::deep;
@@ -123,7 +124,7 @@ impl Writer<'_> {
             Name::Anything => return "Any".to_owned(),
             Name::Atom => return "Atom".to_owned(),
             Name::AtomOn(level) => return format!("Atom@{level}"),
-            Name::Univ(level) => return format!("Univ {level}"),
+            Name::Univ(level) => return format!("Univ@{level}"),
             Name::Recursive(variable, description) => {
                 let name = self.name(*variable);
                 return deep(|| format!("μ {name}. {}", self.data(description)));
@@ -194,22 +195,16 @@ impl Writer<'_> {
         if let Some(name) = self.shorter_name(&Data::atoms(atoms.clone())) {
             return name;
         }
-        let (leaves, boxes) = atoms.leaves_and_boxes();
-        let (mut parts, leaves) = self.covered(leaves);
+        let (leaves, mut boxes) = atoms.leaves_and_boxes();
+        let (mut parts, leaves) = whole_levels(leaves, &mut boxes);
+        let (covered, leaves) = self.covered(leaves);
+        parts.extend(covered);
         parts.extend(match leaves.described() {
             Described::Leaves(leaves) => leaves.iter().map(leaf_text).collect(),
-            Described::Kinds(kinds, level) => base_types(&kinds, level),
-            Described::Between {
-                after,
-                before,
-                level,
-            } => vec![between_text(after, before, level)],
             Described::Every => vec!["Leaf".into()],
-            Described::Mixed { kinds, leaves } => {
-                let kinds = kinds
-                    .iter()
-                    .flat_map(|(kinds, level)| base_types(kinds, *level));
-                kinds.chain(leaves.iter().map(leaf_text)).collect()
+            Described::Levels { levels, leaves } => {
+                let levels = levels.iter().map(|level| format!("Leaf@{level}"));
+                levels.chain(leaves.iter().map(leaf_text)).collect()
             }
             Described::Other => vec!["<leaves>".into()],
         });
@@ -279,7 +274,7 @@ impl Writer<'_> {
                 let (leaves, boxes) = atoms.leaves_and_boxes();
                 match (leaves.described(), boxes.as_slice()) {
                     (Described::Leaves(leaves), []) => leaves.len() == 1,
-                    (Described::Kinds(kinds, level), []) => base_types(&kinds, level).len() == 1,
+                    (Described::Levels { levels, leaves }, []) => levels.len() + leaves.len() == 1,
                     (Described::Every, []) => true,
                     (_, [(Some(None), _)]) => leaves.is_nothing(),
                     _ => false,
@@ -296,53 +291,59 @@ impl Writer<'_> {
     }
 }
 
-fn leaf_text(leaf: &Leaf) -> String {
-    let token = match &leaf.token {
-        Token::Name(name) => format!("#{name}"),
-        Token::Number(bits) => f64::from_bits(*bits).to_string(),
-        Token::Text(text) => format!("{text:?}"),
+/// `Atom` or `Atom@n` for the whole levels of atoms in a set: every leaf of the levels, and
+/// every box whose content is atoms of them. What `boxes` hold of those is taken out; the leaves
+/// left are returned.
+fn whole_levels(leaves: LeafSet, boxes: &mut Vec<(Option<Label>, Data)>) -> (Vec<String>, LeafSet) {
+    let nothing_whole = (Vec::new(), leaves.clone());
+    let Some(others) = boxes.iter().position(|(label, _)| label.is_none()) else {
+        return nothing_whole;
     };
+    let (names, held, left) = if leaves == LeafSet::every() {
+        let Ok(any) = Data::anything() else {
+            return nothing_whole;
+        };
+        (vec!["Atom".to_owned()], any, LeafSet::nothing())
+    } else {
+        let levels = leaves.whole_levels();
+        let runs: Result<Vec<Data>, _> = levels
+            .iter()
+            .map(|level| Data::atom_on(*level)?.many())
+            .collect();
+        let Ok(runs) = runs else {
+            return nothing_whole;
+        };
+        let held = runs.iter().fold(Data::nothing(), |held, run| held.sum(run));
+        let whole = levels.iter().fold(LeafSet::nothing(), |whole, level| {
+            whole.union(&LeafSet::on(*level))
+        });
+        let names = levels.iter().map(|level| format!("Atom@{level}")).collect();
+        (names, held, leaves.meet(&whole.complement()))
+    };
+    if names.is_empty() || !boxes[others].1.same(&held).unwrap_or(false) {
+        return nothing_whole;
+    }
+    let beyond = |content: &Data| {
+        let outside = |alternative: &&Vec<Item>| {
+            let alone = Data::from_alternatives([(*alternative).clone()]);
+            !alone.within(&held).unwrap_or(false)
+        };
+        Data::from_alternatives(content.alternatives().iter().filter(outside).cloned())
+    };
+    boxes.remove(others);
+    for (_, content) in boxes.iter_mut() {
+        *content = beyond(content);
+    }
+    boxes.retain(|(_, content)| !content.is_nothing());
+    (names, left)
+}
+
+fn leaf_text(leaf: &Leaf) -> String {
+    let Token::Name(name) = &leaf.token;
+    let token = format!("#{name}");
     if leaf.level == 0 {
         token
     } else {
         format!("{token}@{}", leaf.level)
     }
-}
-
-/// The numbers after a number, before a number, or both: `above 3`, `above 3 & below 5`.
-fn between_text(after: Option<f64>, before: Option<f64>, level: Level) -> String {
-    let bound = |word: &str, bound: f64| {
-        // `-0` is `0`.
-        let leaf = Leaf::new(Token::number(bound + 0.0), level);
-        format!("{word} {}", leaf_text(&leaf))
-    };
-    let after = after.map(|after| bound("above", after));
-    let before = before.map(|before| bound("below", before));
-    let both: Vec<String> = after.into_iter().chain(before).collect();
-    both.join(" & ")
-}
-
-/// The base types that hold the leaves of `kinds` on `level`, by name: `Num` for every number,
-/// `Int` for the whole ones; with the level when it is not 1.
-fn base_types(kinds: &[Kind], level: Level) -> Vec<String> {
-    let has = |kind: Kind| kinds.contains(&kind);
-    let numbers = match (has(Kind::Whole), has(Kind::Fraction)) {
-        (true, true) => Some("Num"),
-        (true, false) => Some("Int"),
-        (false, true) => Some("<fractions>"),
-        (false, false) => None,
-    };
-    let names = match kinds.len() == Kind::ALL.len() {
-        true => vec!["Leaf"],
-        false => numbers
-            .into_iter()
-            .chain(has(Kind::Text).then_some("Text"))
-            .chain(has(Kind::Name).then_some("Name"))
-            .collect(),
-    };
-    let on_level = |name: &str| match level {
-        1 => name.to_owned(),
-        level => format!("{name}@{level}"),
-    };
-    names.into_iter().map(on_level).collect()
 }

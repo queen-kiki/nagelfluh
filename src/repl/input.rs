@@ -193,22 +193,16 @@ impl Input {
 
 /// Whether `text` is whole, to be entered: its brackets close, and an item ends with `;`.
 pub fn complete(text: &str) -> bool {
-    let mut depth: isize = 0;
-    let mut in_text = false;
-    let mut escaped = false;
-    for c in text.chars() {
-        match (in_text, escaped, c) {
-            (true, false, '\\') => escaped = true,
-            (true, false, '"') => in_text = false,
-            (true, ..) => escaped = false,
-            (false, _, '"') => in_text = true,
-            (false, _, '(' | '{') => depth += 1,
-            (false, _, ')' | '}') => depth -= 1,
-            _ => {}
-        }
-    }
+    let depth: isize = text
+        .chars()
+        .map(|c| match c {
+            '(' | '{' => 1,
+            ')' | '}' => -1,
+            _ => 0,
+        })
+        .sum();
     let trimmed = text.trim_end();
-    depth <= 0 && !in_text && (!defines(trimmed) || trimmed.ends_with(';'))
+    depth <= 0 && (!defines(trimmed) || trimmed.ends_with(';'))
 }
 
 /// Whether `text` starts as an item of a file, which ends with its `;`: its first word is
@@ -230,18 +224,17 @@ mod tests {
 
     #[test]
     fn an_item_is_complete_with_its_semicolon() {
-        assert!(!complete("def a :: Num = 1"));
-        assert!(complete("def a :: Num = 1;"));
+        assert!(!complete("def a :: Any = #a"));
+        assert!(complete("def a :: Any = #a;"));
         assert!(!complete("mod m"));
-        assert!(complete("f 2"));
-        assert!(complete("let f = x => x; f 1"));
+        assert!(complete("f #b"));
+        assert!(complete("let f = x => x; f #a"));
     }
 
     #[test]
     fn open_brackets_are_not_complete() {
-        assert!(!complete("(1, 2"));
-        assert!(complete("(1, 2)"));
-        assert!(complete("\"(\""));
+        assert!(!complete("(#a, #b"));
+        assert!(complete("(#a, #b)"));
     }
 
     #[test]
@@ -260,12 +253,12 @@ mod tests {
     #[test]
     fn a_word_is_completed_in_place() {
         let mut input = Input::default();
-        input.insert("std.da 2");
-        for _ in 0..2 {
+        input.insert("std.da #b");
+        for _ in 0..3 {
             input.left();
         }
         assert_eq!(input.word(), (4, "da"));
         input.complete_word("data");
-        assert_eq!(input.text(), "std.data 2");
+        assert_eq!(input.text(), "std.data #b");
     }
 }

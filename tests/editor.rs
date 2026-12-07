@@ -11,16 +11,17 @@ use nagelfluh::{
 };
 use nagelfluh_core::findings::FindingKind;
 
-const SOURCE: &str = "given in :: (x: Num);
-def double :: Num -> Num -> (Num, Num) = (v :: Num) => (w :: Num) => (v, w);
-def y :: Any = double in.x 2;
-def bad :: Any = ((t :: Text) => t) 1;
-def main :: Any = (y, 1);";
+const SOURCE: &str = "def Pick :: Univ@1 = lift (#a | #b);
+given in :: (x: Pick);
+def double :: Pick -> Pick -> (Pick, Pick) = (v :: Pick) => (w :: Pick) => (v, w);
+def y :: Any = double in.x #b;
+def bad :: Any = ((t :: lift #t) => t) #a;
+def main :: Any = (y, #a);";
 
 /// A syntax error in `c`, between definitions that parse.
 const BROKEN: &str = "mod m;
-def a :: Any = 1.0;
-def b :: Any = (a, 2.0);
+def a :: Any = #one;
+def b :: Any = (a, #two);
 def c :: Any = (a, b;
 def d :: Any = b.0;
 def e :: Any = m.twice d;
@@ -43,10 +44,10 @@ fn node<'g>(graph: &'g EditorGraph, key: &str) -> &'g EditorNode {
 fn givens_and_definitions_are_nodes_with_checked_types() {
     let graph = editor_graph(SOURCE, &Host::new()).unwrap();
     let keys: Vec<&str> = graph.nodes.iter().map(|n| n.key.as_str()).collect();
-    assert_eq!(keys, ["given in", "double", "y", "bad", "main"]);
-    assert_eq!(node(&graph, "given in").ty, "x: Num");
-    assert_eq!(node(&graph, "y").ty, "Num, 2@1");
-    assert_eq!(node(&graph, "main").ty, "Num, 2@1, 1@1");
+    assert_eq!(keys, ["given in", "Pick", "double", "y", "bad", "main"]);
+    assert_eq!(node(&graph, "given in").ty, "x: (#a@1 | #b@1)");
+    assert_eq!(node(&graph, "y").ty, "(#a@1 | #b@1), #b@1");
+    assert_eq!(node(&graph, "main").ty, "(#a@1 | #b@1), #b@1, #a@1");
 }
 
 #[test]
@@ -57,9 +58,9 @@ fn findings_sit_on_the_nodes_they_fall_in() {
         .iter()
         .map(|f| f.kind)
         .collect();
-    // `1` is dropped, so `bad` is nothing, which is a finding of its own.
+    // `#a` is dropped, so `bad` is nothing, which is a finding of its own.
     assert_eq!(kinds, [FindingKind::ArgumentDropped, FindingKind::Nothing]);
-    for key in ["given in", "double", "y", "main"] {
+    for key in ["given in", "Pick", "double", "y", "main"] {
         assert!(node(&graph, key).findings.is_empty(), "{key}");
     }
     assert!(graph.findings.is_empty());
@@ -75,28 +76,31 @@ fn a_function_has_its_parameters() {
         .iter()
         .map(|(name, ty)| (name.as_str(), ty.as_str()))
         .collect();
-    assert_eq!(parameters, [("v", "Num"), ("w", "Num")]);
-    assert_eq!(node(&graph, "double").ty, "Num -> Num -> (Num, Num)");
+    assert_eq!(parameters, [("v", "#a@1 | #b@1"), ("w", "#a@1 | #b@1")]);
+    assert_eq!(
+        node(&graph, "double").ty,
+        "(#a@1 | #b@1) -> (#a@1 | #b@1) -> ((#a@1 | #b@1), (#a@1 | #b@1))"
+    );
     assert!(node(&graph, "y").inner.is_none());
 }
 
 #[test]
 fn what_reads_no_input_previews_as_its_value_and_the_rest_as_its_type() {
-    let source = "def a :: Any = ((x :: Any) => x) 3;\ndef main :: Any = {a};";
+    let source = "def a :: Any = ((x :: Any) => x) #c;\ndef main :: Any = {a};";
     let graph = editor_graph(source, &Host::new()).unwrap();
-    assert!(matches!(&graph.provided, Some(Preview::Value(v)) if print(v) == "{3}"));
+    assert!(matches!(&graph.provided, Some(Preview::Value(v)) if print(v) == "{#c}"));
     let applied = graph
         .previews
         .iter()
-        .find(|(span, _)| &source[span.clone()] == "((x :: Any) => x) 3");
-    assert!(matches!(applied, Some((_, Preview::Value(v))) if print(v) == "3"));
+        .find(|(span, _)| &source[span.clone()] == "((x :: Any) => x) #c");
+    assert!(matches!(applied, Some((_, Preview::Value(v))) if print(v) == "#c"));
     // Without `bad`, which is nothing and so makes the whole file nothing.
-    let clean = SOURCE.replace("def bad :: Any = ((t :: Text) => t) 1;\n", "");
+    let clean = SOURCE.replace("def bad :: Any = ((t :: lift #t) => t) #a;\n", "");
     let graph = editor_graph(&clean, &Host::new()).unwrap();
     let Some(Preview::Type(provided)) = &graph.provided else {
         panic!("main reads an input");
     };
-    assert_eq!(print_type(provided), "Num, 2@1, 1@1");
+    assert_eq!(print_type(provided), "(#a@1 | #b@1), #b@1, #a@1");
 }
 
 #[test]
@@ -122,12 +126,12 @@ fn the_outline_of_a_file_with_a_syntax_error_keeps_the_definitions_around_it() {
     assert_eq!(uses, [defined, read]);
     let graph = editor_graph(BROKEN, &module()).unwrap();
     assert!(!graph.errors.is_empty());
-    assert_eq!(node(&graph, "e").ty, "Num, Num");
+    assert_eq!(node(&graph, "e").ty, "#one@1, #one@1");
 }
 
 #[test]
 fn a_line_that_is_no_definition_is_skipped() {
-    let source = "def a :: Any = 1.0;\nthis is not one;\ndef b :: Any = a;\ndef main :: Any = b;";
+    let source = "def a :: Any = #one;\nthis is not one;\ndef b :: Any = a;\ndef main :: Any = b;";
     let found = outline(source);
     let names: Vec<&str> = found.definitions.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["a", "b", "main"]);
@@ -137,7 +141,7 @@ fn a_line_that_is_no_definition_is_skipped() {
 
 #[test]
 fn the_outline_has_the_arguments_of_a_call_and_main() {
-    let source = "def f :: Any = clamp (0.1, 0.2) x 2.0;\ndef main :: Any = f;";
+    let source = "def f :: Any = clamp (#low, #high) x #c;\ndef main :: Any = f;";
     let found = outline(source);
     let call = found.definitions[0].value.call.as_ref().unwrap();
     let written: Vec<&str> = call
@@ -145,14 +149,14 @@ fn the_outline_has_the_arguments_of_a_call_and_main() {
         .iter()
         .map(|a| &source[a.span.clone()])
         .collect();
-    assert_eq!(written, ["(0.1, 0.2)", "x", "2.0"]);
+    assert_eq!(written, ["(#low, #high)", "x", "#c"]);
     let forms: Vec<&ArgumentForm> = call.arguments.iter().map(|a| &a.form).collect();
     assert_eq!(
         forms,
         [
             &ArgumentForm::Expression,
             &ArgumentForm::Name("x".into()),
-            &ArgumentForm::Number(2.0)
+            &ArgumentForm::Expression
         ]
     );
     let main = &found.definitions[1];
@@ -164,10 +168,10 @@ fn the_outline_has_the_arguments_of_a_call_and_main() {
 /// name does not hide the outer one: its uses there are uses of it too.
 #[test]
 fn uses_of_a_name_reach_through_parameters_and_skip_labels() {
-    let source = "def size :: Num = 0.3;
-def grow :: Num -> (Num, Num) = (size :: Num) => (size, 2.0);
-def rec :: Any = (size: size, other: 1.0);
-def inner :: Num -> (Num, Num) = (x :: Num) => (let size = x; (size, 1.0));
+    let source = "def size :: Atom@1 = #small;
+def grow :: Atom@1 -> (Atom@1, Atom@1) = (size :: Atom@1) => (size, #two);
+def rec :: Any = (size: size, other: #one);
+def inner :: Atom@1 -> (Atom@1, Atom@1) = (x :: Atom@1) => (let size = x; (size, #one));
 def main :: Any = (grow size, rec.size, inner size);";
     let uses: Vec<usize> = uses_of(source, "size").iter().map(|s| s.start).collect();
     let lines: Vec<&str> = uses

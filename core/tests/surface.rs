@@ -6,13 +6,13 @@ mod support;
 use std::sync::Arc;
 
 use nagelfluh_core::{
-    data::{Data, DataError, Kind, Leaf, Names, Token},
+    data::{Atom, Data, DataError, Leaf, Names, Token},
     findings::FindingKind,
     program::{Operation, Operator, Place, Program, Written},
     run::{check, run},
     value::Value,
 };
-use support::{label, name, name_on, num, number, programs::*, sum_of, tuple_of};
+use support::{label, leaves_on, name, name_on, programs::*, sum_of, tuple_of};
 
 #[test]
 fn data_prints_as_it_is_written() {
@@ -49,8 +49,8 @@ fn named_pieces_print_by_their_names() {
     assert_eq!(more.written_with(&names), "Blendable | rock");
     let without_rock = names.except(&name_on("stone", 1));
     assert_eq!(more.written_with(&without_rock), "Blendable | #stone@1");
-    let pair = tuple_of(&[fruit, num(1)]);
-    assert_eq!(pair.written_with(&names), "Fruit, Num");
+    let pair = tuple_of(&[fruit, leaves_on(2)]);
+    assert_eq!(pair.written_with(&names), "Fruit, Leaf@2");
     assert_eq!(
         blendable.written_with(&Names::default()),
         blendable.to_string()
@@ -59,59 +59,59 @@ fn named_pieces_print_by_their_names() {
 
 #[test]
 fn types_print_by_their_names() {
-    assert_eq!(num(1).to_string(), "Num");
-    assert_eq!(num(2).to_string(), "Num@2");
-    assert_eq!(Data::kinds(&[Kind::Whole], 1).to_string(), "Int");
-    assert_eq!(num(1).many().unwrap().to_string(), "Num*");
+    assert_eq!(leaves_on(1).to_string(), "Leaf@1");
+    assert_eq!(leaves_on(2).to_string(), "Leaf@2");
+    assert_eq!(leaves_on(1).sum(&name("a")).to_string(), "Leaf@1 | #a");
+    assert_eq!(leaves_on(1).many().unwrap().to_string(), "Leaf@1*");
     assert_eq!(name_on("chocolate", 1).to_string(), "#chocolate@1");
-    assert_eq!(number(1.5).to_string(), "1.5");
+    assert_eq!(Data::atom_on(1).unwrap().to_string(), "Atom@1");
     assert_eq!(
-        Data::leaf(&Leaf::new(Token::text("hi"), 0)).to_string(),
-        "\"hi\""
+        Data::atom_on(2).unwrap().many().unwrap().to_string(),
+        "Univ@1"
     );
 }
 
-/// `+` on numbers: the sum of two numbers; of anything else, some number.
+/// `join` on names: the name of both, one after the other; of anything else, some name.
 #[derive(Debug)]
-struct Add;
+struct Join;
 
-impl Operation for Add {
+impl Operation for Join {
     fn name(&self) -> &str {
-        "add"
+        "join"
     }
 
     fn apply(&self, arguments: &[Data]) -> Result<Data, DataError> {
-        let numbers = |data: &Data| -> Result<Option<Vec<f64>>, DataError> {
+        let names = |data: &Data| -> Result<Option<Vec<String>>, DataError> {
             let Some(tuples) = data.tuples(16)? else {
                 return Ok(None);
             };
-            let number = |tuple: &Vec<nagelfluh_core::data::Atom>| match tuple.as_slice() {
+            let name = |tuple: &Vec<Atom>| match tuple.as_slice() {
                 [
-                    nagelfluh_core::data::Atom::Leaf(Leaf {
-                        token: Token::Number(bits),
+                    Atom::Leaf(Leaf {
+                        token: Token::Name(name),
                         level: 0,
                     }),
-                ] => Some(f64::from_bits(*bits)),
+                ] => Some(name.to_string()),
                 _ => None,
             };
-            Ok(tuples.iter().map(number).collect())
+            Ok(tuples.iter().map(name).collect())
         };
         let [first, second] = arguments else {
             return Ok(Data::nothing());
         };
-        let (Some(first), Some(second)) = (numbers(first)?, numbers(second)?) else {
-            return Ok(num(0));
+        let (Some(first), Some(second)) = (names(first)?, names(second)?) else {
+            return Ok(leaves_on(0));
         };
-        let sums = first
+        let joined = first
             .iter()
-            .flat_map(|a| second.iter().map(move |b| number(a + b)));
-        Ok(sum_of(&sums.collect::<Vec<_>>()))
+            .flat_map(|a| second.iter().map(move |b| name(&format!("{a}{b}"))));
+        Ok(sum_of(&joined.collect::<Vec<_>>()))
     }
 }
 
-fn add(first: Program, second: Program) -> Program {
+fn join(first: Program, second: Program) -> Program {
     Program::Operate {
-        operator: Operator(Arc::new(Add)),
+        operator: Operator(Arc::new(Join)),
         level: 0,
         arguments: vec![first, second],
     }
@@ -119,23 +119,23 @@ fn add(first: Program, second: Program) -> Program {
 
 #[test]
 fn a_host_adds_an_operation_on_data() {
-    let ran = run(&add(constant(number(1.0)), constant(number(2.0))), &[]).unwrap();
+    let ran = run(&join(constant(name("ba")), constant(name("na"))), &[]).unwrap();
     assert_eq!(ran.findings, []);
-    assert!(ran.value.data_part().same(&number(3.0)).unwrap());
+    assert!(ran.value.data_part().same(&name("bana")).unwrap());
 }
 
 #[test]
 fn an_operation_is_checked_one_level_up() {
-    let program = add(var(0), constant(number(2.0)));
-    let checked = check(&program, &[of_type(num(1))]).unwrap();
+    let program = join(var(0), constant(name("na")));
+    let checked = check(&program, &[of_type(leaves_on(1))]).unwrap();
     assert_eq!(checked.findings, []);
-    assert!(checked.value.data_part().same(&num(1)).unwrap());
+    assert!(checked.value.data_part().same(&leaves_on(1)).unwrap());
 }
 
 #[test]
 fn an_operation_given_a_function_drops_it() {
     let ran = run(
-        &add(lambda(constant(name("a")), var(0)), constant(number(2.0))),
+        &join(lambda(constant(name("a")), var(0)), constant(name("na"))),
         &[],
     )
     .unwrap();

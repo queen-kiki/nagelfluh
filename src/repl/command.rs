@@ -79,10 +79,10 @@ mod tests {
 
     #[test]
     fn a_command_is_read_with_its_argument() {
-        assert_eq!(command(":t f 2"), Command::Type("f 2".into()));
+        assert_eq!(command(":t f #b"), Command::Type("f #b".into()));
         assert_eq!(command(":t! x"), Command::TypeSpelled("x".into()));
         assert_eq!(command(":load a.nf"), Command::Load("a.nf".into()));
-        assert_eq!(command("f 2"), Command::Line("f 2".into()));
+        assert_eq!(command("f #b"), Command::Line("f #b".into()));
         assert_eq!(command(":t"), Command::Unknown(":t".into()));
     }
 }

@@ -75,7 +75,7 @@ mod tests {
     fn asking(input: &str, completing: bool) -> Asking {
         Asking {
             version: 1,
-            statements: "def area :: Num = 4;\n".into(),
+            statements: "def area :: Any = #four;\n".into(),
             input: input.into(),
             cursor: input.len(),
             loaded: None,
@@ -85,10 +85,10 @@ mod tests {
 
     #[test]
     fn the_input_is_highlighted_with_the_session_s_names() {
-        let assisted = assisted(&asking("(area, 1)", false));
+        let assisted = assisted(&asking("(area, #a@1)", false));
         let kinds: Vec<(Range<usize>, TokenKind)> = assisted.highlights;
         assert!(kinds.contains(&(1..5, TokenKind::Definition)), "{kinds:?}");
-        assert!(kinds.contains(&(7..8, TokenKind::Number)), "{kinds:?}");
+        assert!(kinds.contains(&(10..11, TokenKind::Number)), "{kinds:?}");
     }
 
     #[test]

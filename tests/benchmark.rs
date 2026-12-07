@@ -6,12 +6,17 @@ use nagelfluh::{
     language::Document,
     parse::{Supply, core_environment, evaluate_parsed, main_of, parse_file, print, record},
 };
-
-mod support;
-
-use support::{name, number};
+use nagelfluh_core::{
+    data::{Data, Leaf, Token},
+    value::Value,
+};
 
 const SOURCE: &str = include_str!("benchmarks/traffic.nf");
+
+/// The name `#name` on level 0, as a value.
+fn name(name: &str) -> Value {
+    Value::known(Data::leaf(&Leaf::new(Token::name(name), 0)))
+}
 
 #[test]
 fn traffic_evaluates_and_checks() {
@@ -26,8 +31,8 @@ fn traffic_evaluates_and_checks() {
         checked.findings
     );
 
-    // Evaluate on concrete inputs, the one given `in`: light = #red, cars = 2.
-    let given = record::record(&[("light".into(), name("red")), ("cars".into(), number(2.0))])
+    // Evaluate on concrete inputs, the one given `in`: light = #red, cars = #few.
+    let given = record::record(&[("light".into(), name("red")), ("cars".into(), name("few"))])
         .expect("the given is a record");
     let ran = evaluate_parsed(&parsed, Supply::Values(&[given])).expect("evaluation succeeds");
     assert!(
@@ -38,7 +43,7 @@ fn traffic_evaluates_and_checks() {
     let main = main_of(&ran.value).expect("the file has a main");
     assert_eq!(
         print(&main),
-        "light: #red, queue: (2, \"walk\"), later: #amber, tag: #ok, lifted: #ok@1"
+        "light: #red, queue: (#few, #walk), later: #amber, tag: #ok, lifted: #ok@1"
     );
 }
 
@@ -69,7 +74,7 @@ fn lsp_analyses_traffic_cleanly() {
     assert_eq!(hover.text, "later = #amber");
     let swapped_pos = SOURCE.find("def swapped ::").expect("swapped definition") + "def ".len();
     let hover = doc.hover(swapped_pos + 1).expect("hover on swapped");
-    assert!(hover.text.contains("Num"), "{:?}", hover.text);
+    assert!(hover.text.contains("#few@1"), "{:?}", hover.text);
 
     let final_pos = SOURCE.find("def final ::").expect("final definition") + "def ".len();
     let final_hover = doc.hover(final_pos + 1).expect("hover on final");

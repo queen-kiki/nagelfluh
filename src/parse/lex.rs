@@ -14,22 +14,17 @@ pub enum Token<'s> {
     /// `// text`, as written, to the end of its line.
     #[regex(r"//[^\n]*", allow_greedy = true)]
     Comment(&'s str),
-    #[regex(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")]
+    /// A whole number, or positions after a dot, `0.1`: what a level or a position is written
+    /// with.
+    #[regex(r"-?[0-9]+(\.[0-9]+)*")]
     Number(&'s str),
-    /// A text literal, its escapes resolved.
-    #[regex(r#""([^"\\]|\\.)*""#, |lex| unescape(lex.slice()))]
-    Text(String),
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Name(&'s str),
-    /// One of the base types, `Num`, `Int`, `Text`, `Atom` and `Any`, as written.
-    #[token("Num", |lex| lex.slice())]
-    #[token("Int", |lex| lex.slice())]
-    #[token("Text", |lex| lex.slice())]
+    /// One of the core's types, `Atom`, `Any` and `Univ`, as written.
     #[token("Atom", |lex| lex.slice())]
     #[token("Any", |lex| lex.slice())]
+    #[token("Univ", |lex| lex.slice())]
     Base(&'s str),
-    #[token("Univ")]
-    Univ,
     #[token("unbox")]
     Unbox,
     #[token("fold")]
@@ -104,45 +99,6 @@ pub enum Token<'s> {
     Error,
 }
 
-/// The text between the quotes of `quoted`, with `\"`, `\\`, `\n` and `\t` resolved; another
-/// escape is not a text.
-fn unescape(quoted: &str) -> Option<String> {
-    let inside = &quoted[1..quoted.len() - 1];
-    let mut text = String::new();
-    let mut characters = inside.chars();
-    while let Some(c) = characters.next() {
-        if c != '\\' {
-            text.push(c);
-            continue;
-        }
-        text.push(match characters.next()? {
-            '"' => '"',
-            '\\' => '\\',
-            'n' => '\n',
-            't' => '\t',
-            _ => return None,
-        });
-    }
-    Some(text)
-}
-
-/// `text` between quotes, with `"`, `\\`, new lines and tabs escaped: the literal `unescape`
-/// reads back as `text`.
-pub fn quoted(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 impl Display for Token<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let fixed = match self {
@@ -153,8 +109,6 @@ impl Display for Token<'_> {
             | Token::Mu(n) => {
                 return f.write_str(n);
             }
-            Token::Text(t) => return write!(f, "{t:?}"),
-            Token::Univ => "Univ",
             Token::Unbox => "unbox",
             Token::Fold => "fold",
             Token::Key => "key",

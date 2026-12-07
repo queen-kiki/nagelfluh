@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use nagelfluh_core::data::{Atom, Data, Kind, Leaf, Level, Token, Tuple};
+use nagelfluh_core::data::{Atom, Atoms, Data, Leaf, LeafSet, Level, Token, Tuple};
 use proptest::prelude::*;
 
 /// The most tuples the model lists.
@@ -19,13 +19,9 @@ pub fn name_on(name: &str, level: Level) -> Data {
     Data::leaf(&Leaf::new(Token::name(name), level))
 }
 
-pub fn number(value: f64) -> Data {
-    Data::leaf(&Leaf::new(Token::number(value), 0))
-}
-
-/// `Num` for the numbers on level `level - 1`.
-pub fn num(level: Level) -> Data {
-    Data::kinds(&[Kind::Whole, Kind::Fraction], level)
+/// `Leaf@level`: every name on `level`.
+pub fn leaves_on(level: Level) -> Data {
+    Data::atoms(Atoms::leaves(LeafSet::on(level)))
 }
 
 pub fn label(label: &str) -> nagelfluh_core::data::Label {

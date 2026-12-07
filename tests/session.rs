@@ -100,47 +100,53 @@ fn load(session: &mut Session, path: &Path) {
 #[test]
 fn a_term_is_answered_with_its_value_and_type() {
     assert_eq!(
-        term(&mut session(), "(1, 2)"),
-        ("1, 2".into(), "Num, Num".into())
+        term(&mut session(), "(#a, #b)"),
+        ("#a, #b".into(), "#a@1, #b@1".into())
     );
 }
 
 #[test]
 fn an_item_is_kept_and_read_by_the_lines_after_it() {
     let mut session = session();
-    assert_eq!(keep(&mut session, "def a :: Num = 2;"), (vec![], vec![]));
-    assert_eq!(term(&mut session, "(a, 3)").0, "2, 3");
+    assert_eq!(
+        keep(&mut session, "def a :: Atom@1 = #two;"),
+        (vec![], vec![])
+    );
+    assert_eq!(term(&mut session, "(a, #three)").0, "#two, #three");
 }
 
 /// As in a file: a second definition of a name joins the first and is warned about.
 #[test]
 fn a_second_definition_joins_the_first_and_remove_takes_lines_back() {
     let mut session = session();
-    keep(&mut session, "def a :: Num = 2;");
-    let (warnings, _) = keep(&mut session, "def a :: Num = 10;");
+    keep(&mut session, "def a :: Atom@1 = #two;");
+    let (warnings, _) = keep(&mut session, "def a :: Atom@1 = #ten;");
     assert_eq!(warnings, ["multiple definitions of constant"]);
-    assert_eq!(term(&mut session, "a").0, "2 | 10");
+    assert_eq!(term(&mut session, "a").0, "#ten | #two");
     session.remove("a", &Stop::new()).unwrap();
-    keep(&mut session, "def a :: Num = 10;");
-    assert_eq!(term(&mut session, "a").0, "10");
+    keep(&mut session, "def a :: Atom@1 = #ten;");
+    assert_eq!(term(&mut session, "a").0, "#ten");
 }
 
 #[test]
 fn an_item_that_does_not_check_is_refused() {
     let mut session = session();
-    keep(&mut session, "def a :: Num = 2;");
+    keep(&mut session, "def a :: Atom@1 = #two;");
     let refused = session
-        .enter("def a :: Num = \"x\";", &Stop::new())
+        .enter("def a :: Atom@1 = ();", &Stop::new())
         .unwrap();
     assert!(matches!(refused, Entered::Refused(_)), "{refused:?}");
-    assert_eq!(term(&mut session, "a").0, "2");
+    assert_eq!(term(&mut session, "a").0, "#two");
 }
 
 #[test]
 fn a_line_whose_name_is_removed_is_stale_until_it_reads_a_definition_before_it() {
     let mut session = session();
-    keep(&mut session, "def a :: Num = 2;");
-    keep(&mut session, "def b :: Any = ((x :: Num) => (x, 1)) a;");
+    keep(&mut session, "def a :: Atom@1 = #two;");
+    keep(
+        &mut session,
+        "def b :: Any = ((x :: Atom@1) => (x, #one)) a;",
+    );
     let changes = session.remove("a", &Stop::new()).unwrap();
     assert_eq!(
         changes.iter().map(described).collect::<Vec<_>>(),
@@ -150,13 +156,16 @@ fn a_line_whose_name_is_removed_is_stale_until_it_reads_a_definition_before_it()
     assert!(matches!(session.lines()[0].status, Status::Stale(_)));
     // A definition is in scope after it, as in a file: `b` comes first, so it stays stale.
     assert_eq!(
-        keep(&mut session, "def a :: Num = 3;").1,
+        keep(&mut session, "def a :: Atom@1 = #three;").1,
         Vec::<String>::new()
     );
     assert_eq!(session.stale(), 1);
     session.remove("b", &Stop::new()).unwrap();
-    keep(&mut session, "def b :: Any = ((x :: Num) => (x, 1)) a;");
-    assert_eq!(term(&mut session, "b").0, "3, 1");
+    keep(
+        &mut session,
+        "def b :: Any = ((x :: Atom@1) => (x, #one)) a;",
+    );
+    assert_eq!(term(&mut session, "b").0, "#three, #one");
 }
 
 /// The loaded file and the lines are one file: its private definitions are in scope, and a line
@@ -166,52 +175,58 @@ fn the_loaded_file_s_definitions_are_in_scope_and_a_line_joins_them() {
     let directory = Directory::new("joins");
     let path = directory.file(
         "shapes.nf",
-        "private def side :: Num = 2;\ndef area :: Any = (side, side);",
+        "private def side :: Atom@1 = #two;\ndef area :: Any = (side, side);",
     );
     let mut session = session();
     load(&mut session, &path);
-    assert_eq!(term(&mut session, "(area, side)").0, "2, 2, 2");
-    let (warnings, _) = keep(&mut session, "def side :: Num = 3;");
+    assert_eq!(term(&mut session, "(area, side)").0, "#two, #two, #two");
+    let (warnings, _) = keep(&mut session, "def side :: Atom@1 = #three;");
     assert_eq!(warnings, ["multiple definitions of constant"]);
-    assert_eq!(term(&mut session, "side").0, "2 | 3");
+    assert_eq!(term(&mut session, "side").0, "#three | #two");
 }
 
 #[test]
 fn a_line_a_reload_breaks_is_stale_and_checks_again() {
     let directory = Directory::new("reload");
-    let path = directory.file("f.nf", "def a :: Any = 1;");
+    let path = directory.file("f.nf", "def a :: Any = #one;");
     let mut session = session();
     load(&mut session, &path);
-    keep(&mut session, "def b :: Any = ((x :: Num) => (x, 1)) a;");
-    directory.file("f.nf", "def a :: Any = \"one\";");
+    keep(
+        &mut session,
+        "def b :: Any = ((x :: Atom@1) => (x, #one)) a;",
+    );
+    directory.file("f.nf", "def a :: Any = ();");
     assert_eq!(reload(&mut session), ["b stale"]);
     assert_eq!(session.stale(), 1);
-    directory.file("f.nf", "def a :: Any = 3;");
+    directory.file("f.nf", "def a :: Any = #three;");
     assert_eq!(reload(&mut session), ["b checks"]);
-    assert_eq!(term(&mut session, "b").0, "3, 1");
+    assert_eq!(term(&mut session, "b").0, "#three, #one");
 }
 
 #[test]
 fn a_file_that_no_longer_checks_keeps_the_last_version_that_did() {
     let directory = Directory::new("broken");
-    let path = directory.file("f.nf", "def a :: Any = 1;");
+    let path = directory.file("f.nf", "def a :: Any = #one;");
     let mut session = session();
     load(&mut session, &path);
-    directory.file("f.nf", "def a :: Any = 1 (;");
+    directory.file("f.nf", "def a :: Any = #one (;");
     assert_eq!(reload(&mut session), ["file broken"]);
-    assert_eq!(term(&mut session, "a").0, "1");
+    assert_eq!(term(&mut session, "a").0, "#one");
 }
 
 /// A term after a given is inside the function the given makes: it is checked, not run.
 #[test]
 fn a_file_with_givens_is_loaded_and_its_terms_are_checked() {
     let directory = Directory::new("givens");
-    let path = directory.file("f.nf", "given x :: Num;\ndef main :: Num = x;");
+    let path = directory.file("f.nf", "given x :: lift (#a | #b);\ndef main :: Any = x;");
     let mut session = session();
     load(&mut session, &path);
     let answer = session.type_of("(main, x)", &Stop::new()).unwrap();
     assert!(answer.checks());
-    assert_eq!(print_type(answer.type_of.as_ref().unwrap()), "Num, Num");
+    assert_eq!(
+        print_type(answer.type_of.as_ref().unwrap()),
+        "(#a@1 | #b@1), (#a@1 | #b@1)"
+    );
     match session.enter("main", &Stop::new()).unwrap() {
         Entered::Term(answer) => assert!(answer.checks() && answer.value.is_none()),
         other => panic!("{other:?}"),
@@ -222,28 +237,28 @@ fn a_file_with_givens_is_loaded_and_its_terms_are_checked() {
 #[test]
 fn the_session_is_checked_and_run_as_a_file() {
     let mut session = session();
-    keep(&mut session, "def main :: Num = 2;");
+    keep(&mut session, "def main :: Atom@1 = #two;");
     let checked = session.check(&Stop::new()).unwrap();
     let names = checked.names();
     let parsed = checked.parsed.as_ref().unwrap();
     let listed = nagelfluh::parse::listing(parsed, checked.type_of.as_ref().unwrap(), &names);
-    assert_eq!(listed, ["main :: Num"]);
+    assert_eq!(listed, ["main :: #two@1"]);
     let ran = session.run(&Stop::new()).unwrap();
     let main = nagelfluh::parse::main_of(ran.value.as_ref().unwrap()).unwrap();
-    assert_eq!(print(&main), "2");
-    assert_eq!(session.shown(), "def main :: Num = 2;\n");
+    assert_eq!(print(&main), "#two");
+    assert_eq!(session.shown(), "def main :: Atom@1 = #two;\n");
 }
 
 #[test]
 fn mod_works_at_the_prompt_and_its_files_are_known() {
     let directory = Directory::new("use");
-    let module = directory.file("m.nf", "def x :: Num = 4;");
-    directory.file("n.nf", "def y :: Num = 2;");
-    let path = directory.file("f.nf", "mod m;\ndef main :: Num = m.x;");
+    let module = directory.file("m.nf", "def x :: Atom@1 = #four;");
+    directory.file("n.nf", "def y :: Atom@1 = #two;");
+    let path = directory.file("f.nf", "mod m;\ndef main :: Atom@1 = m.x;");
     let mut session = session();
     load(&mut session, &path);
     keep(&mut session, "mod n;");
-    assert_eq!(term(&mut session, "(n.y, m.x)").0, "2, 4");
+    assert_eq!(term(&mut session, "(n.y, m.x)").0, "#two, #four");
     assert!(session.files().contains(&module) && session.files().contains(&path));
 }
 
@@ -251,7 +266,7 @@ fn mod_works_at_the_prompt_and_its_files_are_known() {
 fn a_session_can_be_stopped() {
     let stop = Stop::new();
     stop.stop();
-    let long: Vec<String> = (0..3000).map(|n| n.to_string()).collect();
+    let long: Vec<String> = (0..3000).map(|n| format!("#n{n}")).collect();
     let stopped = session().enter(&long.join(", "), &stop);
     assert!(
         matches!(
@@ -277,17 +292,17 @@ fn a_type_is_written_with_the_names_in_scope() {
         )
     };
     assert_eq!(typed("smoothie: (#banana | #apple)").0, "smoothie: Treat");
-    assert_eq!(typed("(1, 2)").0, "Num, Num");
+    assert_eq!(typed("(#a, #b)").0, "#a@1, #b@1");
 }
 
 #[test]
 fn a_value_is_written_with_the_names_in_scope_but_not_as_one() {
     let mut session = session();
-    keep(&mut session, "def tau :: Num = 6.25;");
+    keep(&mut session, "def tau :: Atom@1 = #tau;");
     let value = |session: &mut Session, term: &str| match session.enter(term, &Stop::new()) {
         Ok(Entered::Term(answer)) => print_with(answer.value.as_ref().unwrap(), &answer.names()),
         other => panic!("{term}: {other:?}"),
     };
-    assert_eq!(value(&mut session, "(tau, 1)"), "tau, 1");
-    assert_eq!(value(&mut session, "tau"), "6.25");
+    assert_eq!(value(&mut session, "(tau, #one)"), "tau, #one");
+    assert_eq!(value(&mut session, "tau"), "#tau");
 }

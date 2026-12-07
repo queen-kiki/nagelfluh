@@ -24,13 +24,13 @@
 //! many            := unary "*"*
 //! unary           := "lift" unary | "lower" unary | app
 //! app             := head proj*
-//! head            := "unbox" proj | "fold" proj proj | "Univ" proj | proj
+//! head            := "unbox" proj | "fold" proj proj | proj
 //! proj            := primary ("." index)*
 //! index           := nat | name
 //! primary         := atom | base level? | name level? | "key" | "!" | "(" ")" | "(" term ")"
 //!                  | "{" term? "}" | lambda | "μ" name "." body
-//! atom            := number level? | text level? | "#" word level?
-//! base            := "Num" | "Int" | "Text" | "Atom" | "Any"
+//! atom            := "#" word level?
+//! base            := "Atom" | "Any" | "Univ"
 //! level           := "@" int
 //! lambda          := name "=>" body | "(" name "::" sum ")" "=>" body
 //!                  | "(" name "::" sum ")" "->" arrow
@@ -41,7 +41,7 @@
 //! written". Knows tokens; nothing of programs or the core. Over 300 lines: one grammar and the
 //! syntax tree it builds.
 
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 
 use chumsky::{input::ValueInput, prelude::*, recovery::skip_until};
 
@@ -113,15 +113,10 @@ pub struct File<'s> {
 /// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
 #[derive(Debug, Clone)]
 pub enum Ast<'s> {
-    /// A number, its level, written `@n` after it when not 0, how it is written, and where,
-    /// without the level.
-    Number(f64, Level, Cow<'s, str>, Span),
-    /// A text, its escapes resolved, its level, and where it is written, without the level.
-    Text(String, Level, Span),
     Name(&'s str, Span),
     /// `name@n`, which no name has: only a base type has levels.
     Levelled(&'s str, Level, Span),
-    /// `Num`, `Int`, `Text`, `Atom` or `Any`, with the level written after it.
+    /// `Atom`, `Any` or `Univ`, with the level written after it.
     Base(&'s str, Option<Level>, Span),
     /// `#name`, or `#name@n` with a level; the name may be a keyword.
     Bare(&'s str, Level),
@@ -131,8 +126,6 @@ pub enum Ast<'s> {
     Unbox(Box<Ast<'s>>, Span),
     /// `fold f a`
     Fold(Box<Ast<'s>>, Box<Ast<'s>>, Span),
-    /// `Univ n`, the type of the values on level `n`.
-    Univ(Box<Ast<'s>>, Span),
     /// `e :: T`
     Ascribed(Box<Ast<'s>>, Box<Ast<'s>>, Span),
     /// `T*`, the span the star's.
@@ -418,26 +411,10 @@ where
         .clone()
         .or_not()
         .map(Option::unwrap_or_default);
-    let number = select! { Token::Number(n) => n }
-        .try_map(|n: &str, span| {
-            n.parse::<f64>()
-                .map(|x| (x, n))
-                .map_err(|_| Rich::custom(span, "not a number"))
-        })
-        .map_with(|written, e| (written, span(e)))
-        .labelled("number")
-        .then(level.clone())
-        .map(|(((x, n), at), level)| Ast::Number(x, level, Cow::Borrowed(n), at));
-    let text = select! { Token::Text(t) => t }
-        .map_with(|t, e| (t, span(e)))
-        .labelled("text")
-        .then(level.clone())
-        .map(|((t, written), level)| Ast::Text(t, level, written));
     let word = select! {
         Token::Name(n) => n,
         Token::Base(n) => n,
         Token::Mu(n) => n,
-        Token::Univ => "Univ",
         Token::Unbox => "unbox",
         Token::Fold => "fold",
         Token::Key => "key",
@@ -520,8 +497,6 @@ where
         .map(|t| Ast::Boxed(Box::new(t.unwrap_or_else(|| Ast::Tuple(Vec::new(), false)))));
     primary.define(
         choice((
-            number,
-            text,
             bare,
             base,
             key,
@@ -563,9 +538,6 @@ where
             .ignore_then(proj.clone())
             .then(proj.clone())
             .map_with(|(f, a), e| Ast::Fold(Box::new(f), Box::new(a), span(e))),
-        just(Token::Univ)
-            .ignore_then(proj.clone())
-            .map_with(|n, e| Ast::Univ(Box::new(n), span(e))),
         proj.clone(),
     ));
     let app = head

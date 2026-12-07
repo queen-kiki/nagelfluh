@@ -17,7 +17,7 @@ use super::{
     grammar::{self, Ast, File, Level, Qualifier, Statement, StatementKind},
     input,
     layout::{Doc, cat, flat, group, nest, render, text},
-    lex::{Token, quoted, with_comments},
+    lex::{Token, with_comments},
     syntax_errors,
 };
 
@@ -87,9 +87,7 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         parts.into_iter().map(|p| as_needed(p, part)).collect()
     }
     nagelfluh_core::deep(|| match ast {
-        Ast::Number(..)
-        | Ast::Text(..)
-        | Ast::Name(..)
+        Ast::Name(..)
         | Ast::Levelled(..)
         | Ast::Base(..)
         | Ast::Bare(..)
@@ -97,7 +95,6 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         | Ast::Module(..) => ast,
         Ast::Unbox(a, span) => Ast::Unbox(inside(a), span),
         Ast::Fold(f, a, span) => Ast::Fold(inside(f), inside(a), span),
-        Ast::Univ(a, span) => Ast::Univ(inside(a), span),
         Ast::Ascribed(a, t, span) => Ast::Ascribed(inside(a), inside(t), span),
         Ast::Many(a, span) => Ast::Many(inside(a), span),
         Ast::Boxed(a) => Ast::Boxed(inside(a)),
@@ -473,8 +470,6 @@ impl<'s> Printer<'s> {
             return cat([text("("), inside, text(")")]);
         }
         match ast {
-            Ast::Number(_, level, written, _) => text(format!("{written}{}", at_level(*level))),
-            Ast::Text(value, level, _) => text(format!("{}{}", quoted(value), at_level(*level))),
             Ast::Name(name, _) => text(*name),
             Ast::Levelled(name, level, _) => text(format!("{name}@{level}")),
             Ast::Base(name, level, _) => match level {
@@ -485,7 +480,6 @@ impl<'s> Printer<'s> {
             Ast::Key(_) => text("key"),
             Ast::Unbox(of, _) => self.former("unbox", &[of], at),
             Ast::Fold(function, of, _) => self.former("fold", &[function, of], at),
-            Ast::Univ(level, _) => self.former("Univ", &[level], at),
             Ast::Ascribed(value, type_of, _) => self.ascription(value, type_of, at),
             Ast::Many(of, _) => cat([self.term(of, At::new(MANY, false)), text("*")]),
             Ast::Module(name, _, _) => text(*name),
@@ -772,7 +766,7 @@ fn needs_parentheses(ast: &Ast, at: At) -> bool {
 fn level_of(ast: &Ast) -> u8 {
     match ast {
         Ast::Ascribed(..) => TOP,
-        Ast::Apply(..) | Ast::Unbox(..) | Ast::Fold(..) | Ast::Univ(..) => APP,
+        Ast::Apply(..) | Ast::Unbox(..) | Ast::Fold(..) => APP,
         Ast::Many(..) => MANY,
         Ast::Lambda { .. } => ARROW,
         Ast::Lift(_) | Ast::Lower(_) => UNARY,
@@ -791,7 +785,6 @@ fn level_of(ast: &Ast) -> u8 {
 /// Where `ast` starts in its source, when the tree tells.
 fn start(ast: &Ast) -> Option<usize> {
     match ast {
-        Ast::Number(.., span) | Ast::Text(.., span) => Some(span.start),
         Ast::Name(_, span)
         | Ast::Levelled(_, _, span)
         | Ast::Module(_, span, _)
@@ -801,7 +794,6 @@ fn start(ast: &Ast) -> Option<usize> {
         | Ast::Key(span)
         | Ast::Unbox(_, span)
         | Ast::Fold(_, _, span)
-        | Ast::Univ(_, span)
         | Ast::Lambda { span, .. } => Some(span.start),
         Ast::Apply(inside, ..) | Ast::Ascribed(inside, ..) | Ast::Many(inside, _) => start(inside),
         Ast::Project(inside, ..) | Ast::Get(inside, ..) => start(inside),

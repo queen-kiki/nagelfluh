@@ -62,10 +62,9 @@ struct ProvidedParams {
 }
 
 /// The token kinds in the order of the legend.
-const TOKEN_KINDS: [TokenKind; 9] = [
+const TOKEN_KINDS: [TokenKind; 8] = [
     TokenKind::Keyword,
     TokenKind::Comment,
-    TokenKind::Text,
     TokenKind::Number,
     TokenKind::Operator,
     TokenKind::Given,
@@ -471,7 +470,6 @@ fn token_type(kind: TokenKind) -> SemanticTokenType {
     match kind {
         TokenKind::Keyword => SemanticTokenType::KEYWORD,
         TokenKind::Comment => SemanticTokenType::COMMENT,
-        TokenKind::Text => SemanticTokenType::STRING,
         TokenKind::Number => SemanticTokenType::NUMBER,
         TokenKind::Operator => SemanticTokenType::OPERATOR,
         TokenKind::Given => SemanticTokenType::VARIABLE,

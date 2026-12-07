@@ -14,7 +14,7 @@ use nagelfluh_core::{
     },
     value::Value,
 };
-use support::{label, name, num, number, programs::*, sum_of, tuple_of};
+use support::{label, leaves_on, name, programs::*, sum_of, tuple_of};
 
 fn kinds(outcome: &Outcome) -> Vec<FindingKind> {
     outcome
@@ -40,13 +40,6 @@ fn same(found: &Data, expected: &Data) {
     );
 }
 
-fn text(text: &str) -> Data {
-    Data::leaf(&nagelfluh_core::data::Leaf::new(
-        nagelfluh_core::data::Token::text(text),
-        0,
-    ))
-}
-
 /// `(x :: T) => x`, with `T` on the level of `x`.
 fn identity(on: Data) -> Program {
     lambda(constant(on), var(0))
@@ -63,7 +56,7 @@ fn the_identity_on_a_type_keeps_data_of_that_type() {
 #[test]
 fn data_given_to_a_function_that_wants_other_data_is_dropped() {
     let fruit = sum_of(&[name("banana"), name("apple")]);
-    let ran = run(&apply(identity(fruit), constant(number(3.0))), &[]).unwrap();
+    let ran = run(&apply(identity(fruit), constant(name("stone"))), &[]).unwrap();
     assert_eq!(kinds(&ran), [FindingKind::ArgumentDropped]);
     assert!(data(&ran).holds_nothing().unwrap());
 }
@@ -79,11 +72,11 @@ fn a_part_that_fits_is_kept_and_the_rest_dropped() {
 
 #[test]
 fn alternatives_of_functions_take_what_any_of_them_takes() {
-    let on_text = lambda(constant(text("x")), constant(number(1.0)));
-    let on_three = lambda(constant(number(3.0)), constant(text("a")));
-    let ran = run(&apply(sum(on_text, on_three), constant(number(3.0))), &[]).unwrap();
+    let on_x = lambda(constant(name("x")), constant(name("one")));
+    let on_three = lambda(constant(name("three")), constant(name("a")));
+    let ran = run(&apply(sum(on_x, on_three), constant(name("three"))), &[]).unwrap();
     assert_eq!(kinds(&ran), []);
-    same(&data(&ran), &text("a"));
+    same(&data(&ran), &name("a"));
 }
 
 #[test]
@@ -199,12 +192,12 @@ fn a_check_does_not_trust_a_type_it_does_not_know_exactly() {
 
 #[test]
 fn an_unknown_function_is_checked_by_its_arrow_type() {
-    let num_to_num = arrow(constant(num(1).shifted(-1)), constant(num(1).shifted(-1)));
-    let program = apply(fit(var(0), num_to_num), constant(number(3.0)));
-    let double = identity(num(1).shifted(-1));
-    let ran = run(&program, &[run(&double, &[]).unwrap().value]).unwrap();
+    let name_to_name = arrow(constant(leaves_on(0)), constant(leaves_on(0)));
+    let program = apply(fit(var(0), name_to_name), constant(name("three")));
+    let same_name = identity(leaves_on(0));
+    let ran = run(&program, &[run(&same_name, &[]).unwrap().value]).unwrap();
     assert_eq!(kinds(&ran), []);
-    same(&data(&ran), &number(3.0));
+    same(&data(&ran), &name("three"));
 }
 
 #[test]

@@ -62,27 +62,25 @@ binder (`Written`), which a value keeps for whoever prints it.
 ## Data
 
 A piece of data is a set of flat tuples of atoms (`model/Core/Value.lean`). An atom is a leaf,
-a name, a number or a text on an integer level, or a box, which has an optional label and
-holds a tuple. A type is data one level up, written with the same formers.
+a name on an integer level, or a box, which has an optional label and holds a tuple. There are
+no numbers and no texts. A type is data one level up, written with the same formers.
 
 | written | here | holds |
 |---|---|---|
 | `!`, `()` | `Data::nothing`, `Data::unit` | no tuple; the empty tuple |
-| `#x`, `#x@n`, `1.5`, `"a"` | `Data::leaf` | one leaf |
+| `#x`, `#x@n` | `Data::leaf` | one leaf |
 | `a \| b`, `a, b`, `a & b` | `sum`, `tuple`, `meet` | union, every concatenation, what both hold |
 | `{a}`, `l: a` | `boxed` | a box around each tuple |
 | `t.l`, `t.i` | `got`, `projected` | what the boxes labelled `l` hold; the atom at position `i` |
 | `T*` | `many` | every run of the single atoms of `T` |
 | `lift a` | `shifted` | every leaf moved by levels |
-| `Num`, `Int`, `Text` | `Data::kinds` | every leaf of a kind on a level |
-| `math.above x`, `math.below x` | `beyond` | the numbers after a number, or before it, on its level |
 | `Atom`, `Atom@n`, `Any` | `Data::atom`, `atom_on`, `anything` | any single atom, any on level n, any tuple |
+| `Univ@n` | `atom_on(n + 1)` and `many` | the values on level `n` |
 | `μ T. d` | `Data::variable`, `Data::recursive` | the least data that is its own description |
 
 Data is written as alternatives, each a sequence of places for one atom of a set or for a run of
 atoms of a set (`hedge.rs`). Sets of leaves are closed under union, meet and complement
-(`leaf_set.rs`); the numbers in one are runs in the order of numbers (`ranges.rs`), so what is
-larger than a number is data like any other. A label is written (`LabelName::Written`) or a seal
+(`leaf_set.rs`): on each level a finite set of names or all but one. A label is written (`LabelName::Written`) or a seal
 (`LabelName::Sealed`), a label no source text can write; the surface makes seals for keys. The rules
 treat both alike. A recursive type names itself only inside a box, and what a box holds is worked
 out when it is looked at (`recursive.rs`).

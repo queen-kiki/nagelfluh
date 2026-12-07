@@ -87,7 +87,6 @@ pub struct Argument {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ArgumentForm {
     Name(String),
-    Number(f64),
     /// Anything larger.
     Expression,
 }
@@ -365,7 +364,6 @@ impl Writer<'_> {
 fn argument_form(argument: &Ast) -> ArgumentForm {
     match argument {
         Ast::Name(name, _) => ArgumentForm::Name((*name).to_owned()),
-        Ast::Number(x, 0, _, _) => ArgumentForm::Number(*x),
         _ => ArgumentForm::Expression,
     }
 }
@@ -373,15 +371,13 @@ fn argument_form(argument: &Ast) -> ArgumentForm {
 /// The parts of `ast`, each once.
 fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
     match ast {
-        Ast::Number(..)
-        | Ast::Text(..)
-        | Ast::Name(..)
+        Ast::Name(..)
         | Ast::Levelled(..)
         | Ast::Base(..)
         | Ast::Bare(..)
         | Ast::Key(..)
         | Ast::Module(..) => Vec::new(),
-        Ast::Unbox(a, _) | Ast::Univ(a, _) | Ast::Many(a, _) => vec![a],
+        Ast::Unbox(a, _) | Ast::Many(a, _) => vec![a],
         Ast::Fold(a, b, _) | Ast::Ascribed(a, b, _) => vec![a, b],
         Ast::Boxed(a)
         | Ast::Lift(a)

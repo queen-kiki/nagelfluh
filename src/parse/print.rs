@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use nagelfluh_core::{
-    data::{Atom, Data, Kind, Leaf, Level, Names, Token},
+    data::{Data, Level, Names},
     deep,
     program::Program,
     run::run,
@@ -23,10 +23,6 @@ const ONE_LINE: usize = usize::MAX / 2;
 
 /// What stands in for what has no syntax.
 const ELIDED: &str = "..";
-
-/// The most tuples a type is read as a value of: such a type shows its literals as their
-/// base types.
-const MAX_SHOWN_TUPLES: usize = 64;
 
 /// Writes `value` in surface syntax on one line, where it can be read back.
 pub fn print(value: &Value) -> String {
@@ -188,7 +184,7 @@ fn closure_text(closure: &Closure) -> String {
 /// type of its result, `Num -> Num`. Inside records too.
 fn type_text(value: &Value, names: &Names) -> String {
     deep(|| match value {
-        Value::Data { data, .. } => named_text(&literals_as_types(data), names),
+        Value::Data { data, .. } => named_text(data, names),
         Value::Pair(first, second) => format!(
             "({}, {})",
             type_text(first, names),
@@ -280,36 +276,6 @@ pub fn result_type(function: &Value) -> Option<Value> {
     let parameter = function.domain().ok()?.bounded().ok()?;
     let ran = run(&call, &[parameter, function.clone()]);
     ran.ok().map(|ran| ran.value)
-}
-
-/// `data` with each number and text in it as the base type that holds it, when it is few
-/// tuples; a type that holds more is as it is.
-fn literals_as_types(data: &Data) -> Data {
-    let Ok(Some(tuples)) = data.tuples(MAX_SHOWN_TUPLES) else {
-        return data.clone();
-    };
-    let shown = tuples.iter().map(|tuple| tuple_as_type(tuple));
-    shown.fold(Data::nothing(), |all, tuple| all.sum(&tuple))
-}
-
-fn tuple_as_type(tuple: &[Atom]) -> Data {
-    deep(|| {
-        let atoms = tuple.iter().map(|atom| match atom {
-            Atom::Leaf(leaf) => leaf_as_type(leaf),
-            Atom::Box(label, content) => tuple_as_type(content).boxed(label.clone()),
-        });
-        atoms.fold(Data::unit(), |tuple, atom| {
-            tuple.tuple(&atom).expect("one tuple is one alternative")
-        })
-    })
-}
-
-fn leaf_as_type(leaf: &Leaf) -> Data {
-    match leaf.token {
-        Token::Number(_) => Data::kinds(&[Kind::Whole, Kind::Fraction], leaf.level),
-        Token::Text(_) => Data::kinds(&[Kind::Text], leaf.level),
-        Token::Name(_) => Data::leaf(leaf),
-    }
 }
 
 /// Writes a program back. `names` are the binders around what is being written, inside the

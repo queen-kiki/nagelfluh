@@ -98,16 +98,24 @@ That puts two programs in `~/.cargo/bin`: `nf` and `nf-lsp`, the language server
 The prompt is a file being written: what it loads and every item typed after it (`def`,
 `given`, `mod`, `use`) are one file, and a term typed is read at its end, answered with its
 value and type. An item means what it would in the file: a second `def` of a name joins the
-first, with the warning a file gets. With `shapes.nf` holding
-`def side :: Num = 2; def area :: Any = (side, side);`:
+first, with the warning a file gets, and a line reads the definitions above it. With
+`fruit.nf` holding
+
+```scala
+def Fruit :: Type = lift (#apple | #pear);
+def favourite :: Fruit = #apple;
+def pair :: Any = (favourite, favourite);
+```
+
+a session goes:
 
 ```text
-› (area, 1)
-2, 2, 1 :: Num, Num, Num
-› def big :: Any = (area, 10);
-big = 2, 2, 10 :: Num, Num, Num
-› def side :: Num = 3;
-side = 2 | 3 :: Num
+› (pair, #basket)
+#apple, #apple, #basket :: #apple@1, #apple@1, #basket@1
+› def crate :: Any = (pair, #crate);
+crate = #apple, #apple, #crate :: #apple@1, #apple@1, #crate@1
+› def favourite :: Fruit = #pear;
+favourite = #apple | #pear :: Fruit
 Warning: multiple definitions of constant
 ```
 
@@ -171,17 +179,17 @@ eighty lines and shows what to do with them.
 
 | you write | it is |
 |---|---|
-| `#tea`, `1.5`, `-2`, `"text"` | a name, a number, a text |
+| `#tea` | a name; any word after `#` |
 | `()`, `!` | the empty tuple; nothing at all |
 | `a \| b`, `a & b` | either; what both are |
-| `a, b` | each of `a` followed by each of `b`. Tuples are flat: `(1, 2), 3` is `1, 2, 3` |
+| `a, b` | each of `a` followed by each of `b`. Tuples are flat: `(#a, #b), #c` is `#a, #b, #c` |
 | `{a}`, `l: a` | a box, which is how a tuple gets inside a tuple; a box with a label |
 | `unbox a`, `a.l`, `a.0` | what a box holds; what the boxes labelled `l` hold; the first atom |
 | `lift a`, `lower a` | `a` one level up, where it is a type; one level down |
 | `key` | the key of the function it is written in, or of the file: `key.seal a` puts `a` in a box no name can make or read, `key.open b` reads such boxes |
 | `#tea@1` | `lift #tea`, written short |
-| `Num`, `Int`, `Text`, `Atom`, `Any` | the types that are already there; `Num@2` one level up |
-| `Univ n`, `Type` | the type of the values on level `n`; `Type` is `Univ 1`, from the prelude |
+| `Atom`, `Atom@n`, `Any` | any atom, any on level `n`, any data: the types that are already there |
+| `Univ@n`, `Type` | the type of the values on level `n`; `Type` is `Univ@1`, from the prelude |
 | `T*` | any number of `T` in a row |
 | `μ T. d` | a recursive type; `mu` if your keyboard has no `μ` |
 | `e :: T` | the part of `e` that fits `T`. The rest is dropped and reported |
@@ -190,7 +198,7 @@ eighty lines and shows what to do with them.
 | `f a` | application. A tuple applied gives each part the argument: `(f, g) x` is `(f x, g x)`; data and boxes give themselves |
 | `fold f a` | every box in `a`, innermost first, replaced by what `f` makes of it |
 | `let x = e; body` | a definition inside a term |
-| `def x :: T = e;` | a definition of a file, with its type: `e` is tested against it and then restricted to it, so `def f :: Int -> Text` takes `Int` only; `private def` keeps it out of the file's record |
+| `def x :: T = e;` | a definition of a file, with its type: `e` is tested against it and then restricted to it, so `def f :: Fruit -> Any` takes fruit only; `private def` keeps it out of the file's record |
 | `given x :: T;` | the rest of the file is a function of `x` |
 | `mod m;`, `native mod m;` | the file `m` beside this one, or of the standard library; its native side |
 | `use a.b;`, `use e.*;` | `b` in scope as `a.b`; every label of the record `e` in scope |
@@ -212,22 +220,23 @@ Things that surprise people:
   type. `x => e` takes anything, so it is checked where it is applied, with what it is applied
   to.
 - `x => e` takes data. A function that takes a function has to say so:
-  `(f :: Num -> Num) => f (f 1)`.
+  `(f :: Fruit -> Fruit) => f (f #apple)`.
 - A function type is a promise, kept where the function is given and not where it is later
-  called. A function fits `A -> B` only if it takes all of `A` and gives a `B` for it: an
-  `Int` function is not a `Num -> Num`, neither is `(x :: Num) => "a"`, and `Any -> Any` is
-  not "any function". `f :: A -> B` tests `f` and leaves it as it is. A helper that works for
+  called. A function fits `A -> B` only if it takes all of `A` and gives a `B` for it: a
+  function on apples only is not a `Fruit -> Fruit`, neither is `(x :: Fruit) => #rock`, and
+  `Any -> Any` is not "any function". `f :: A -> B` tests `f` and leaves it as it is. A helper that works for
   any type takes the type: `(S :: Any) => (f :: S -> S) => (z :: S) => f (f z)`.
-- The type of a result may depend on the argument: `(x :: Num) -> x` is the type of the
+- The type of a result may depend on the argument: `(x :: Fruit) -> x` is the type of the
   functions that give back what they are given; that is settled at each call.
 - In a check an input is something of its type. A result shown as `T` is something for every
   input; one shown as `T | !` comes with a "may be nothing".
 - In a check, alternatives of functions given an input that each may take give the union of
-  their results: with `let h = ((x :: Int) => #i) | ((x :: Text) => #t);`, the type of
-  `(y :: (Int | Text)) => h y` is `(Int | Text) -> (#i@1 | #t@1)`.
+  their results: with `let h = ((x :: Fruit) => #f) | ((x :: Nut) => #n);`, the type of
+  `(y :: (Fruit | Nut)) => h y` is `(Fruit | Nut) -> (#f@1 | #n@1)`.
 - A function takes one value. A tuple of functions gives each the whole value. A record with
   a part that is `!` is `!`.
-- There are no arithmetic operators yet; they come back as names a file can define more of.
+- There are no numbers and no texts: a leaf is a name. Counting is done with chains of boxes,
+  `NatTree`, which `fold` walks.
 - A file with givens is a record that ends in a function: `given x :: T;` makes the rest of the
   file a function of `x`, and applying the file to a value gives the record of the rest. The
   definitions before a given are in scope in its type.
