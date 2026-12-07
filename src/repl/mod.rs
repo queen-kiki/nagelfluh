@@ -340,7 +340,7 @@ impl Repl {
                 return Ok(());
             }
             Command::Unknown(written) => {
-                return self.print(view::note(&format!("{written}: no such command; :help")));
+                return self.print(view::note(&format!("no command {written}")));
             }
         };
         self.send(job, true);

@@ -11,7 +11,11 @@
 mod answer;
 mod text;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use nagelfluh_core::{run::Stop, value::Value};
 
@@ -20,7 +24,7 @@ pub use text::{Statement, StatementKind, Typed, typed};
 
 use crate::{
     host::Host,
-    parse::{Environment, SupplyError, SyntaxError, core_environment},
+    parse::{Environment, Ran, SupplyError, core_environment, message},
 };
 
 /// See the module comment.
@@ -29,7 +33,13 @@ pub struct Session {
     environment: Environment,
     file: Option<Loaded>,
     lines: Vec<Line>,
+    /// Why each stale line does not check, shared with the host, which tells it where a stale
+    /// line's name is read.
+    stale: Stale,
 }
+
+/// The reasons of the stale lines, by name.
+type Stale = Arc<Mutex<BTreeMap<String, String>>>;
 
 /// The loaded file: its path and the statements of the last version that checked.
 struct Loaded {
@@ -90,7 +100,7 @@ pub enum SessionError {
     Unreadable { path: PathBuf, message: String },
     #[error("{} does not check", .path.display())]
     Broken { path: PathBuf, answer: Box<Answer> },
-    #[error("{} has givens; use it as a module", .path.display())]
+    #[error("{} has givens", .path.display())]
     HasGivens { path: PathBuf },
     #[error("{name} is defined in the loaded file")]
     Committed { name: String },
@@ -98,20 +108,26 @@ pub enum SessionError {
     GivenAtPrompt,
     #[error("no line {name}")]
     NoLine { name: String },
-    /// A name read is that of a stale line; `answer` is what that line's check said.
-    #[error("{name} is stale")]
-    Stale { name: String, answer: Box<Answer> },
     #[error(transparent)]
     Supply(#[from] SupplyError),
 }
 
 impl Session {
-    pub fn new(host: Host) -> Session {
+    /// A session on `host`, which from now on says where a stale line's name is read.
+    pub fn new(mut host: Host) -> Session {
+        let stale = Stale::default();
+        let told = Arc::clone(&stale);
+        host.set_absent(Box::new(move |name| {
+            let reasons = told.lock().expect("no thread panics holding the reasons");
+            let reason = reasons.get(name)?;
+            Some(format!("does not check anymore: {reason}"))
+        }));
         Session {
             host,
             environment: core_environment(),
             file: None,
             lines: Vec::new(),
+            stale,
         }
     }
 
@@ -187,7 +203,6 @@ impl Session {
         match typed(line) {
             Typed::Term(term) => {
                 let answer = self.answer(&self.text(&term), Asked::Value, stop)?;
-                self.reads_stale(&answer)?;
                 Ok(Entered::Term(Box::new(answer)))
             }
             Typed::Statement(statement) => self.keep(statement, stop),
@@ -196,9 +211,7 @@ impl Session {
 
     /// The type of `term`, checked and not run.
     pub fn type_of(&self, term: &str, stop: &Stop) -> Result<Answer, SessionError> {
-        let answer = self.answer(&self.text(term), Asked::Type, stop)?;
-        self.reads_stale(&answer)?;
-        Ok(answer)
+        self.answer(&self.text(term), Asked::Type, stop)
     }
 
     /// Removes the line `name`; the lines after it are checked again.
@@ -260,10 +273,10 @@ impl Session {
         if let Status::Stale(answer) = &self.lines[position].status {
             let answer = answer.clone();
             self.lines = before;
+            self.tell_stale();
             if answer.parsed.as_ref().is_some_and(|p| !p.givens.is_empty()) {
                 return Err(SessionError::GivenAtPrompt);
             }
-            self.reads_stale(&answer)?;
             return Ok(Entered::Refused(answer));
         }
         let statements = self.statements(Some(position + 1));
@@ -302,26 +315,20 @@ impl Session {
             changes.extend(change(&name, &self.lines[position].status, &status));
             self.lines[position].status = status;
         }
+        self.tell_stale();
         Ok(changes)
     }
 
-    /// `Stale` when `answer` has a name not defined that is a stale line's: the line is there,
-    /// left out because it does not check.
-    fn reads_stale(&self, answer: &Answer) -> Result<(), SessionError> {
-        let unbound = answer.errors.iter().filter_map(|error| match error {
-            SyntaxError::Unbound { name, .. } => Some(name),
-            _ => None,
+    /// Shares why each stale line does not check: its first error, else its first finding.
+    fn tell_stale(&self) {
+        let reasons = self.lines.iter().filter_map(|line| match &line.status {
+            Status::Stale(answer) => Some((line.statement.name.clone(), why(answer))),
+            Status::Checks(_) => None,
         });
-        for name in unbound {
-            let line = self.lines.iter().find(|line| &line.statement.name == name);
-            if let Some(Status::Stale(answer)) = line.map(|line| &line.status) {
-                return Err(SessionError::Stale {
-                    name: name.clone(),
-                    answer: answer.clone(),
-                });
-            }
-        }
-        Ok(())
+        *self
+            .stale
+            .lock()
+            .expect("no thread panics holding the reasons") = reasons.collect();
     }
 
     /// The file at `path` read and checked: its statements, or why not.
@@ -399,6 +406,17 @@ fn change(name: &str, before: &Status, after: &Status) -> Option<Change> {
         }),
         _ => None,
     }
+}
+
+/// Why `answer` does not check, in short.
+fn why(answer: &Answer) -> String {
+    if let Some(error) = answer.errors.first() {
+        return error.to_string();
+    }
+    let finding = answer.findings.first();
+    finding.map_or("does not check".into(), |finding| {
+        message(finding.kind, finding.misfit.as_ref(), Ran::OnTypes)
+    })
 }
 
 /// Whether `change` is about the line `name`.

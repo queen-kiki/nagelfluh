@@ -105,8 +105,13 @@ struct State {
 }
 
 /// Where modules come from. See the module comment.
+/// What the host's owner says about a name that is not defined: why, when it knows.
+pub type Absent = Box<dyn Fn(&str) -> Option<String> + Send>;
+
 #[derive(Default)]
 pub struct Host {
+    /// Why a name is not defined, when the host's owner knows (`set_absent`).
+    absent: Option<Absent>,
     natives: BTreeMap<String, NativeModule>,
     sources: BTreeMap<String, String>,
     directories: Vec<PathBuf>,
@@ -179,6 +184,17 @@ impl Host {
     /// The file `name` now has the text `source`.
     pub fn set_source(&mut self, name: &str, source: &str) {
         self.sources.insert(name.to_owned(), source.to_owned());
+    }
+
+    /// Asks `absent` why a name that a program reads is not defined; where it answers, that is
+    /// the error, in place of the name not being defined.
+    pub fn set_absent(&mut self, absent: Absent) {
+        self.absent = Some(absent);
+    }
+
+    /// Why `name` is not defined, when the host's owner says.
+    pub fn absent(&self, name: &str) -> Option<String> {
+        self.absent.as_ref().and_then(|absent| absent(name))
     }
 
     /// The files on disk read to load modules so far, sorted: what to watch for a change.

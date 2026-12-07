@@ -308,7 +308,7 @@ fn stale(lines: &[SessionLine]) -> Text<'static> {
 fn changes_text(changes: &[Change]) -> Text<'static> {
     let line = |change: &Change| match change {
         Change::FileBroken(_) => "file has errors".to_owned(),
-        Change::Dropped(name) => format!("{name} dropped: the file defines it"),
+        Change::Dropped(name) => format!("{name} is now the file's"),
         Change::Stale { name, .. } => format!("{name} stale"),
         Change::ChecksAgain { name, type_of } => format!("{name} :: {}", print_type(type_of)),
         Change::Retyped { name, type_of } => format!("{name} :: {}", print_type(type_of)),
@@ -333,12 +333,6 @@ fn answer_problems(answer: &Answer) -> Text<'static> {
 fn session_error(error: &SessionError) -> Text<'static> {
     match error {
         SessionError::Broken { answer, .. } => answer_problems(answer),
-        SessionError::Stale { name, answer } => {
-            let head = format!("{name} is stale: it no longer checks");
-            let mut text = Text::styled(head, Style::new().red());
-            text.lines.extend(answer_problems(answer).lines);
-            text
-        }
         other => Text::styled(other.to_string(), Style::new().red()),
     }
 }

@@ -39,12 +39,13 @@ pub enum Ran {
     OnTypes,
 }
 
-/// A finding in a few words, and what did not fit what when it is told.
+/// What did not fit what, else the finding in a few words.
 pub fn message(kind: FindingKind, misfit: Option<&Misfit>, ran: Ran) -> String {
-    let words = words(kind);
-    let Some(misfit) = misfit else {
-        return words.to_owned();
-    };
+    misfit.map_or_else(|| words(kind).to_owned(), |misfit| misfit_text(misfit, ran))
+}
+
+/// `value does not fit type`, each cut to `MAX_SHOWN`.
+fn misfit_text(misfit: &Misfit, ran: Ran) -> String {
     let (value, to) = match ran {
         Ran::OnValues => (
             print_cut(&misfit.value, MAX_SHOWN),
@@ -55,7 +56,7 @@ pub fn message(kind: FindingKind, misfit: Option<&Misfit>, ran: Ran) -> String {
             cut(&print_type(&misfit.to), MAX_SHOWN),
         ),
     };
-    format!("{words}: {value} does not fit {to}")
+    format!("{value} does not fit {to}")
 }
 
 /// `text` cut to `most` characters, marked with `…` when cut.

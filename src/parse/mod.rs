@@ -221,6 +221,13 @@ pub enum SyntaxError {
     GivenInGivenType { span: Span },
     #[error("given without a label")]
     UnlabelledGiven { span: Span },
+    /// A name that is not defined, and why, as the host's owner says (`Host::set_absent`).
+    #[error("{why}")]
+    Absent {
+        name: String,
+        why: String,
+        span: Span,
+    },
 }
 
 impl SyntaxError {
@@ -238,7 +245,8 @@ impl SyntaxError {
             | SyntaxError::GivenType { span, .. }
             | SyntaxError::NoProvide { span }
             | SyntaxError::GivenInGivenType { span }
-            | SyntaxError::UnlabelledGiven { span } => span.clone(),
+            | SyntaxError::UnlabelledGiven { span }
+            | SyntaxError::Absent { span, .. } => span.clone(),
         }
     }
 }

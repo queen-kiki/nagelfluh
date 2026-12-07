@@ -2,7 +2,8 @@
 //! by label; unknown modules, cycles, evaluation once and the cache by content; native modules'
 //! values and definitions, and a native definition that fails; the hint naming the module that
 //! provides an unbound name; a program split into a module and its user has the value of the
-//! program in one file; `std` checked through a host; the files a host read.
+//! program in one file; `std` checked through a host; the files a host read; why a name is not
+//! defined, as the host's owner says.
 
 use nagelfluh::{
     host::{Host, ModuleError},
@@ -399,4 +400,15 @@ fn the_host_tells_the_files_it_read() {
     );
     assert_eq!(host.files(), [directory.join("m.nf")]);
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn the_host_s_owner_says_why_a_name_is_not_defined() {
+    let mut host = Host::new();
+    host.set_absent(Box::new(|name| {
+        (name == "gone").then(|| "taken away".to_owned())
+    }));
+    let errors = syntax_errors(&host, "provide gone + other");
+    let said: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    assert_eq!(said, ["taken away", "other is not defined"]);
 }

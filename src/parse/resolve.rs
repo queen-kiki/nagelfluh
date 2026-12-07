@@ -312,11 +312,18 @@ impl<'a, 's> Resolver<'a, 's> {
         match self.environment.get(name) {
             Some(Value::Data { data, known: true }) => Program::Constant(data.clone()),
             Some(value) => self.read_from_around(name, value.clone()),
-            None => self.error(SyntaxError::Unbound {
-                name: name.into(),
-                span: span.clone(),
-                provided_by: self.host.and_then(|host| host.provider_of(name)),
-            }),
+            None => match self.host.and_then(|host| host.absent(name)) {
+                Some(why) => self.error(SyntaxError::Absent {
+                    name: name.into(),
+                    why,
+                    span: span.clone(),
+                }),
+                None => self.error(SyntaxError::Unbound {
+                    name: name.into(),
+                    span: span.clone(),
+                    provided_by: self.host.and_then(|host| host.provider_of(name)),
+                }),
+            },
         }
     }
 

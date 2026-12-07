@@ -27,7 +27,7 @@ provide blender (#banana, (#chocolate | #reinforced_concrete))
 
 ```text
 smoothie: (#banana, #chocolate)
-Error: argument dropped: #banana, (#chocolate | #reinforced_concrete) does not fit (#apple@1 | #banana@1 | #berry@1 | #chocolate@1)*
+Error: #banana, (#chocolate | #reinforced_concrete) does not fit (#apple@1 | #banana@1 | #berry@1 | #chocolate@1)*
 ```
 
 A type error stops nothing. What fits goes through, what does not is dropped, and you are told
