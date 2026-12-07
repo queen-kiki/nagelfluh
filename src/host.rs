@@ -13,7 +13,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
 };
 
@@ -73,7 +73,8 @@ fn first_error(findings: &[Finding]) -> String {
 /// What the host has under a name.
 enum Found<'a> {
     Native(&'a NativeModule),
-    File(String),
+    /// A file's source, and its path when it is read from a directory.
+    File(String, Option<PathBuf>),
 }
 
 /// What identifies a loaded module's value: its content and those of the modules it uses.
@@ -98,6 +99,8 @@ struct State {
     loading: Vec<String>,
     /// Per file being loaded, the modules it used so far.
     frames: Vec<Vec<(String, Key)>>,
+    /// The files read from directories to load a module.
+    paths: BTreeSet<PathBuf>,
     loads: usize,
 }
 
@@ -176,6 +179,11 @@ impl Host {
     /// The file `name` now has the text `source`.
     pub fn set_source(&mut self, name: &str, source: &str) {
         self.sources.insert(name.to_owned(), source.to_owned());
+    }
+
+    /// The files on disk read to load modules so far, sorted: what to watch for a change.
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.state.borrow().paths.iter().cloned().collect()
     }
 
     /// How many times a module was loaded: a file parsed and evaluated, or a native module's
@@ -284,14 +292,14 @@ impl Host {
     /// definitions are written.
     pub fn source_of(&self, name: &str) -> Option<String> {
         match self.find(name).ok()?? {
-            Found::File(source) => Some(source),
+            Found::File(source, _) => Some(source),
             Found::Native(_) => None,
         }
     }
 
     fn find(&self, name: &str) -> Result<Option<Found<'_>>, ModuleError> {
         if let Some(source) = self.sources.get(name) {
-            return Ok(Some(Found::File(source.clone())));
+            return Ok(Some(Found::File(source.clone(), None)));
         }
         if name.chars().all(|c| c.is_alphanumeric() || c == '_') && !self.is_open_file(name) {
             for directory in &self.served_directories() {
@@ -300,7 +308,7 @@ impl Host {
                     continue;
                 }
                 return match std::fs::read_to_string(&path) {
-                    Ok(source) => Ok(Some(Found::File(source))),
+                    Ok(source) => Ok(Some(Found::File(source, Some(path)))),
                     Err(error) => Err(ModuleError::Unreadable {
                         name: name.to_owned(),
                         path,
@@ -326,7 +334,12 @@ impl Host {
                 let key = blake3::hash(format!("native {name}").as_bytes());
                 Ok((value, key))
             }
-            Some(Found::File(source)) => self.file(name, &source),
+            Some(Found::File(source, path)) => {
+                if let Some(path) = path {
+                    self.state.borrow_mut().paths.insert(path);
+                }
+                self.file(name, &source)
+            }
         }
     }
 

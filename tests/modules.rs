@@ -2,7 +2,7 @@
 //! by label; unknown modules, cycles, evaluation once and the cache by content; native modules'
 //! values and definitions, and a native definition that fails; the hint naming the module that
 //! provides an unbound name; a program split into a module and its user has the value of the
-//! program in one file; `std` checked through a host.
+//! program in one file; `std` checked through a host; the files a host read.
 
 use nagelfluh::{
     host::{Host, ModuleError},
@@ -382,4 +382,21 @@ provide std.math.length p";
         assert_eq!(check_errors(&host, source), vec![], "round {round}");
         nagelfluh::editor::editor_graph(source, &host).unwrap();
     }
+}
+
+#[test]
+fn the_host_tells_the_files_it_read() {
+    let directory = std::env::temp_dir().join(format!("nagelfluh-files-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("m.nf"), "provide (x: 1.0)").unwrap();
+    std::fs::write(directory.join("unused.nf"), "provide 2").unwrap();
+    let host = Host::new()
+        .with_source("inline", "provide (y: 2.0)")
+        .with_directory(&directory);
+    assert_eq!(
+        value(&host, "use m;\nuse inline;\nprovide m.x + inline.y"),
+        "3"
+    );
+    assert_eq!(host.files(), [directory.join("m.nf")]);
+    std::fs::remove_dir_all(&directory).unwrap();
 }
