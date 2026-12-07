@@ -15,6 +15,7 @@ mod grammar;
 pub mod key;
 mod layout;
 mod lex;
+mod names;
 mod outline;
 mod print;
 pub mod record;
@@ -31,9 +32,9 @@ use chumsky::{
 };
 
 use nagelfluh_core::{
-    data::{Data, Kind},
+    data::{Data, Kind, Names},
     program::{Place, Program},
-    run::{EvalError, run},
+    run::{EvalError, Seen, run},
     value::Value,
 };
 
@@ -45,13 +46,21 @@ use crate::{
 pub use format::{WIDTH, format_file, format_term};
 pub use grammar::{BINARY, Level, NEGATION, Qualifier, Span};
 pub(crate) use lex::{Token, with_comments};
+pub use names::Scopes;
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineParameter,
     OutlineProvide, OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
 };
-pub use print::{print, print_cut, print_lines, print_type, print_type_lines, result_type};
-pub use render::{Ran, Severity, message, render_errors, render_findings, severity};
-pub use supply::{Supply, SupplyError, evaluate_parsed, evaluate_seen, evaluate_until};
+pub use print::{
+    print, print_cut, print_lines, print_type, print_type_lines, print_type_with, result_type,
+};
+pub use render::{
+    Ran, Severity, message, message_with, render_errors, render_findings, render_findings_with,
+    severity,
+};
+pub use supply::{
+    Supply, SupplyError, check_seen_parsed_until, evaluate_parsed, evaluate_seen, evaluate_until,
+};
 
 /// The names a program may use without binding them, and their values.
 pub type Environment = BTreeMap<String, Value>;
@@ -120,6 +129,8 @@ pub struct Parsed {
     pub program: Program,
     pub givens: Vec<Given>,
     pub places: Vec<Span>,
+    /// The names in scope at each place.
+    pub scopes: Scopes,
     /// What the program reads from around it, in the order first read: the modules it uses
     /// and the values of its environment that are not plain data.
     pub read: Vec<Value>,
@@ -129,6 +140,25 @@ impl Parsed {
     /// What the program reads from around it, outermost first.
     pub fn around(&self) -> impl Iterator<Item = Value> + '_ {
         self.read.iter().rev().cloned()
+    }
+
+    /// The names in scope at `place`, with what `seen`, the places of a check of this program,
+    /// says they are.
+    pub fn names_at(&self, place: Option<Place>, seen: &Seen) -> Names {
+        self.scopes.names_at(place, seen)
+    }
+
+    /// The names in scope where the program gives its result: after its definitions.
+    pub fn result_names(&self, seen: &Seen) -> Names {
+        let mut program = self.body();
+        let mut last = None;
+        while let Program::Define { value, body, .. } = program {
+            if let Program::At(place, _) = value.as_ref() {
+                last = Some(place.0);
+            }
+            program = body;
+        }
+        last.map_or_else(Names::default, |place| self.scopes.names_after(place, seen))
     }
 
     /// What is run: the program, or with givens the body of the function it is, whose
@@ -377,6 +407,7 @@ fn parsed(
         program: resolved.program,
         givens: Vec::new(),
         places: resolved.places,
+        scopes: resolved.scopes,
         read: resolved.read,
     };
     parsed.givens = given_types(&parsed, &fields);

@@ -85,6 +85,7 @@ pub enum Entered {
     /// changed in the lines after it.
     Kept {
         name: String,
+        kind: StatementKind,
         answer: Box<Answer>,
         replaced: bool,
         changes: Vec<Change>,
@@ -250,6 +251,7 @@ impl Session {
     /// line before it back, when it does not check.
     fn keep(&mut self, statement: Statement, stop: &Stop) -> Result<Entered, SessionError> {
         let name = statement.name.clone();
+        let kind = statement.kind;
         if self.committed(&name) {
             return Err(SessionError::Committed { name });
         }
@@ -285,6 +287,7 @@ impl Session {
         let changes = changes.filter(|change| !names(change, &name)).collect();
         Ok(Entered::Kept {
             name,
+            kind,
             answer: Box::new(answer),
             replaced,
             changes,
@@ -307,7 +310,7 @@ impl Session {
                 .statements(Some(position))
                 .chain([&self.lines[position].statement]);
             let source = text::file(statements, &name);
-            let answer = self.answer(&source, Asked::Type, stop)?;
+            let answer = self.answer(&source, Asked::Checks, stop)?;
             let status = match (answer.checks(), &answer.type_of) {
                 (true, Some(type_of)) => Status::Checks(type_of.clone()),
                 _ => Status::Stale(Box::new(answer)),
@@ -337,7 +340,7 @@ impl Session {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
-        let answer = answer::answer(source, &self.environment, &self.host, Asked::Type, stop)?;
+        let answer = answer::answer(source, &self.environment, &self.host, Asked::Checks, stop)?;
         if answer.parsed.as_ref().is_some_and(|p| !p.givens.is_empty()) {
             return Err(SessionError::HasGivens {
                 path: path.to_path_buf(),

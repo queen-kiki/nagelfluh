@@ -3,13 +3,13 @@
 //! before it breaks is stale, says so where it is read, and checks again; the loaded file's names
 //! are committed, and win over a line's on reload; a file that no longer checks keeps the last
 //! version that did; a file with givens is not loaded; `use` works at the prompt; a session can be
-//! stopped.
+//! stopped; a type is written with the names in scope.
 
 use std::path::{Path, PathBuf};
 
 use nagelfluh::{
     host::Host,
-    parse::{SupplyError, print, print_type},
+    parse::{SupplyError, print, print_type, print_type_with},
     session::{Change, Entered, Session, SessionError, Status},
 };
 use nagelfluh_core::run::{EvalError, Stop};
@@ -221,4 +221,21 @@ fn a_session_can_be_stopped() {
         ),
         "{stopped:?}"
     );
+}
+
+#[test]
+fn a_type_is_written_with_the_names_in_scope() {
+    let mut session = session();
+    keep(&mut session, "use math;");
+    keep(&mut session, "Fruit = lift (#banana | #apple);");
+    let typed = |term: &str| {
+        let answer = session.type_of(term, &Stop::new()).unwrap();
+        let type_of = answer.type_of.clone().unwrap();
+        (
+            print_type_with(&type_of, &answer.names()),
+            print_type(&type_of),
+        )
+    };
+    assert_eq!(typed("smoothie: (#banana | #apple)").0, "smoothie: Fruit");
+    assert_eq!(typed("(1, 2)"), ("math.Vec2".into(), "Num, Num".into()));
 }

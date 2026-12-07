@@ -9,8 +9,8 @@ use std::{error::Error, path::Path, process::ExitCode};
 use nagelfluh::{
     host::Host,
     parse::{
-        Parsed, Ran, Supply, core_environment, evaluate_parsed, format_file, parse_file, print,
-        print_type, render_errors, render_findings,
+        Parsed, Ran, Supply, core_environment, evaluate_seen, format_file, parse_file, print,
+        print_type_with, render_errors, render_findings_with,
     },
     repl,
 };
@@ -87,11 +87,13 @@ fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Whether the check of `parsed` finds nothing; what it finds is printed.
+/// Whether the check of `parsed` finds nothing; what it finds is printed, its types written
+/// with the names in scope where it is.
 fn checks(source: &str, parsed: &Parsed) -> bool {
-    match evaluate_parsed(parsed, Supply::Types) {
-        Ok(outcome) => {
-            let findings = render_findings(source, parsed, &outcome.findings, Ran::OnTypes);
+    match evaluate_seen(parsed, Supply::Types) {
+        Ok((outcome, seen)) => {
+            let found = &outcome.findings;
+            let findings = render_findings_with(source, parsed, found, Ran::OnTypes, Some(&seen));
             eprint!("{findings}");
             outcome.findings.is_empty()
         }
@@ -113,16 +115,16 @@ fn show(source: &str, parsed: &Parsed, supply: Supply) -> Option<Value> {
         Supply::Types => Ran::OnTypes,
         Supply::Values(_) => Ran::OnValues,
     };
-    match evaluate_parsed(parsed, supply) {
-        Ok(outcome) => {
+    match evaluate_seen(parsed, supply) {
+        Ok((outcome, seen)) => {
             let printed = match ran {
-                Ran::OnTypes => print_type(&outcome.value),
+                Ran::OnTypes => print_type_with(&outcome.value, &parsed.result_names(&seen)),
                 Ran::OnValues => print(&outcome.value),
             };
             println!("{printed}");
             eprint!(
                 "{}",
-                render_findings(source, parsed, &outcome.findings, ran)
+                render_findings_with(source, parsed, &outcome.findings, ran, Some(&seen))
             );
             Some(outcome.value)
         }

@@ -24,12 +24,15 @@ use super::{
     format::ascribed_type,
     grammar::{Ast, Span},
     key::{self, KEY},
+    names::Scopes,
 };
 
-/// What resolving gave: the program, its places, what it reads from around it, and the errors.
+/// What resolving gave: the program, its places and the names in scope at each, what it reads
+/// from around it, and the errors.
 pub struct Resolved {
     pub program: Program,
     pub places: Vec<Span>,
+    pub scopes: Scopes,
     pub read: Vec<Value>,
     pub errors: Vec<SyntaxError>,
 }
@@ -40,6 +43,8 @@ pub fn resolve(ast: &Ast, environment: &Environment, host: Option<&Host>) -> Res
         environment,
         host,
         scope: Vec::new(),
+        scopes: Scopes::default(),
+        chain: None,
         places: Vec::new(),
         read: Vec::new(),
         failed: Vec::new(),
@@ -49,6 +54,7 @@ pub fn resolve(ast: &Ast, environment: &Environment, host: Option<&Host>) -> Res
     Resolved {
         program,
         places: resolver.places,
+        scopes: resolver.scopes,
         read: resolver.read.into_iter().map(|(_, value)| value).collect(),
         errors: resolver.errors,
     }
@@ -59,6 +65,10 @@ struct Resolver<'a, 's> {
     host: Option<&'a Host>,
     /// The names in scope: parameters of lambdas, recursive types and definitions.
     scope: Vec<&'s str>,
+    /// The same, with where each definition's value is, for each place (`names.rs`).
+    scopes: Scopes,
+    /// The innermost entry of `scopes` in scope here.
+    chain: Option<usize>,
     places: Vec<Span>,
     /// What the program reads from around it, each under the name it is read by.
     read: Vec<(String, Value)>,
@@ -144,8 +154,13 @@ impl<'a, 's> Resolver<'a, 's> {
             Ast::Sum(parts) => self.joined(parts, Data::nothing(), Program::Sum),
             Ast::Meet(parts) => self.joined(parts, Data::nothing(), Program::Meet),
             Ast::Define(statement, body) => {
-                let value = Arc::new(self.placed(&statement.value, &statement.value_span));
-                let body = Arc::new(self.under(statement.name, body));
+                let value = self.placed(&statement.value, &statement.value_span);
+                let place = match &value {
+                    Program::At(place, _) => Some(place.0),
+                    _ => None,
+                };
+                let value = Arc::new(value);
+                let body = Arc::new(self.under_valued(statement.name, place, body));
                 Program::Define {
                     name: Written(statement.name.into()),
                     value,
@@ -268,10 +283,18 @@ impl<'a, 's> Resolver<'a, 's> {
         Arc::new(self.resolve(ast))
     }
 
-    /// `ast` with `name` in scope.
+    /// `ast` with `name` in scope, a name whose value is not known here.
     fn under(&mut self, name: &'s str, ast: &'a Ast<'s>) -> Program {
+        self.under_valued(name, None, ast)
+    }
+
+    /// `ast` with `name` in scope, its value at `value` when it is defined.
+    fn under_valued(&mut self, name: &'s str, value: Option<Place>, ast: &'a Ast<'s>) -> Program {
         self.scope.push(name);
+        let outer = self.chain;
+        self.chain = Some(self.scopes.bind(name, value, outer));
         let program = self.resolve(ast);
+        self.chain = outer;
         self.scope.pop();
         program
     }
@@ -280,6 +303,7 @@ impl<'a, 's> Resolver<'a, 's> {
     fn at(&mut self, span: &Span, program: Program) -> Program {
         let place = u32::try_from(self.places.len()).expect("fewer places than characters");
         self.places.push(span.clone());
+        self.scopes.place(self.chain);
         Program::At(Written(Place(place)), Arc::new(program))
     }
 

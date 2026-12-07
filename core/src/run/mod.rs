@@ -123,6 +123,19 @@ pub fn check_until(program: &Program, givens: &[Given], stop: &Stop) -> Result<O
         .0)
 }
 
+/// `check_seen`, ended by `stop`.
+pub fn check_seen_until(
+    program: &Program,
+    givens: &[Given],
+    stop: &Stop,
+) -> Result<(Outcome, Seen), EvalError> {
+    let runner = Runner {
+        stop: Some(stop.clone()),
+        ..Runner::seeing(true)
+    };
+    Runner::checking(runner).whole(&program.shifted(1), &one_level_up(givens)?)
+}
+
 /// `check`, and the value at each place. A function is also looked into where it is made, on
 /// some value of its domain, so that the places in it are seen; what that finds is not kept.
 pub fn check_seen(program: &Program, givens: &[Given]) -> Result<(Outcome, Seen), EvalError> {

@@ -19,10 +19,12 @@ use super::{
     command::HELP,
     worker::{Done, Standing},
 };
+use nagelfluh_core::data::Names;
+
 use crate::{
     language::{Completion, TokenKind},
-    parse::{Ran, print, print_type, record, render_errors, render_findings},
-    session::{Answer, Change, Entered, Line as SessionLine, SessionError, Status},
+    parse::{Ran, print, print_type, print_type_with, record, render_errors, render_findings_with},
+    session::{Answer, Change, Entered, Line as SessionLine, SessionError, StatementKind, Status},
 };
 
 /// Lines of the bottom area: the input, the status line, the panel.
@@ -192,7 +194,7 @@ pub fn entered(input: &str, highlights: &[(Range<usize>, TokenKind)]) -> Text<'s
 pub fn done(done: &Done) -> Text<'static> {
     match done {
         Done::Entered(Ok(entered)) => entered_text(entered),
-        Done::Typed(Ok(answer)) => typed(answer),
+        Done::Typed(Ok(answer), spelled) => typed(answer, *spelled),
         Done::Changed(Ok(changes)) => changes_text(changes),
         Done::Browsed(modules, Ok(answer)) => browsed(modules, answer),
         Done::Shown(text) => Text::from(text.clone()),
@@ -200,7 +202,7 @@ pub fn done(done: &Done) -> Text<'static> {
         Done::Errors(None) => Text::styled("no errors", quiet()),
         Done::Stale(lines) => stale(lines),
         Done::Entered(Err(error))
-        | Done::Typed(Err(error))
+        | Done::Typed(Err(error), _)
         | Done::Changed(Err(error))
         | Done::Browsed(_, Err(error)) => session_error(error),
     }
@@ -227,11 +229,18 @@ fn entered_text(entered: &Entered) -> Text<'static> {
         Entered::Term(answer) => answered(None, answer),
         Entered::Kept {
             name,
+            kind,
             answer,
             replaced,
             changes,
         } => {
-            let mut text = answered(Some(name), answer);
+            let mut text = match kind {
+                StatementKind::Use => Text::from(Line::from(vec![
+                    Span::styled(name.clone(), Style::new().blue()),
+                    Span::styled(" module", quiet()),
+                ])),
+                StatementKind::Definition => answered(Some(name), answer),
+            };
             if *replaced {
                 text.lines
                     .push(Line::styled(format!("replaces {name}"), quiet()));
@@ -256,17 +265,22 @@ fn answered(name: Option<&str>, answer: &Answer) -> Text<'static> {
         spans.push(Span::raw(print(value)));
     }
     if let Some(type_of) = &answer.type_of {
-        spans.push(Span::styled(
-            format!(" :: {}", print_type(type_of)),
-            quiet(),
-        ));
+        let type_text = print_type_with(type_of, &answer.names());
+        spans.push(Span::styled(format!(" :: {type_text}"), quiet()));
     }
     Text::from(Line::from(spans))
 }
 
-fn typed(answer: &Answer) -> Text<'static> {
+/// `:: Type`, with the names in scope unless `spelled` out.
+fn typed(answer: &Answer, spelled: bool) -> Text<'static> {
+    let names = match spelled {
+        true => Names::default(),
+        false => answer.names(),
+    };
     match (answer.checks(), &answer.type_of) {
-        (true, Some(type_of)) => Text::styled(format!(":: {}", print_type(type_of)), quiet()),
+        (true, Some(type_of)) => {
+            Text::styled(format!(":: {}", print_type_with(type_of, &names)), quiet())
+        }
         _ => answer_problems(answer),
     }
 }
@@ -322,9 +336,13 @@ fn changes_text(changes: &[Change]) -> Text<'static> {
 /// The syntax errors of an answer, else its findings, as the renderer writes them.
 fn answer_problems(answer: &Answer) -> Text<'static> {
     let rendered = match &answer.parsed {
-        Some(parsed) if answer.errors.is_empty() => {
-            render_findings(&answer.source, parsed, &answer.findings, Ran::OnTypes)
-        }
+        Some(parsed) if answer.errors.is_empty() => render_findings_with(
+            &answer.source,
+            parsed,
+            &answer.findings,
+            Ran::OnTypes,
+            Some(&answer.seen),
+        ),
         _ => render_errors(&answer.source, &answer.errors),
     };
     rendered.into_text().unwrap_or_else(|_| Text::raw(rendered))

@@ -108,7 +108,9 @@ The file's definitions are committed; the lines typed are not, and a line replac
 its name. When the file, or a module it uses, is saved, the prompt reads it again and checks
 the lines again. A line that no longer checks is stale: kept, and back as soon as it checks.
 A save that does not check leaves the last version that did, and the line under the input says
-so; `:errors` shows why. Ctrl-C stops what runs, Tab completes, `:help` lists the commands.
+so; `:errors` shows why. Types, in answers and in errors, are written with the names in scope
+where they are (`Fruit -> Fruit`, `math.Vec2`); `:t! term` spells a type out. Ctrl-C stops
+what runs, Tab completes, `:help` lists the commands.
 History is kept in the user's state directory.
 
 ## Neovim

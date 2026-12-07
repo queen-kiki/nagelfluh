@@ -2,9 +2,13 @@
 //! of the core is a drop [25] or a value that may be nothing; this file says each in words.
 
 use ariadne::{Label, Report, ReportKind, Source};
-use nagelfluh_core::findings::{Finding, FindingKind, Misfit};
+use nagelfluh_core::{
+    data::Names,
+    findings::{Finding, FindingKind, Misfit},
+    run::Seen,
+};
 
-use super::{Parsed, Span, SyntaxError, print_cut, print_type};
+use super::{Parsed, Span, SyntaxError, print_cut, print_type_with};
 
 /// The most characters of a value a message shows; a longer one is cut.
 const MAX_SHOWN: usize = 80;
@@ -41,19 +45,25 @@ pub enum Ran {
 
 /// What did not fit what, else the finding in a few words.
 pub fn message(kind: FindingKind, misfit: Option<&Misfit>, ran: Ran) -> String {
-    misfit.map_or_else(|| words(kind).to_owned(), |misfit| misfit_text(misfit, ran))
+    message_with(kind, misfit, ran, &Names::default())
+}
+
+/// `message`, its types written with `names` (`print_type_with`).
+pub fn message_with(kind: FindingKind, misfit: Option<&Misfit>, ran: Ran, names: &Names) -> String {
+    let said = |misfit| misfit_text(misfit, ran, names);
+    misfit.map_or_else(|| words(kind).to_owned(), said)
 }
 
 /// `value does not fit type`, each cut to `MAX_SHOWN`.
-fn misfit_text(misfit: &Misfit, ran: Ran) -> String {
+fn misfit_text(misfit: &Misfit, ran: Ran, names: &Names) -> String {
     let (value, to) = match ran {
         Ran::OnValues => (
             print_cut(&misfit.value, MAX_SHOWN),
-            cut(&print_type(&misfit.to.shifted(1)), MAX_SHOWN),
+            cut(&print_type_with(&misfit.to.shifted(1), names), MAX_SHOWN),
         ),
         Ran::OnTypes => (
-            cut(&print_type(&misfit.value), MAX_SHOWN),
-            cut(&print_type(&misfit.to), MAX_SHOWN),
+            cut(&print_type_with(&misfit.value, names), MAX_SHOWN),
+            cut(&print_type_with(&misfit.to, names), MAX_SHOWN),
         ),
     };
     format!("{value} does not fit {to}")
@@ -90,7 +100,20 @@ pub fn render_errors(source: &str, errors: &[SyntaxError]) -> String {
 
 /// Findings of a run of `parsed`, parsed from `source`.
 pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding], ran: Ran) -> String {
+    render_findings_with(source, parsed, findings, ran, None)
+}
+
+/// `render_findings`, each finding's types written with the names in scope at its place, as
+/// `seen`, the places of a check of `parsed`, says they are.
+pub fn render_findings_with(
+    source: &str,
+    parsed: &Parsed,
+    findings: &[Finding],
+    ran: Ran,
+    seen: Option<&Seen>,
+) -> String {
     let reports = findings.iter().map(|finding| {
+        let names = seen.map_or_else(Names::default, |seen| parsed.names_at(finding.place, seen));
         let kind = match severity(finding.kind) {
             Severity::Error => ReportKind::Error,
         };
@@ -101,7 +124,7 @@ pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding], ran:
         (
             kind,
             span,
-            message(finding.kind, finding.misfit.as_ref(), ran),
+            message_with(finding.kind, finding.misfit.as_ref(), ran, &names),
         )
     });
     render(source, reports)

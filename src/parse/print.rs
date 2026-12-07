@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use nagelfluh_core::{
-    data::{Atom, Data, Kind, Leaf, Level, Token},
+    data::{Atom, Data, Kind, Leaf, Level, Names, Token},
     deep,
     program::Program,
     run::run,
@@ -54,7 +54,13 @@ pub fn print_type(value: &Value) -> String {
 
 /// `print_type` laid out to `width`.
 pub fn print_type_lines(value: &Value, width: usize) -> String {
-    laid_out(type_text(value), width)
+    laid_out(type_text(value, &Names::default()), width)
+}
+
+/// `print_type`, the pieces that have a name in `names` written by it: the names in scope
+/// where the type is (`Parsed::names`).
+pub fn print_type_with(value: &Value, names: &Names) -> String {
+    laid_out(type_text(value, names), ONE_LINE)
 }
 
 /// `text` formatted to `width`; as it is when it does not read back.
@@ -67,9 +73,17 @@ fn is_any(data: &Data) -> bool {
 }
 
 fn data_text(data: &Data) -> String {
+    named_text(data, &Names::default())
+}
+
+/// `data`, its pieces that have a name in `names` written by it.
+fn named_text(data: &Data, names: &Names) -> String {
     match is_any(data) {
         true => "Any".to_owned(),
-        false => format!("({})", data.simplified().unwrap_or_else(|_| data.clone())),
+        false => {
+            let simplified = data.simplified().unwrap_or_else(|_| data.clone());
+            format!("({})", simplified.written_with(names))
+        }
     }
 }
 
@@ -125,34 +139,48 @@ fn closure_text(closure: &Closure) -> String {
 /// A checked type as people read one: the type of a literal, `1@1`, as the base type that
 /// holds it, `Num`; a function over types as the arrow from the type of its parameter to the
 /// type of its result, `Num -> Num`. Inside records too.
-fn type_text(value: &Value) -> String {
+fn type_text(value: &Value, names: &Names) -> String {
     deep(|| match value {
-        Value::Data { data, .. } => data_text(&literals_as_types(data)),
-        Value::Pair(first, second) => format!("({}, {})", type_text(first), type_text(second)),
+        Value::Data { data, .. } => named_text(&literals_as_types(data), names),
+        Value::Pair(first, second) => format!(
+            "({}, {})",
+            type_text(first, names),
+            type_text(second, names)
+        ),
         Value::Box {
             label: Some(label),
             content,
-        } => format!("({label}: {})", type_text(content)),
+        } => format!("({label}: {})", type_text(content, names)),
         Value::Box {
             label: None,
             content,
-        } => format!("{{{}}}", type_text(content)),
+        } => format!("{{{}}}", type_text(content, names)),
         Value::Alternatives(first, second) => {
-            format!("({} | {})", type_text(first), type_text(second))
+            format!(
+                "({} | {})",
+                type_text(first, names),
+                type_text(second, names)
+            )
         }
-        Value::Maybe(inside) => format!("({} | !)", type_text(inside)),
-        Value::Arrow { from, to } => format!("({} -> {})", type_text(from), type_text(to)),
-        Value::Closure(_) | Value::Cast { .. } => arrow_text(value),
-        Value::Some(of) => type_text(of),
+        Value::Maybe(inside) => format!("({} | !)", type_text(inside, names)),
+        Value::Arrow { from, to } => {
+            format!("({} -> {})", type_text(from, names), type_text(to, names))
+        }
+        Value::Closure(_) | Value::Cast { .. } => arrow_text(value, names),
+        Value::Some(of) => type_text(of, names),
     })
 }
 
 /// A function of a checked type, which is over types, as the arrow from the type it takes to
 /// the type it gives for it; as its value when that is not to be had.
-fn arrow_text(function: &Value) -> String {
+fn arrow_text(function: &Value, names: &Names) -> String {
     match (function.domain(), result_type(function)) {
         (Ok(domain), Some(result)) => {
-            format!("({} -> {})", type_text(&domain), type_text(&result))
+            format!(
+                "({} -> {})",
+                type_text(&domain, names),
+                type_text(&result, names)
+            )
         }
         _ => value_text(function),
     }

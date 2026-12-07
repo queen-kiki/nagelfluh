@@ -6,8 +6,8 @@
 
 use nagelfluh_core::{
     run::{
-        EvalError, Given as CheckGiven, Outcome, Seen, Stop, check, check_seen, check_until, run,
-        run_seen, run_until,
+        EvalError, Given as CheckGiven, Outcome, Seen, Stop, check, check_seen, check_seen_until,
+        check_until, run, run_seen, run_until,
     },
     value::Value,
 };
@@ -50,6 +50,14 @@ pub fn evaluate_until(
         Supply::Values(values) => Ok(run_until(parsed.body(), &values_of(parsed, values)?, stop)?),
         Supply::Types => Ok(check_until(parsed.body(), &types_of(parsed)?, stop)?),
     }
+}
+
+/// The check of `parsed`, and the type at each place, ended by `stop`.
+pub fn check_seen_parsed_until(
+    parsed: &Parsed,
+    stop: &Stop,
+) -> Result<(Outcome, Seen), SupplyError> {
+    Ok(check_seen_until(parsed.body(), &types_of(parsed)?, stop)?)
 }
 
 /// `evaluate_parsed`, and the value at each place, or for `Types` the type.

@@ -326,7 +326,8 @@ impl Repl {
         self.print(view::entered(&text, &highlights))?;
         let job = match command(&text) {
             Command::Line(line) => Job::Enter(line),
-            Command::Type(term) => Job::Type(term),
+            Command::Type(term) => Job::Type(term, false),
+            Command::TypeSpelled(term) => Job::Type(term, true),
             Command::Load(path) => Job::Load(path),
             Command::Reload => Job::Reload,
             Command::Remove(name) => Job::Remove(name),

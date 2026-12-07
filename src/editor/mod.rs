@@ -13,7 +13,8 @@ use crate::{
     host::Host,
     parse::{
         OutlineFunction, Parsed, Ran, Severity, Span, Supply, SyntaxError, core_environment,
-        evaluate_seen, message, outline, parse_file_recovering, print_type, result_type, severity,
+        evaluate_seen, message_with, outline, parse_file_recovering, print_type, result_type,
+        severity,
     },
 };
 
@@ -80,7 +81,7 @@ pub fn editor_graph(source: &str, host: &Host) -> Option<EditorGraph> {
     let mut all_findings: Vec<NodeFinding> = checked
         .findings
         .iter()
-        .map(|f| to_node_finding(f, &parsed))
+        .map(|f| to_node_finding(f, &parsed, &types))
         .collect();
 
     let mut nodes = Vec::new();
@@ -177,12 +178,14 @@ fn definition_types(program: &Program, types: &Seen) -> Vec<Option<Value>> {
     out
 }
 
-fn to_node_finding(finding: &Finding, parsed: &Parsed) -> NodeFinding {
+/// A finding where it is, its types written with the names in scope there.
+fn to_node_finding(finding: &Finding, parsed: &Parsed, types: &Seen) -> NodeFinding {
     let span = finding.place.and_then(|p| parsed.span(p));
+    let names = parsed.names_at(finding.place, types);
     NodeFinding {
         severity: severity(finding.kind),
         kind: finding.kind,
-        message: message(finding.kind, finding.misfit.as_ref(), Ran::OnTypes),
+        message: message_with(finding.kind, finding.misfit.as_ref(), Ran::OnTypes, &names),
         span,
     }
 }

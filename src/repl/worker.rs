@@ -18,7 +18,8 @@ use crate::{
 #[derive(Clone, Debug)]
 pub enum Job {
     Enter(String),
-    Type(String),
+    /// The type of a term; spelled out, without the names in scope, when `true`.
+    Type(String, bool),
     Load(PathBuf),
     Reload,
     Remove(String),
@@ -32,7 +33,7 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Done {
     Entered(Result<Entered, SessionError>),
-    Typed(Result<Answer, SessionError>),
+    Typed(Result<Answer, SessionError>, bool),
     Changed(Result<Vec<Change>, SessionError>),
     /// The modules used, and the check of the record of the names defined.
     Browsed(Vec<String>, Result<Answer, SessionError>),
@@ -73,7 +74,7 @@ pub fn work(host: Host, jobs: Receiver<(Job, Stop)>, reply: impl Fn(Reply)) {
     for (job, stop) in jobs {
         let done = match job {
             Job::Enter(line) => Done::Entered(session.enter(&line, &stop)),
-            Job::Type(term) => Done::Typed(session.type_of(&term, &stop)),
+            Job::Type(term, spelled) => Done::Typed(session.type_of(&term, &stop), spelled),
             Job::Load(path) => {
                 broken = None;
                 Done::Changed(session.load(&path, &stop))
