@@ -65,9 +65,12 @@ provide pour parfait
 [examples/hello_world.nf](examples/hello_world.nf) is the long version.
 
 None of the above is hand-waved. What a program means is defined and proved in Lean
-([model/Core](model/Core)), and [model/SPEC.md](model/SPEC.md) is the same thing in prose. Two
-of the theorems: every run ends with one result, and if the check finds nothing, the run drops
-nothing.
+([model/Core](model/Core)), and [model/SPEC.md](model/SPEC.md) is the same thing in prose.
+Four of the theorems: every run ends with one result; if the check finds nothing, the run
+drops nothing; a result that is nothing has a reason that can be named; and a run that drops
+nothing gives exactly what the program means (shown for programs whose functions take data).
+The Rust core follows the model except for a few rules about functions, where it is ahead of
+it; [its README](core/README.md) lists them.
 
 ## Install
 
@@ -81,7 +84,7 @@ That puts two programs in `~/.cargo/bin`: `nf` and `nf-lsp`, the language server
 
 | | |
 |---|---|
-| `nf file.nf` | runs the file and prints what it provides, with anything it dropped |
+| `nf file.nf` | checks the file, then runs it and prints what it provides; a file that does not check is not run |
 | `nf fmt a.nf b.nf` | formats files in place |
 | `nf` | a prompt |
 
@@ -179,11 +182,27 @@ Things that surprise people:
 
 - `&` only asks. It never reports anything. `::` and a function's parameter drop what does not
   fit, and each drop is reported.
-- A function is checked where it is applied, with what it is applied to. One that is never
-  applied is never checked.
+- `!` is failure. A term that is nothing, or that a check cannot show to be something, is
+  reported as "may be nothing" where it is written.
+- A function whose parameter has a type is checked where it is written, on something of that
+  type. `x => e` takes anything, so it is checked where it is applied, with what it is applied
+  to.
 - `x => e` takes data. A function that takes a function has to say so:
   `(f :: Num -> Num) => f (f 1)`.
-- A function takes one value. A pair of functions is a record, not a function.
+- A function type is a promise, kept where the function is given and not where it is later
+  called. A function fits `A -> B` only if it takes all of `A` and gives a `B` for it: an
+  `Int` function is not a `Num -> Num`, neither is `(x :: Num) => "a"`, and `Any -> Any` is
+  not "any function". `f :: A -> B` tests `f` and leaves it as it is. A helper that works for
+  any type takes the type: `(S :: Any) => (f :: S -> S) => (z :: S) => f (f z)`.
+- The type of a result may depend on the argument. `(x :: Num) -> math.above x` is the type of
+  the functions that give more than they are given; that is settled at each call.
+- In a check an input is something of its type. A result shown as `T` is something for every
+  input; one shown as `T | !` comes with a "may be nothing".
+- In a check, alternatives of functions given an input that each may take give the union of
+  their results: with `h = ((x :: Int) => #i) | ((x :: Text) => #t)`, the type of
+  `(y :: (Int | Text)) => h y` is `(Int | Text) -> (#i@1 | #t@1)`.
+- A function takes one value. A pair of functions is a record, not a function. A record with
+  a part that is `!` is `!`.
 - Numbers are `f32`, computed the way a shader computes them. `1 / 0` is `inf`.
 
 ## Working on it
@@ -196,7 +215,7 @@ cd model && lake build                          # the Lean proofs
 ```
 
 ```text
-model/         the Lean core and SPEC.md, written from it. Where they differ, the Lean is right
+model/         the Lean core and SPEC.md, written from it
 core/          the core in Rust, nagelfluh-core: data, values, programs, running, checking
 src/parse/     text to programs and back; the formatter
 src/modules/   arithmetic and counting, as operations the core is given

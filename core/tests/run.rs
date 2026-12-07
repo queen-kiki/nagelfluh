@@ -85,9 +85,9 @@ fn alternatives_of_functions_take_what_any_of_them_takes() {
 }
 
 #[test]
-fn nothing_applied_drops_nothing() {
+fn nothing_applied_is_nothing() {
     let ran = run(&apply(constant(Data::nothing()), constant(name("a"))), &[]).unwrap();
-    assert_eq!(kinds(&ran), []);
+    assert_eq!(kinds(&ran), [FindingKind::Nothing]);
     assert!(data(&ran).holds_nothing().unwrap());
 }
 
@@ -112,16 +112,20 @@ fn a_pair_of_functions_is_not_a_function() {
 }
 
 #[test]
-fn a_function_restricted_to_an_arrow_keeps_to_it() {
+fn a_function_fitted_at_an_arrow_is_tested_there() {
     let to_b = lambda(constant(name("a")), constant(name("b")));
     let a_to_b = arrow(constant(name("a")), constant(name("b")));
     let a_to_c = arrow(constant(name("a")), constant(name("c")));
     let kept = run(&apply(fit(to_b.clone(), a_to_b), constant(name("a"))), &[]).unwrap();
     assert_eq!(kinds(&kept), []);
     same(&data(&kept), &name("b"));
+    // A result of the wrong type is found where the function is given the type, and there only.
+    let fitted = run(&fit(to_b.clone(), a_to_c.clone()), &[]).unwrap();
+    assert_eq!(kinds(&fitted), [FindingKind::DoesNotFit]);
     let dropped = run(&apply(fit(to_b, a_to_c), constant(name("a"))), &[]).unwrap();
-    assert_eq!(kinds(&dropped), [FindingKind::ResultDropped]);
-    assert!(data(&dropped).holds_nothing().unwrap());
+    assert_eq!(kinds(&dropped), [FindingKind::DoesNotFit]);
+    // The function stays what it is.
+    same(&data(&dropped), &name("b"));
 }
 
 #[test]
@@ -270,7 +274,7 @@ fn fold_replaces_every_box_innermost_first() {
 }
 
 #[test]
-fn the_fold_of_a_recursive_type_settles_when_the_function_gives_a_type() {
+fn the_fold_of_a_recursive_type_is_what_the_function_gives_for_its_boxes() {
     let any_box = Data::anything().unwrap().boxed(None);
     let to_node = lambda(constant(any_box), constant(name("node")));
     let program = fold(to_node, var(0));
@@ -281,18 +285,50 @@ fn the_fold_of_a_recursive_type_settles_when_the_function_gives_a_type() {
         &data(&checked),
         &sum_of(&[name("leaf"), name("node")]).shifted(1),
     );
+    assert!(checked.value.is_present().unwrap());
     let ran = run(&program, &[Value::known(a_tree())]).unwrap();
     assert_eq!(kinds(&ran), []);
     same(&data(&ran), &name("node"));
 }
 
+/// [29.10]
 #[test]
-fn the_fold_of_a_recursive_type_that_does_not_settle_is_some_data() {
+fn the_fold_of_a_type_by_a_function_that_gives_nothing_may_be_nothing() {
     let any_box = Data::anything().unwrap().boxed(None);
-    let open = lambda(constant(any_box), unbox(None, var(0)));
+    let to_nothing = lambda(constant(any_box), constant(Data::nothing()));
     let tree_type = run(&tree(), &[]).unwrap().value.data_part();
-    let checked = check(&fold(open, var(0)), &[of_type(tree_type.shifted(1))]).unwrap();
-    assert_eq!(kinds(&checked), [FindingKind::FoldNotSettled]);
+    let checked = check(&fold(to_nothing, var(0)), &[of_type(tree_type.shifted(1))]).unwrap();
+    assert!(!checked.value.is_present().unwrap());
+}
+
+/// A fold is typed in one pass, by what its function gives on all it takes: also one whose
+/// result grows with every layer.
+#[test]
+fn a_fold_whose_result_grows_is_typed_in_one_pass() {
+    let any_box = Data::anything().unwrap().boxed(None);
+    let tree_type = run(&tree(), &[]).unwrap().value.data_part();
+    let open = lambda(constant(any_box.clone()), unbox(None, var(0)));
+    let wrap = lambda(constant(any_box), boxed(Some("l"), var(0)));
+    let started = std::time::Instant::now();
+    for function in [open, wrap] {
+        let checked = check(&fold(function, var(0)), &[of_type(tree_type.shifted(1))]).unwrap();
+        assert_eq!(kinds(&checked), []);
+    }
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+/// A fold inside the function of a fold, over what a box of a recursive type holds: the inner
+/// fold's result stands in a run of the outer one, and is worked out there, not later.
+#[test]
+fn a_fold_in_the_function_of_a_fold_checks() {
+    let any_box = Data::anything().unwrap().boxed(None);
+    let inner = fold(
+        lambda(constant(any_box.clone()), unbox(None, var(0))),
+        unbox(None, var(0)),
+    );
+    let tree_type = run(&tree(), &[]).unwrap().value.data_part();
+    let program = fold(lambda(constant(any_box), inner), var(0));
+    assert!(check(&program, &[of_type(tree_type.shifted(1))]).is_ok());
 }
 
 #[test]
@@ -391,7 +427,7 @@ fn a_record_with_a_part_that_is_nothing_is_nothing() {
     );
     let asked = Program::Meet(Arc::new(record.clone()), Arc::new(takes_another));
     let fitted = run(&asked, &[]).unwrap();
-    assert_eq!(kinds(&fitted), []);
+    assert_eq!(kinds(&fitted), [FindingKind::Nothing]);
     assert!(fitted.value.is_absent().unwrap());
     let takes_it = tuple(
         constant(name("x")),
@@ -399,4 +435,27 @@ fn a_record_with_a_part_that_is_nothing_is_nothing() {
     );
     let kept = run(&Program::Meet(Arc::new(record), Arc::new(takes_it)), &[]).unwrap();
     assert!(!kept.value.is_absent().unwrap());
+}
+
+/// [23.8], [23.4]
+#[test]
+fn a_function_fits_a_function_type_when_it_takes_all_the_type_takes() {
+    let both = sum_of(&[name("a"), name("b")]);
+    let given_to = |asks: Data| lambda(arrow(constant(asks), constant(both.clone())), var(0));
+    let on_a = identity(name("a"));
+    // One that takes less does not fit, and is given as it is.
+    let narrow = run(&apply(given_to(both.clone()), on_a.clone()), &[]).unwrap();
+    assert_eq!(kinds(&narrow), [FindingKind::ArgumentDropped]);
+    same(&narrow.value.domain().unwrap().data_part(), &name("a"));
+    // One that shares nothing with the type is nothing.
+    let apart = run(&apply(given_to(name("b")), on_a.clone()), &[]).unwrap();
+    assert_eq!(kinds(&apart), [FindingKind::ArgumentDropped]);
+    assert!(apart.value.is_absent().unwrap());
+    let enough = run(&apply(given_to(name("a")), identity(both.clone())), &[]).unwrap();
+    assert_eq!(kinds(&enough), []);
+    assert!(!enough.value.is_absent().unwrap());
+    let together = apply(given_to(both.clone()), sum(on_a, identity(name("b"))));
+    let called = run(&apply(together, constant(name("a"))), &[]).unwrap();
+    assert_eq!(kinds(&called), []);
+    same(&data(&called), &name("a"));
 }

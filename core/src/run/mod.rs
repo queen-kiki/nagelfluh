@@ -5,6 +5,7 @@
 //! entry points and one arm per former.
 
 mod apply;
+mod contract;
 mod fold;
 mod sites;
 
@@ -18,7 +19,7 @@ use crate::{
     deep::deep,
     findings::{Finding, FindingKind, Misfit},
     program::{Place, Program, Written},
-    value::{Closure, Environment, Value, fit, lost},
+    value::{Closure, Environment, Value, fit},
 };
 
 /// The most formers one run works through. Every run ends; this bounds how long a host waits.
@@ -68,21 +69,21 @@ pub fn run_seen(program: &Program, givens: &[Value]) -> Result<(Outcome, Seen), 
 /// its type. With no finding, no run on values of these types has one, and the value bounds
 /// the lift of every such run's [28.6].
 pub fn check(program: &Program, givens: &[Given]) -> Result<Outcome, EvalError> {
-    Ok(Runner::default()
-        .whole(&program.shifted(1), &one_level_up(givens))?
+    Ok(Runner::checking(Runner::default())
+        .whole(&program.shifted(1), &one_level_up(givens)?)?
         .0)
 }
 
 /// `check`, and the value at each place. A function is also looked into where it is made, on
 /// some value of its domain, so that the places in it are seen; what that finds is not kept.
 pub fn check_seen(program: &Program, givens: &[Given]) -> Result<(Outcome, Seen), EvalError> {
-    Runner::seeing(true).whole(&program.shifted(1), &one_level_up(givens))
+    Runner::checking(Runner::seeing(true)).whole(&program.shifted(1), &one_level_up(givens)?)
 }
 
-fn one_level_up(givens: &[Given]) -> Vec<Value> {
+fn one_level_up(givens: &[Given]) -> Result<Vec<Value>, EvalError> {
     let given = |given: &Given| match given {
-        Given::Value(value) => value.shifted(1),
-        Given::Type(type_of) => type_of.bounded(),
+        Given::Value(value) => Ok(value.shifted(1)),
+        Given::Type(type_of) => Ok(type_of.bounded()?),
     };
     givens.iter().map(given).collect()
 }
@@ -102,9 +103,26 @@ pub(crate) struct Runner {
     looked_into: Option<BTreeSet<usize>>,
     /// How many looks into a function the run is inside: findings there are not kept.
     looking: usize,
+    /// How many times the run is asking whether a function fits a function type
+    /// (`contract.rs`): what is dropped there is counted, not kept, and no place is seen.
+    asking: usize,
+    /// How many drops the run has met, kept or not.
+    drops: usize,
+    /// The closures fitted at function types so far, and whether they fitted.
+    settled: Vec<contract::Settled>,
+    /// Whether this is a check: a function is then checked where it is written.
+    checking: bool,
 }
 
 impl Runner {
+    /// The runner as a check.
+    fn checking(runner: Runner) -> Runner {
+        Runner {
+            checking: true,
+            ..runner
+        }
+    }
+
     /// A run that keeps the value at each place, and looks into functions when asked.
     fn seeing(into_functions: bool) -> Runner {
         Runner {
@@ -127,7 +145,8 @@ impl Runner {
     }
 
     fn found(&mut self, kind: FindingKind, misfit: Option<Misfit>) {
-        if self.looking > 0 {
+        self.drops += 1;
+        if self.looking > 0 || self.asking > 0 {
             return;
         }
         let finding = Finding {
@@ -145,7 +164,15 @@ impl Runner {
         if self.steps > MAX_STEPS {
             return Err(EvalError::TooManySteps { limit: MAX_STEPS });
         }
-        deep(|| self.former(program, environment))
+        let before = self.drops;
+        let value = deep(|| self.former(program, environment))?;
+        // `!` is failure: a value that is nothing, or cannot be shown to be something, is a
+        // type error where it arises. What is inside has said so already if it dropped.
+        // A type still being described cannot be asked yet; it is not nothing.
+        if self.drops == before && !value.is_present().unwrap_or(true) {
+            self.found(FindingKind::Nothing, None);
+        }
+        Ok(value)
     }
 
     /// The rule of each former. Over 60 lines: one arm per former, each its whole rule.
@@ -170,7 +197,7 @@ impl Runner {
             }
             Program::Fit { value, to } => {
                 let (value, to) = (self.eval(value, environment)?, self.eval(to, environment)?);
-                if lost(&to, &value)? {
+                if self.unfit(&to, &value)? {
                     self.found(
                         FindingKind::DoesNotFit,
                         Some(Misfit {
@@ -211,19 +238,27 @@ impl Runner {
                 arguments,
             } => {
                 let mut data = Vec::new();
-                let mut known = true;
+                let (mut known, mut something) = (true, true);
                 for argument in arguments {
                     let argument = self.eval(argument, environment)?;
+                    something &= argument.data_present()?;
                     let (argument, exactly) = self.data_of(&argument);
                     data.push(argument.shifted(-level));
                     known &= exactly;
                 }
-                if !operator.0.takes_all(&data)? {
+                let takes_all = operator.0.takes_all(&data)?;
+                if !takes_all {
                     self.found(FindingKind::ArgumentDropped, None);
                 }
-                Ok(Value::Data {
-                    data: operator.0.apply(&data)?.shifted(*level),
-                    known,
+                let result = operator.0.apply(&data)?.shifted(*level);
+                // Known arguments give a known result; else something, when the operation
+                // has a result for all it may be given and is given something [22.9].
+                Ok(if known {
+                    Value::known(result)
+                } else if takes_all && something {
+                    Value::within(result)
+                } else {
+                    Value::within(result).or_nothing()
                 })
             }
             Program::Recursive { name, description } => {
@@ -252,6 +287,7 @@ impl Runner {
                     environment: environment.clone(),
                 };
                 self.look_into(&closure);
+                self.written(&closure)?;
                 Ok(Value::Closure(Arc::new(closure)))
             }
             Program::Arrow { from, to } => Ok(Value::Arrow {
@@ -272,7 +308,7 @@ impl Runner {
                 let outside = self.place.replace(place.0);
                 let value = self.eval(inside, environment);
                 self.place = outside;
-                if let (Ok(value), Some(seen)) = (&value, &mut self.seen) {
+                if let (Ok(value), Some(seen), 0) = (&value, &mut self.seen, self.asking) {
                     let so_far = seen.remove(&place.0);
                     let all =
                         so_far.map_or_else(|| value.clone(), |so_far| so_far.sum(value.clone()));
@@ -281,6 +317,34 @@ impl Runner {
                 value
             }
         }
+    }
+
+    /// In a check a function is checked where it is written, as a program whose given is its
+    /// parameter: its body runs on something of its domain, and what that finds is kept. A
+    /// function whose domain is not known exactly there is checked where it is made with one
+    /// that is.
+    fn written(&mut self, closure: &Closure) -> Result<(), EvalError> {
+        if !self.checking || !closure.domain.is_known() {
+            return Ok(());
+        }
+        // A function that takes anything says nothing of what it is for: it is checked at
+        // each use. A function that is one operation of the host is that operation, which
+        // says at each use what it does not take.
+        let anything = closure.domain.data_part().is_anything()? && !closure.domain.has_function();
+        if anything || matches!(*closure.body, Program::Operate { .. }) {
+            return Ok(());
+        }
+        let parameter = closure.domain.bounded()?;
+        if !parameter.is_present()? {
+            return Ok(());
+        }
+        let inside = closure
+            .environment
+            .with_named(&closure.parameter, parameter);
+        let place = self.place;
+        let checked = self.eval(&closure.body, &inside);
+        self.place = place;
+        checked.map(|_| ())
     }
 
     /// Runs the body of a function just made on some value of its domain, once per body, so
@@ -295,7 +359,9 @@ impl Runner {
         if !first_time {
             return;
         }
-        let parameter = closure.domain.bounded();
+        let Ok(parameter) = closure.domain.bounded() else {
+            return;
+        };
         self.looking += 1;
         let inside = closure
             .environment

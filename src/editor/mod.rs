@@ -146,7 +146,10 @@ fn inner_graph(func: &OutlineFunction, fn_type: Option<&Value>) -> EditorGraph {
     for param in &func.parameters {
         let function = current.map(|value| value.sure().clone());
         let function = function.filter(Value::is_function);
-        let domain = function.as_ref().map(|function| shown(&function.domain()));
+        let domain = function
+            .as_ref()
+            .and_then(|function| function.domain().ok());
+        let domain = domain.map(|domain| shown(&domain));
         parameters.push((
             param.name.clone(),
             domain.unwrap_or_else(|| "Any".to_owned()),

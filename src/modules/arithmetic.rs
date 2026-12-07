@@ -12,7 +12,7 @@
 use std::sync::{Arc, LazyLock};
 
 use nagelfluh_core::{
-    data::{Atom, Data, DataError, Kind, Leaf, Token},
+    data::{Atom, Atoms, Data, DataError, Kind, Leaf, LeafSet, Token},
     program::{Operation, Operator, Program, Written},
     run::run,
     value::Value,
@@ -284,6 +284,71 @@ fn computed(entry: &Entry, arguments: &[Vec<f64>]) -> Option<Vec<f64>> {
     Some(result.into_iter().map(f64::from).collect())
 }
 
+/// The numbers after a number, or before it, on the level of that number: a relation between
+/// numbers, as data. `above x` is what is larger than `x`, so `(x :: Num) -> above x` is the
+/// type of the functions that give more than they are given. Unlike the arithmetic it takes a
+/// number on any level, so that it can be written in a type.
+#[derive(Debug)]
+struct Beyond {
+    name: &'static str,
+    after: bool,
+}
+
+/// `above` and `below`, by name.
+const BOUNDS: [Beyond; 2] = [
+    Beyond {
+        name: "above",
+        after: true,
+    },
+    Beyond {
+        name: "below",
+        after: false,
+    },
+];
+
+impl Operation for Beyond {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn apply(&self, arguments: &[Data]) -> Result<Data, DataError> {
+        Ok(arguments
+            .first()
+            .map_or_else(Data::nothing, |of| of.beyond(self.after)))
+    }
+
+    /// Only a number has numbers after it.
+    fn takes_all(&self, arguments: &[Data]) -> Result<bool, DataError> {
+        match arguments.first() {
+            Some(of) => of.within(&a_number_on_any_level()),
+            None => Ok(false),
+        }
+    }
+}
+
+fn a_number_on_any_level() -> Data {
+    Data::atoms(Atoms::leaves(LeafSet::kinds_on_every_level(&NUMBER)))
+}
+
+/// The function a program applies for a bound: on one number.
+fn bound(bound: &'static Beyond) -> Value {
+    let operation = Program::Operate {
+        operator: Operator(Arc::new(Beyond {
+            name: bound.name,
+            after: bound.after,
+        })),
+        level: 0,
+        arguments: vec![Program::Variable(0)],
+    };
+    let function = Program::Lambda {
+        parameter: Written(PARAMETERS[0].into()),
+        domain: Arc::new(Program::Constant(a_number_on_any_level())),
+        body: Arc::new(operation),
+    };
+    let made = run(&function, &[]).expect("a function of constants runs");
+    made.value
+}
+
 /// The function a program applies for an entry: one parameter per argument, each any vector
 /// of numbers, around the entry's operation.
 fn function(entry: &'static Entry) -> Value {
@@ -314,8 +379,13 @@ fn functions(entries: &'static [Entry]) -> Vec<(String, Value)> {
 }
 
 static OPERATOR_FUNCTIONS: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| functions(OPERATORS));
-static MATH_FUNCTIONS: LazyLock<Vec<(String, Value)>> =
-    LazyLock::new(|| functions(MATH_INTRINSICS));
+static MATH_FUNCTIONS: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
+    let bounds = BOUNDS.iter().map(|of| (of.name.to_owned(), bound(of)));
+    functions(MATH_INTRINSICS)
+        .into_iter()
+        .chain(bounds)
+        .collect()
+});
 
 /// The core operators on `Num`, `add`, `sub`, `mul`, `div` and `neg`, each by its name.
 pub fn operators() -> Vec<(String, Value)> {

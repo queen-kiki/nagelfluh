@@ -114,6 +114,7 @@ theorem shiftV_shiftV (j k : Int) (v : Val D) : shiftV k (shiftV j v) = shiftV (
   | clo d e ρ ihd ihρ => simp [shiftV, ihd, ihρ, Term.shift_shift]
   | cast g t ihg iht => simp [shiftV, ihg, iht]
   | arrow a b iha ihb => simp [shiftV, iha, ihb]
+  | some t ih => simp [shiftV, ih]
 
 theorem shiftV_zero (v : Val D) : shiftV 0 v = v := by
   induction v with
@@ -125,6 +126,7 @@ theorem shiftV_zero (v : Val D) : shiftV 0 v = v := by
   | clo d e ρ ihd ihρ => simp [shiftV, ihd, ihρ, Term.shift_zero]
   | cast g t ihg iht => simp [shiftV, ihg, iht]
   | arrow a b iha ihb => simp [shiftV, iha, ihb]
+  | some t ih => simp [shiftV, ih]
 
 @[simp] theorem shiftV_cancel (k : Int) (v : Val D) : shiftV (-k) (shiftV k v) = v := by
   rw [shiftV_shiftV, Int.add_right_neg, shiftV_zero]
@@ -153,6 +155,7 @@ theorem shiftV_zero (v : Val D) : shiftV 0 v = v := by
   | clo d e ρ ihd ihρ => simp [shiftV, Val.known, ihd, ihρ]
   | cast g t ihg iht => simp [shiftV, Val.known, ihg, iht]
   | arrow a b iha ihb => simp [shiftV, Val.known, iha, ihb]
+  | some t ih => rfl
 
 theorem absent_shiftV (k : Int) (v : Val D) : (shiftV k v).absent ↔ v.absent := by
   induction v with
@@ -164,10 +167,11 @@ theorem absent_shiftV (k : Int) (v : Val D) : (shiftV k v).absent ↔ v.absent :
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem present_shiftV (k : Int) (v : Val D) : (shiftV k v).present ↔ v.present := by
   induction v with
-  | data d m => exact and_congr Iff.rfl (not_congr (sh_eq_bot k))
+  | data d m => exact not_congr (sh_eq_bot k)
   | alt a b iha ihb => exact or_congr iha ihb
   | maybe a ih => exact Iff.rfl
   | pair a b => exact Iff.rfl
@@ -175,6 +179,7 @@ theorem present_shiftV (k : Int) (v : Val D) : (shiftV k v).present ↔ v.presen
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem dpart_shiftV (k : Int) (v : Val D) : (shiftV k v).dpart = sh k v.dpart := by
   induction v with
@@ -186,6 +191,7 @@ theorem dpart_shiftV (k : Int) (v : Val D) : (shiftV k v).dpart = sh k v.dpart :
   | clo d e ρ => exact (sh_bot k).symm
   | cast g t => exact (sh_bot k).symm
   | arrow a b => exact (sh_bot k).symm
+  | some t => exact (sh_bot k).symm
 
 @[simp] theorem dknown_shiftV (k : Int) (v : Val D) : (shiftV k v).dknown = v.dknown := by
   induction v with
@@ -200,11 +206,34 @@ theorem sure_shiftV (k : Int) (v : Val D) : (shiftV k v).sure = shiftV k v.sure 
   | maybe a ih => exact ih
   | _ => rfl
 
+theorem fitData_shiftV (k : Int) (t : Val D) (d : D) (m : Bool) :
+    fitData (shiftV k t) (sh k d) m = shiftV k (fitData t d m) := by
+  have hc : ((shiftV k t).dknown = true ∧ le (sh k d) (shiftV k t).dpart) ↔
+      (t.dknown = true ∧ le d t.dpart) := by
+    rw [dknown_shiftV, dpart_shiftV, sh_le_iff]
+  have hinf : inf (sh k d) (shiftV k t).dpart = sh k (inf d t.dpart) := by
+    rw [dpart_shiftV, sh_inf]
+  by_cases ha : (m && t.dknown) = true
+  · rw [fitData_known ha, fitData_known (by simpa using ha), hinf]; rfl
+  · have ha' : ¬ (m && (shiftV k t).dknown) = true := by simpa using ha
+    by_cases hb : t.dknown = true ∧ le d t.dpart
+    · rw [fitData_some ha hb, fitData_some ha' (hc.mpr hb), hinf]; rfl
+    · rw [fitData_maybe ha hb, fitData_maybe ha' (fun h => hb (hc.mp h)), hinf]; rfl
+
+theorem narrow_shiftV (k : Int) (G t : Val D) :
+    narrow (shiftV k G) (shiftV k t) = shiftV k (narrow G t) := by
+  induction t with
+  | data d m => exact fitData_shiftV k G d m
+  | alt a b iha ihb => simp only [shiftV, narrow]; rw [iha, ihb]
+  | maybe a ih => simp only [shiftV, narrow]; rw [ih, opt_shiftV]
+  | _ => rfl
+
 theorem dom_shiftV (k : Int) (v : Val D) : (shiftV k v).dom = shiftV k v.dom := by
   induction v with
   | clo d e ρ => rfl
-  | cast g t _ iht => exact iht
+  | cast g t ihg iht => simp only [shiftV, Val.dom]; rw [ihg, iht, narrow_shiftV]
   | arrow a b => rfl
+  | some t ih => exact ih
   | alt a b iha ihb => simp [shiftV, Val.dom, iha, ihb]
   | maybe a ih => simp [shiftV, Val.dom, ih]
   | data d m => exact (shiftV_nothing k).symm
@@ -221,6 +250,7 @@ theorem fst_shiftV (k : Int) (v : Val D) : (shiftV k v).fst = shiftV k v.fst := 
   | clo d e ρ => exact (shiftV_nothing k).symm
   | cast g t => exact (shiftV_nothing k).symm
   | arrow a b => exact (shiftV_nothing k).symm
+  | some t => exact (shiftV_nothing k).symm
 
 theorem snd_shiftV (k : Int) (v : Val D) : (shiftV k v).snd = shiftV k v.snd := by
   induction v with
@@ -232,6 +262,7 @@ theorem snd_shiftV (k : Int) (v : Val D) : (shiftV k v).snd = shiftV k v.snd := 
   | clo d e ρ => exact (shiftV_nothing k).symm
   | cast g t => exact (shiftV_nothing k).symm
   | arrow a b => exact (shiftV_nothing k).symm
+  | some t => exact (shiftV_nothing k).symm
 
 theorem unbox_shiftV (k : Int) (v : Val D) : (shiftV k v).unbox = shiftV k v.unbox := by
   induction v with
@@ -243,6 +274,7 @@ theorem unbox_shiftV (k : Int) (v : Val D) : (shiftV k v).unbox = shiftV k v.unb
   | clo d e ρ => exact (shiftV_nothing k).symm
   | cast g t => exact (shiftV_nothing k).symm
   | arrow a b => exact (shiftV_nothing k).symm
+  | some t => exact (shiftV_nothing k).symm
 
 theorem lookup_shiftV (k : Int) (ρ : Val D) : ∀ i : Nat,
     lookup (shiftV k ρ) i = shiftV k (lookup ρ i) := by
@@ -259,10 +291,40 @@ theorem lookup_shiftV (k : Int) (ρ : Val D) : ∀ i : Nat,
   | clo d e ρ => intro i; exact (shiftV_nothing k).symm
   | cast g t => intro i; exact (shiftV_nothing k).symm
   | arrow a b => intro i; exact (shiftV_nothing k).symm
+  | some t => intro i; exact (shiftV_nothing k).symm
+
+theorem dsome_shiftV (k : Int) (v : Val D) : (shiftV k v).dsome ↔ v.dsome := by
+  induction v with
+  | data d m => exact not_congr (sh_eq_bot k)
+  | alt a b iha ihb => exact or_congr iha ihb
+  | _ => exact Iff.rfl
+
+/-- An operation moved always gives something exactly when the operation does. -/
+theorem total_moved (k : Int) (o : Op D) : (o.moved k).total ↔ o.total := by
+  constructor
+  · intro h a b ha hb hr
+    refine h (sh k a) (sh k b) (fun e => ha ((sh_eq_bot k).mp e))
+      (fun e => hb ((sh_eq_bot k).mp e)) ?_
+    show sh k (o.run (sh (-k) (sh k a)) (sh (-k) (sh k b))) = bot
+    rw [sh_cancel, sh_cancel, hr, sh_bot]
+  · intro h a b ha hb hr
+    exact h (sh (-k) a) (sh (-k) b) (fun e => ha ((sh_eq_bot (-k)).mp e))
+      (fun e => hb ((sh_eq_bot (-k)).mp e)) ((sh_eq_bot k).mp hr)
 
 theorem primV_shiftV (k : Int) (o : Op D) (x y : Val D) :
     primV (o.moved k) (shiftV k x) (shiftV k y) = shiftV k (primV o x y) := by
-  simp [primV, Op.moved, shiftV, dpart_shiftV, sh_cancel]
+  have hrun : (o.moved k).run (shiftV k x).dpart (shiftV k y).dpart
+      = sh k (o.run x.dpart y.dpart) := by
+    simp [Op.moved, dpart_shiftV, sh_cancel]
+  have hc : ((o.moved k).total ∧ (shiftV k x).dsome ∧ (shiftV k y).dsome) ↔
+      (o.total ∧ x.dsome ∧ y.dsome) :=
+    and_congr (total_moved k o) (and_congr (dsome_shiftV k x) (dsome_shiftV k y))
+  by_cases ha : (x.dknown && y.dknown) = true
+  · rw [primV_known ha, primV_known (by simpa using ha), hrun]; rfl
+  · have ha' : ¬ ((shiftV k x).dknown && (shiftV k y).dknown) = true := by simpa using ha
+    by_cases hb : o.total ∧ x.dsome ∧ y.dsome
+    · rw [primV_some ha hb, primV_some ha' (hc.mpr hb), hrun]; rfl
+    · rw [primV_maybe ha hb, primV_maybe ha' (fun h => hb (hc.mp h)), hrun]; rfl
 
 theorem mkPair_shiftV (k : Int) (x y : Val D) :
     mkPair (shiftV k x) (shiftV k y) = shiftV k (mkPair x y) := by
@@ -303,6 +365,7 @@ theorem fitPair_shiftV (k : Int) {fa fb fa' fb' : Val D → Val D}
   | clo d e ρ => exact (shiftV_nothing k).symm
   | cast g t => exact (shiftV_nothing k).symm
   | arrow a b => exact (shiftV_nothing k).symm
+  | some t => exact (shiftV_nothing k).symm
 
 theorem fitBox_shiftV (k : Int) {fa fa' : Val D → Val D}
     (ha : ∀ s, fa' (shiftV k s) = shiftV k (fa s))
@@ -316,13 +379,26 @@ theorem fitBox_shiftV (k : Int) {fa fa' : Val D → Val D}
   | clo d e ρ => exact (shiftV_nothing k).symm
   | cast g t => exact (shiftV_nothing k).symm
   | arrow a b => exact (shiftV_nothing k).symm
+  | some t => exact (shiftV_nothing k).symm
+
+theorem mkCast_shiftV (k : Int) (g t : Val D) :
+    mkCast (shiftV k g) (shiftV k t) = shiftV k (mkCast g t) := by
+  have hd : (Val.cast (shiftV k g) (shiftV k t)).dom = shiftV k (Val.cast g t).dom :=
+    dom_shiftV k (.cast g t)
+  rcases Classical.em (Val.cast g t).dom.absent with h | h
+  · rw [mkCast_none h, mkCast_none (by rw [hd]; exact (absent_shiftV k _).mpr h), shiftV_nothing]
+  · rcases Classical.em (Val.cast g t).dom.present with h' | h'
+    · rw [mkCast_some h', mkCast_some (by rw [hd]; exact (present_shiftV k _).mpr h')]; rfl
+    · rw [mkCast_maybe h h', mkCast_maybe (by rw [hd]; exact fun x => h ((absent_shiftV k _).mp x))
+        (by rw [hd]; exact fun x => h' ((present_shiftV k _).mp x))]; rfl
 
 theorem fitFn_shiftV (k : Int) (g t : Val D) :
     fitFn (shiftV k g) (shiftV k t) = shiftV k (fitFn g t) := by
   induction t with
-  | clo d e ρ => rfl
-  | cast f u => rfl
-  | arrow a b => rfl
+  | clo d e ρ => exact mkCast_shiftV k g (.clo d e ρ)
+  | cast f u => exact mkCast_shiftV k g (.cast f u)
+  | arrow a b => exact mkCast_shiftV k g (.arrow a b)
+  | some t => exact mkCast_shiftV k g (.some t)
   | alt s t ihs iht => simp [shiftV, fitFn, ihs, iht]
   | maybe s ih => simp [shiftV, fitFn, ih, opt_shiftV]
   | data d m => exact (shiftV_nothing k).symm
@@ -333,7 +409,7 @@ theorem fitFn_shiftV (k : Int) (g t : Val D) :
 theorem fit_shiftV (k : Int) (v : Val D) :
     ∀ t : Val D, fit (shiftV k t) (shiftV k v) = shiftV k (fit t v) := by
   induction v with
-  | data d m => intro t; simp [shiftV, fit, sh_inf, dpart_shiftV]
+  | data d m => intro t; exact fitData_shiftV k t d m
   | pair a b iha ihb => intro t; exact fitPair_shiftV k (fun s => iha s) (fun s => ihb s) t
   | box a ih => intro t; exact fitBox_shiftV k (fun s => ih s) t
   | alt a b iha ihb => intro t; simp [shiftV, fit, iha, ihb]
@@ -341,6 +417,7 @@ theorem fit_shiftV (k : Int) (v : Val D) :
   | clo d e ρ => intro t; exact fitFn_shiftV k (.clo d e ρ) t
   | cast g u => intro t; exact fitFn_shiftV k (.cast g u) t
   | arrow a b => intro t; exact fitFn_shiftV k (.arrow a b) t
+  | some u => intro t; exact fitFn_shiftV k (.some u) t
 
 theorem missPair_shiftV (k : Int) {la lb la' lb' : Val D → Prop}
     (ha : ∀ s, la' (shiftV k s) ↔ la s) (hb : ∀ s, lb' (shiftV k s) ↔ lb s)
@@ -354,6 +431,7 @@ theorem missPair_shiftV (k : Int) {la lb la' lb' : Val D → Prop}
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem missBox_shiftV (k : Int) {la la' : Val D → Prop}
     (ha : ∀ s, la' (shiftV k s) ↔ la s)
@@ -367,6 +445,7 @@ theorem missBox_shiftV (k : Int) {la la' : Val D → Prop}
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem missFn_shiftV (k : Int) (t : Val D) : missFn (shiftV k t) ↔ missFn t := by
   induction t with
@@ -378,6 +457,7 @@ theorem missFn_shiftV (k : Int) (t : Val D) : missFn (shiftV k t) ↔ missFn t :
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem miss_shiftV (k : Int) (v : Val D) :
     ∀ t : Val D, miss (shiftV k t) (shiftV k v) ↔ miss t v := by
@@ -393,6 +473,7 @@ theorem miss_shiftV (k : Int) (v : Val D) :
   | clo d e ρ => intro t; exact missFn_shiftV k t
   | cast g u => intro t; exact missFn_shiftV k t
   | arrow a b => intro t; exact missFn_shiftV k t
+  | some t => intro t; exact missFn_shiftV k t
 
 /-- What fitting loses does not change with the level. -/
 theorem lost_shiftV (k : Int) (t v : Val D) : Lost (shiftV k t) (shiftV k v) ↔ Lost t v := by
@@ -409,6 +490,7 @@ theorem lostPair_shiftV (k : Int) (v : Val D) : (shiftV k v).lostPair ↔ v.lost
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem lostBox_shiftV (k : Int) (v : Val D) : (shiftV k v).lostBox ↔ v.lostBox := by
   induction v with
@@ -420,6 +502,7 @@ theorem lostBox_shiftV (k : Int) (v : Val D) : (shiftV k v).lostBox ↔ v.lostBo
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem lostData_shiftV (k : Int) (v : Val D) : (shiftV k v).lostData ↔ v.lostData := by
   induction v with
@@ -431,6 +514,7 @@ theorem lostData_shiftV (k : Int) (v : Val D) : (shiftV k v).lostData ↔ v.lost
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
 
 theorem lostFun_shiftV (k : Int) (v : Val D) : (shiftV k v).lostFun ↔ v.lostFun := by
   induction v with
@@ -442,6 +526,43 @@ theorem lostFun_shiftV (k : Int) (v : Val D) : (shiftV k v).lostFun ↔ v.lostFu
   | clo d e ρ => exact Iff.rfl
   | cast g t => exact Iff.rfl
   | arrow a b => exact Iff.rfl
+  | some t => exact Iff.rfl
+
+/-- Something of a type moved is that something moved. -/
+theorem someOf_shiftV (k : Int) (s : Val D) : someOf (shiftV k s) = shiftV k (someOf s) := by
+  induction s with
+  | data d m => rfl
+  | pair a b iha ihb => simp only [shiftV, someOf]; rw [iha, ihb, mkPair_shiftV]
+  | box a ih => simp only [shiftV, someOf]; rw [ih, mkBox_shiftV]
+  | alt a b iha ihb => simp only [shiftV, someOf]; rw [iha, ihb]
+  | maybe a ih => simp only [shiftV, someOf]; rw [ih, opt_shiftV]
+  | clo d e ρ => rfl
+  | cast g t => rfl
+  | arrow a b => rfl
+  | some t => rfl
+
+theorem fns_shiftV (k : Int) (v : Val D) : (shiftV k v).fns = v.fns.map (shiftV k) := by
+  induction v with
+  | alt a b iha ihb => simp [shiftV, Val.fns, iha, ihb]
+  | maybe a ih => simpa [shiftV, Val.fns] using ih
+  | _ => rfl
+
+theorem pairs_shiftV (k : Int) (v : Val D) : (shiftV k v).pairs = v.pairs.map (shiftV k) := by
+  induction v with
+  | alt a b iha ihb => simp [shiftV, Val.pairs, iha, ihb]
+  | maybe a ih => simpa [shiftV, Val.pairs] using ih
+  | _ => rfl
+
+theorem boxes_shiftV (k : Int) (v : Val D) : (shiftV k v).boxes = v.boxes.map (shiftV k) := by
+  induction v with
+  | alt a b iha ihb => simp [shiftV, Val.boxes, iha, ihb]
+  | maybe a ih => simpa [shiftV, Val.boxes] using ih
+  | _ => rfl
+
+theorem mem_map_shiftV {k : Int} {s : Val D} {l : List (Val D)}
+    (h : s ∈ l.map (shiftV k)) : shiftV (-k) s ∈ l := by
+  obtain ⟨s₀, h₀, rfl⟩ := List.mem_map.mp h
+  rwa [shiftV_cancel]
 
 theorem parts_shift (k : Int) (e : Term D) :
     (e.shift k).parts = e.parts.map (Term.shift k) := by
@@ -468,24 +589,54 @@ theorem dpart_shift_fun (k : Int) (r : D → Val D) :
     (fun x => (shiftV k (r (sh (-k) x))).dpart) = fun x => sh k ((r (sh (-k) x)).dpart) :=
   funext fun _ => dpart_shiftV k _
 
-theorem foldV_shiftV (k : Int) (av : Val D) (r : D → Val D) :
-    shiftV k (foldV av r) = foldV (shiftV k av) (fun x => shiftV k (r (sh (-k) x))) := by
-  show Val.data (sh k (foldD _ _)) _ = Val.data (foldD _ _) _
-  rw [sh_foldD, dpart_shift_fun, dpart_shiftV, dknown_shiftV, allKnown_shift]
+theorem sh_foldD_shift (k : Int) (av : Val D) (r : D → Val D) :
+    sh k (foldD (fun x => (r x).dpart) av.dpart)
+      = foldD (fun x => (shiftV k (r (sh (-k) x))).dpart) (shiftV k av).dpart := by
+  rw [sh_foldD, dpart_shift_fun, dpart_shiftV]
+
+theorem foldSome_shiftV (k : Int) (av : Val D) (r s : D → Val D) :
+    foldSome (shiftV k av) (fun x => shiftV k (r (sh (-k) x)))
+      (fun x => shiftV k (s (sh (-k) x))) ↔ foldSome av r s := by
+  unfold foldSome
+  rw [dsome_shiftV, dpart_shift_fun, dpart_shiftV]
+  refine and_congr Iff.rfl ⟨fun h x hx hn => ?_, fun h y hy hn => ?_⟩
+  · have hy := (sh_foldGiven k (fun x => (r x).dpart) av.dpart (sh k x)).mpr
+      (by rw [sh_cancel]; exact hx)
+    have := h (sh k x) hy (fun e => hn ((sh_eq_bot k).mp e))
+    rwa [dsome_shiftV, sh_cancel] at this
+  · rw [dsome_shiftV]
+    exact h _ ((sh_foldGiven k _ _ y).mp hy) (fun e => hn ((sh_eq_bot (-k)).mp e))
+
+theorem foldV_shiftV (k : Int) (av : Val D) (r s : D → Val D) :
+    shiftV k (foldV av r s) = foldV (shiftV k av) (fun x => shiftV k (r (sh (-k) x)))
+      (fun x => shiftV k (s (sh (-k) x))) := by
+  have hk : ((shiftV k av).dknown && allKnown fun x => shiftV k (r (sh (-k) x)))
+      = (av.dknown && allKnown r) := by
+    rw [dknown_shiftV, allKnown_shift]
+  by_cases ha : (av.dknown && allKnown r) = true
+  · rw [foldV_known ha, foldV_known (by rw [hk]; exact ha), ← sh_foldD_shift]; rfl
+  · have ha' : ¬ ((shiftV k av).dknown && allKnown fun x => shiftV k (r (sh (-k) x))) = true := by
+      rw [hk]; exact ha
+    by_cases hs : foldSome av r s
+    · rw [foldV_some ha hs, foldV_some ha' ((foldSome_shiftV k av r s).mpr hs),
+        ← sh_foldD_shift]; rfl
+    · rw [foldV_maybe ha hs, foldV_maybe ha' (fun h => hs ((foldSome_shiftV k av r s).mp h)),
+        ← sh_foldD_shift]; rfl
 
 theorem needsV_shiftV (k : Int) (av : Val D) (r : D → Val D) :
     shiftV k (needsV av r) = needsV (shiftV k av) (fun x => shiftV k (r (sh (-k) x))) := by
-  show Val.data (sh k (foldNeeds _ _)) _ = Val.data (foldNeeds _ _) _
+  show Val.maybe (Val.data (sh k (foldNeeds _ _)) _) = Val.maybe (Val.data (foldNeeds _ _) _)
   rw [sh_foldNeeds, dpart_shift_fun, dpart_shiftV]
 
 /-- A function asked about every piece of data, moved: the function moved, asked about every
 piece of data. -/
-theorem apply_all_shift (k : Int) {fv : Val D} {r : D → Val D}
-    (h : ∀ x, Apply (shiftV k fv) (shiftV k (.data (sh (-k) x) true)) (shiftV k (r (sh (-k) x)))) :
-    ∀ x, Apply (shiftV k fv) (.data x true) (shiftV k (r (sh (-k) x))) := by
+theorem apply_all_shift (k : Int) {fv : Val D} {r : D → Val D} {known : Bool}
+    (h : ∀ x, Apply (shiftV k fv) (shiftV k (.data (sh (-k) x) known))
+      (shiftV k (r (sh (-k) x)))) :
+    ∀ x, Apply (shiftV k fv) (.data x known) (shiftV k (r (sh (-k) x))) := by
   intro x
   have hx := h x
-  have e : shiftV k (Val.data (sh (-k) x) true) = Val.data x true := by
+  have e : shiftV k (Val.data (sh (-k) x) known) = Val.data x known := by
     simp [shiftV, sh_cancel']
   rwa [e] at hx
 
@@ -514,10 +665,11 @@ mutual
     | _, _, _, .lam h₁ => Eval.lam (Eval.shift k h₁)
     | _, _, _, .arrow h₁ h₂ => Eval.arrow (Eval.shift k h₁) (Eval.shift k h₂)
     | _, _, _, .app h₁ h₂ h₃ => Eval.app (Eval.shift k h₁) (Eval.shift k h₂) (Apply.shift k h₃)
-    | _, _, _, .fold h₁ h₂ h₃ => by
+    | _, _, _, .fold h₁ h₂ h₃ h₄ => by
       rw [foldV_shiftV]
       exact Eval.fold (Eval.shift k h₁) (Eval.shift k h₂)
         (apply_all_shift k fun x => Apply.shift k (h₃ (sh (-k) x)))
+        (apply_all_shift k fun x => Apply.shift k (h₄ (sh (-k) x)))
     | _, _, _, .moved (k := i) (v := v) h₁ => by
       have e : shiftV k (shiftV i v) = shiftV i (shiftV k v) := by
         rw [shiftV_shiftV, shiftV_shiftV, Int.add_comm]
@@ -546,7 +698,7 @@ mutual
     | _, _, _, .clo_maybe hn hp h₁ => by
       rw [← opt_shiftV]
       exact Run.clo_maybe (fun h => hn ((absent_shiftV k _).mp h))
-        (fun h => hp ((present_shiftV k _).mp h)) (Eval.shift k h₁)
+        (fun h => hp ((present_shiftV k _).mp h)) (by rw [sure_shiftV]; exact Eval.shift k h₁)
     | _, _, _, .arrow_none hp => by
       rw [shiftV_nothing]; exact Run.arrow_none ((absent_shiftV k _).mpr hp)
     | _, _, _, .arrow hp => Run.arrow ((present_shiftV k _).mpr hp)
@@ -556,6 +708,11 @@ mutual
         (fun h => hp ((present_shiftV k _).mp h))
     | _, _, _, .cast h₁ h₂ => by
       rw [← fit_shiftV]; exact Run.cast (Apply.shift k h₁) (Res.shift k h₂)
+    | _, _, _, .some_none hp => by
+      rw [shiftV_nothing]; exact Run.some_none ((absent_shiftV k _).mpr hp)
+    | _, _, _, .some hn h₁ => by
+      rw [← opt_shiftV, ← someOf_shiftV]
+      exact Run.some (fun h => hn ((absent_shiftV k _).mp h)) (Res.shift k h₁)
     | _, _, _, .other h₁ => by
       rw [shiftV_nothing]; exact Run.other (by rw [isFun_shiftV]; exact h₁)
   termination_by structural h
@@ -597,7 +754,7 @@ mutual
     | _, _, .prim_right h₁ hl =>
       Drops.prim_right (Eval.shift k h₁) ((lostData_shiftV k _).mpr hl)
     | _, _, .ascribe h₁ h₂ hl =>
-      Drops.ascribe (Eval.shift k h₁) (Eval.shift k h₂) ((lost_shiftV k _ _).mpr hl)
+      Drops.ascribe (Eval.shift k h₁) (Eval.shift k h₂) (Unfit.shift k hl)
     | _, _, .define h₁ h₂ => Drops.define (Eval.shift k h₁) (Drops.shift k h₂)
     | _, _, .app_fun h₁ h₂ hl ha =>
       Drops.app_fun (Eval.shift k h₁) (Eval.shift k h₂) ((lostFun_shiftV k _).mpr hl)
@@ -605,7 +762,7 @@ mutual
     | _, _, .app_arg h₁ h₂ hn hl =>
       Drops.app_arg (Eval.shift k h₁) (Eval.shift k h₂)
         (fun h => hn ((absent_shiftV k _).mp h))
-        (by rw [sure_shiftV, dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+        (by rw [sure_shiftV, dom_shiftV]; exact Unfit.shift k hl)
     | _, _, .app_run h₁ h₂ h₃ =>
       Drops.app_run (Eval.shift k h₁) (Eval.shift k h₂) (DropsApply.shift k h₃)
     | _, _, .fold_value h₁ hl =>
@@ -640,15 +797,72 @@ mutual
       DropsRun (shiftV k f) (shiftV k p) :=
     match f, p, h with
     | _, _, .clo hn h₁ =>
-      DropsRun.clo (fun h => hn ((absent_shiftV k _).mp h)) (Drops.shift k h₁)
+      DropsRun.clo (fun h => hn ((absent_shiftV k _).mp h))
+        (by rw [sure_shiftV]; exact Drops.shift k h₁)
     | _, _, .cast_arg hn hl =>
       DropsRun.cast_arg (fun h => hn ((absent_shiftV k _).mp h))
-        (by rw [sure_shiftV, dom_shiftV]; exact (lost_shiftV k _ _).mpr hl)
+        (by rw [sure_shiftV, dom_shiftV]; exact Unfit.shift k hl)
     | _, _, .cast_fun h₁ => DropsRun.cast_fun (DropsApply.shift k h₁)
     | _, _, .cast_type ht h₁ =>
       DropsRun.cast_type (by rw [isArrow_shiftV]; exact ht) (DropsRun.shift k h₁)
     | _, _, .cast_result h₁ h₂ hl =>
-      DropsRun.cast_result (Apply.shift k h₁) (Res.shift k h₂) ((lost_shiftV k _ _).mpr hl)
+      DropsRun.cast_result (Apply.shift k h₁) (Res.shift k h₂) (Unfit.shift k hl)
+    | _, _, .some_type ht h₁ =>
+      DropsRun.some_type (by rw [isArrow_shiftV]; exact ht) (DropsRun.shift k h₁)
+  termination_by structural h
+  theorem Unfit.shift (k : Int) {t v : Val D} (h : Unfit t v) :
+      Unfit (shiftV k t) (shiftV k v) :=
+    match t, v, h with
+    | _, _, .lost hl => Unfit.lost ((lost_shiftV k _ _).mpr hl)
+    | _, _, .pair (a := a) (b := b) hm hs =>
+      Unfit.pair (a := shiftV k a) (b := shiftV k b)
+        (by rw [pairs_shiftV]; exact List.mem_map_of_mem hm)
+        (fun s hs' => by
+          rw [pairs_shiftV] at hs'
+          have h' := UnfitPair.shift k (hs _ (mem_map_shiftV hs'))
+          rwa [shiftV_cancel'] at h')
+    | _, _, .box (a := a) hm hs =>
+      Unfit.box (a := shiftV k a)
+        (by rw [boxes_shiftV]; exact List.mem_map_of_mem hm)
+        (fun s hs' => by
+          rw [boxes_shiftV] at hs'
+          have h' := UnfitBox.shift k (hs _ (mem_map_shiftV hs'))
+          rwa [shiftV_cancel'] at h')
+    | _, _, .fn hn hf =>
+      Unfit.fn (by rw [fns_shiftV]; simpa using hn)
+        (fun f hf' => by
+          rw [fns_shiftV] at hf'
+          have h' := UnfitFn.shift k (hf _ (mem_map_shiftV hf'))
+          rwa [shiftV_cancel'] at h')
+  termination_by structural h
+  theorem UnfitPair.shift (k : Int) {s a b : Val D} (h : UnfitPair s a b) :
+      UnfitPair (shiftV k s) (shiftV k a) (shiftV k b) :=
+    match s, a, b, h with
+    | _, _, _, .fst h₁ => UnfitPair.fst (Unfit.shift k h₁)
+    | _, _, _, .snd h₁ => UnfitPair.snd (Unfit.shift k h₁)
+  termination_by structural h
+  theorem UnfitBox.shift (k : Int) {s a : Val D} (h : UnfitBox s a) :
+      UnfitBox (shiftV k s) (shiftV k a) :=
+    match s, a, h with
+    | _, _, .box h₁ => UnfitBox.box (Unfit.shift k h₁)
+  termination_by structural h
+  theorem UnfitFn.shift (k : Int) {f v : Val D} (h : UnfitFn f v) :
+      UnfitFn (shiftV k f) (shiftV k v) :=
+    match f, v, h with
+    | _, _, .takes h₁ =>
+      UnfitFn.takes (by
+        rw [sure_shiftV, dom_shiftV, dom_shiftV, someOf_shiftV]; exact Unfit.shift k h₁)
+    | _, _, .inside (g := g) hg h₁ =>
+      UnfitFn.inside (g := shiftV k g) (by rw [fns_shiftV]; exact List.mem_map_of_mem hg)
+        (by rw [dom_shiftV, someOf_shiftV]; exact DropsApply.shift k h₁)
+    | _, _, .type hf h₁ =>
+      UnfitFn.type (by rw [isArrow_shiftV]; exact hf)
+        (by rw [dom_shiftV, someOf_shiftV]; exact DropsRun.shift k h₁)
+    | _, _, .gives (g := g) hg ha hr hk hu =>
+      UnfitFn.gives (g := shiftV k g) (by rw [fns_shiftV]; exact List.mem_map_of_mem hg)
+        (by rw [dom_shiftV, someOf_shiftV]; exact Apply.shift k ha)
+        (by rw [dom_shiftV, someOf_shiftV]; exact Res.shift k hr)
+        (by rw [known_shiftV]; exact hk) (Unfit.shift k hu)
   termination_by structural h
 end
 

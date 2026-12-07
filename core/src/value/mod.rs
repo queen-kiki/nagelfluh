@@ -1,8 +1,10 @@
 //! Values [22.2]: data, known exactly or only bounded; records that hold functions;
-//! alternatives; "or nothing"; and functions: closures, restricted functions and arrow types.
-//! Every value can be used as a type. Here: the type and what is asked of a value. Fitting is
-//! `fit.rs`, the formers `formers.rs`.
+//! alternatives; "or nothing"; and functions: closures, restricted functions, arrow types and
+//! some function of a type. Every value can be used as a type. Here: the type and what is
+//! asked of a value. Fitting is `fit.rs`, the formers `formers.rs`, the variables around a
+//! closure `environment.rs`.
 
+mod environment;
 mod fit;
 mod formers;
 
@@ -13,13 +15,15 @@ use crate::{
     program::{Program, Written},
 };
 
+pub use environment::Environment;
 pub use fit::{fit, lost};
 
 /// A value.
 #[derive(PartialEq, Clone, Debug)]
 pub enum Value {
-    /// Data. `known` says it is exactly `data`; otherwise it is some value within `data`. A
-    /// run only makes known data; a check gives its inputs as bounded data.
+    /// Data. `known` says it is exactly `data`; otherwise it is something within `data`: it
+    /// is nothing only when `data` is. A run only makes known data; a check gives its inputs
+    /// as bounded data.
     Data { data: Data, known: bool },
     /// A tuple with a function in it.
     Pair(Arc<Value>, Arc<Value>),
@@ -31,13 +35,17 @@ pub enum Value {
     Maybe(Arc<Value>),
     /// The value of a lambda.
     Closure(Arc<Closure>),
-    /// `function` restricted to the type `to`.
+    /// `function` restricted to the type `to`. Made only for a function type that is not a
+    /// plain `A -> B`, whose result depends on the argument.
     Cast {
         function: Arc<Value>,
         to: Arc<Value>,
     },
     /// The type `A -> B`.
     Arrow { from: Arc<Value>, to: Arc<Value> },
+    /// Some function of the type: nothing else is known of it. Only a check makes it, and a
+    /// run where it asks whether a function fits a function type [23.8].
+    Some(Arc<Value>),
 }
 
 /// The value of a lambda: its domain, its body, and the values it was made among.
@@ -48,63 +56,6 @@ pub struct Closure {
     pub domain: Value,
     pub body: Arc<Program>,
     pub environment: Environment,
-}
-
-/// The values of the variables around a program, innermost first.
-#[derive(PartialEq, Clone, Debug, Default)]
-pub struct Environment(Option<Arc<Frame>>);
-
-#[derive(PartialEq, Debug)]
-struct Frame {
-    /// The name the variable was bound by; empty when it has none.
-    name: Written<Arc<str>>,
-    value: Value,
-    rest: Environment,
-}
-
-impl Environment {
-    /// The environment with `value` as its innermost variable, bound without a name.
-    pub fn with(&self, value: Value) -> Environment {
-        self.with_named(&Written(Arc::from("")), value)
-    }
-
-    /// The environment with `value` as its innermost variable, bound by `name`.
-    pub fn with_named(&self, name: &Written<Arc<str>>, value: Value) -> Environment {
-        Environment(Some(Arc::new(Frame {
-            name: name.clone(),
-            value,
-            rest: self.clone(),
-        })))
-    }
-
-    /// The name the variable `index` binders out was bound by, when it has one.
-    pub fn name_of(&self, index: usize) -> Option<&str> {
-        let mut frame = self.0.as_ref()?;
-        for _ in 0..index {
-            frame = frame.rest.0.as_ref()?;
-        }
-        Some(&*frame.name.0).filter(|name| !name.is_empty())
-    }
-
-    /// The value of the variable `index` binders out.
-    pub fn lookup(&self, index: usize) -> Option<&Value> {
-        let mut frame = self.0.as_ref()?;
-        for _ in 0..index {
-            frame = frame.rest.0.as_ref()?;
-        }
-        Some(&frame.value)
-    }
-}
-
-impl Drop for Environment {
-    /// Frame by frame, so that a long chain of definitions does not overflow the stack.
-    fn drop(&mut self) {
-        let mut next = self.0.take();
-        while let Some(frame) = next.and_then(Arc::into_inner) {
-            let mut frame = frame;
-            next = frame.rest.0.take();
-        }
-    }
 }
 
 impl Value {
@@ -118,7 +69,7 @@ impl Value {
         Value::Data { data, known: true }
     }
 
-    /// Some value within `data`.
+    /// Something within `data`.
     pub fn within(data: Data) -> Value {
         Value::Data { data, known: false }
     }
@@ -126,7 +77,7 @@ impl Value {
     pub fn is_function(&self) -> bool {
         matches!(
             self,
-            Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. }
+            Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. } | Value::Some(_)
         )
     }
 
@@ -151,6 +102,7 @@ impl Value {
             Value::Closure(closure) => closure.domain.is_known() && closure.environment.is_known(),
             Value::Cast { function, to } => function.is_known() && to.is_known(),
             Value::Arrow { from, to } => from.is_known() && to.is_known(),
+            Value::Some(_) => false,
         })
     }
 
@@ -164,10 +116,11 @@ impl Value {
         }
     }
 
-    /// Whether the value is certainly something.
+    /// Whether the value is certainly something. Data that is not known is something within
+    /// its bound [22.5].
     pub fn is_present(&self) -> Result<bool, DataError> {
         match self {
-            Value::Data { data, known } => Ok(*known && !data.holds_nothing()?),
+            Value::Data { data, .. } => Ok(!data.holds_nothing()?),
             Value::Alternatives(first, second) => Ok(first.is_present()? || second.is_present()?),
             Value::Maybe(_) => Ok(false),
             _ => Ok(true),
@@ -181,6 +134,27 @@ impl Value {
             Value::Alternatives(first, second) => first.data_part().sum(&second.data_part()),
             Value::Maybe(inside) => inside.data_part(),
             _ => Data::nothing(),
+        }
+    }
+
+    /// Whether the data in the value is certainly something [22.6].
+    pub fn data_present(&self) -> Result<bool, DataError> {
+        match self {
+            Value::Data { data, .. } => Ok(!data.holds_nothing()?),
+            Value::Alternatives(first, second) => {
+                Ok(first.data_present()? || second.data_present()?)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The value, or nothing where it is not known exactly: what is left of something not
+    /// known when a part of it was dropped.
+    pub fn unless_known(self) -> Value {
+        if self.is_known() {
+            self
+        } else {
+            self.or_nothing()
         }
     }
 
@@ -215,7 +189,9 @@ impl Value {
             }
             Value::Maybe(inside) => inside.has_more_than_functions(),
             Value::Pair(..) | Value::Box { .. } => Ok(true),
-            Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. } => Ok(false),
+            Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. } | Value::Some(_) => {
+                Ok(false)
+            }
         }
     }
 
@@ -227,37 +203,67 @@ impl Value {
         }
     }
 
-    /// What a function takes. For a function that may be nothing, that may be nothing too.
-    pub fn domain(&self) -> Value {
+    /// The functions among the alternatives of the value [23.6].
+    pub fn functions(&self) -> Vec<&Value> {
         match self {
-            Value::Closure(closure) => closure.domain.clone(),
-            Value::Cast { to, .. } => to.domain(),
-            Value::Arrow { from, .. } => from.as_ref().clone(),
             Value::Alternatives(first, second) => {
-                Value::Alternatives(Arc::new(first.domain()), Arc::new(second.domain()))
+                let mut functions = first.functions();
+                functions.extend(second.functions());
+                functions
             }
-            Value::Maybe(inside) => Value::Maybe(Arc::new(inside.domain())),
-            _ => Value::nothing(),
+            Value::Maybe(inside) => inside.functions(),
+            value if value.is_function() => vec![value],
+            _ => Vec::new(),
         }
     }
 
-    /// Some value of this type: its data no longer known exactly, its functions as they are
-    /// [28.1].
-    pub fn bounded(&self) -> Value {
-        crate::deep::deep(|| match self {
-            Value::Data { data, .. } => Value::within(data.clone()),
-            Value::Pair(first, second) => {
-                Value::Pair(Arc::new(first.bounded()), Arc::new(second.bounded()))
-            }
-            Value::Box { label, content } => Value::Box {
-                label: label.clone(),
-                content: Arc::new(content.bounded()),
-            },
+    /// The pairs and the boxes among the alternatives of the value [23.6].
+    pub fn records(&self) -> Vec<&Value> {
+        match self {
             Value::Alternatives(first, second) => {
-                Value::Alternatives(Arc::new(first.bounded()), Arc::new(second.bounded()))
+                let mut records = first.records();
+                records.extend(second.records());
+                records
             }
-            Value::Maybe(inside) => Value::Maybe(Arc::new(inside.bounded())),
-            Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. } => self.clone(),
+            Value::Maybe(inside) => inside.records(),
+            value @ (Value::Pair(..) | Value::Box { .. }) => vec![value],
+            _ => Vec::new(),
+        }
+    }
+
+    /// What a function takes. A restricted function takes what both the function and the type
+    /// take [22.3]. For a function that may be nothing, that may be nothing too.
+    pub fn domain(&self) -> Result<Value, DataError> {
+        crate::deep::deep(|| {
+            Ok(match self {
+                Value::Closure(closure) => closure.domain.clone(),
+                Value::Cast { function, to } => fit::narrowed(&function.domain()?, &to.domain()?)?,
+                Value::Arrow { from, .. } => from.as_ref().clone(),
+                Value::Some(of) => of.domain()?,
+                Value::Alternatives(first, second) => {
+                    Value::Alternatives(Arc::new(first.domain()?), Arc::new(second.domain()?))
+                }
+                Value::Maybe(inside) => Value::Maybe(Arc::new(inside.domain()?)),
+                _ => Value::nothing(),
+            })
+        })
+    }
+
+    /// Something of this type, not known further: for data, something within it; for a
+    /// function type, some function of that type; records and alternatives part by part
+    /// [23.5].
+    pub fn bounded(&self) -> Result<Value, DataError> {
+        crate::deep::deep(|| {
+            Ok(match self {
+                Value::Data { data, .. } => Value::within(data.clone()),
+                Value::Pair(first, second) => first.bounded()?.tuple(second.bounded()?)?,
+                Value::Box { label, content } => content.bounded()?.boxed(label.clone()),
+                Value::Alternatives(first, second) => first.bounded()?.sum(second.bounded()?),
+                Value::Maybe(inside) => inside.bounded()?.or_nothing(),
+                Value::Closure(_) | Value::Cast { .. } | Value::Arrow { .. } | Value::Some(_) => {
+                    Value::Some(Arc::new(self.clone()))
+                }
+            })
         })
     }
 
@@ -267,18 +273,5 @@ impl Value {
             Value::Maybe(_) => self,
             value => Value::Maybe(Arc::new(value)),
         }
-    }
-}
-
-impl Environment {
-    fn is_known(&self) -> bool {
-        let mut frame = self.0.as_ref();
-        while let Some(this) = frame {
-            if !this.value.is_known() {
-                return false;
-            }
-            frame = this.rest.0.as_ref();
-        }
-        true
     }
 }

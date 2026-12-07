@@ -2,7 +2,7 @@
 
 A term of nagelfluh means a set of flat tuples of atoms. Part I says what each former means and
 which laws hold. Part II says how a term is run, what a type error is, and why a check tells the
-truth about every run.
+truth about every run, and about whether its result exists.
 
 Every rule is a definition or a theorem of the Lean core in `model/Core`. A rule ends with the
 Lean names it is taken from, after a `·`; the Lean doc comment of each carries the rule's
@@ -381,6 +381,11 @@ Lean: `Fold.lean`
   a box of its tuples. Folding anything lands in such a `T` that holds every name and step.
   · `FoldClosed`, `fold_within_closed`
 - **[15.12]** `fold` is continuous in what it depends on. · `Cont_fold`
+- **[15.13]** While `a` is folded, `F` is given pieces: each box of a tuple of `a`, its content
+  folded. A fold of something is something, when `F` gives something for every piece it is
+  given that is something. · `foldGiven`, `fold_inhabited`
+- **[15.14]** Folding more with a bigger function gives it, for every piece, a piece that holds
+  it. · `foldGiven_mono`
 
 ## 16. Recursive types
 
@@ -507,15 +512,19 @@ Lean: `Evaluator.lean` for sections 21 to 24.
 Lean: `Evaluator.lean`
 
 - **[21.1]** The evaluator takes any data with an order (within), a least element (`!`), `&`,
-  `|`, a way to move levels, least fixed points, and `fold` on data together with what a fold
-  hands to its function; each grows with its arguments and commutes with moving levels.
-  · `Data`
+  `|`, with `&` distributing over `|`, a way to move levels, least fixed points, and `fold` on
+  data together with what a fold hands to its function, all of it and piece by piece; each
+  grows with its arguments and commutes with moving levels. A fold of something is something,
+  when its function gives something for every piece it is handed that is something
+  [15.13], [15.14]. · `Data`
 - **[21.2]** An operation on data is anything that grows with its two arguments. `,`, `&`,
   `|`, boxing and opening are operations. · `Op`
 - **[21.3]** `μ x. o x y` is an operation: a recursive type is data, and is what its
   description gives for it. · `Op.mu`, `Op.mu_fix`
 - **[21.4]** An operation moved `k` levels moves its arguments back, operates, and moves the
   result. · `Op.moved`
+- **[21.5]** An operation is total when it gives something whenever it is given something.
+  `,` and `|` are; `&` is not. · `Op.total`
 
 ## 22. Values
 
@@ -525,25 +534,32 @@ Lean: `Evaluator.lean`
   and its opening, an operation on data, `a | b`, `e :: T` with `T` on the level of `e`,
   `x = v; e`, `(x :: T) => e` with `T` on the level of `x`, `A -> B`, `f a`, `fold f a`, or a
   term moved `k` levels. · `Term`
-- **[22.2]** A value is data, marked known when it is exactly that data and otherwise some
-  value within it; a pair or a box that holds a function; alternatives `a | b`; a value "or
-  nothing"; the value of a lambda, with its domain, body and environment; a function
-  restricted to a type; or a type `A -> B`. An environment is pairs nested to the right.
-  · `Val`
+- **[22.2]** A value is data, marked known when it is exactly that data and otherwise
+  something within it; a pair or a box that holds a function; alternatives `a | b`; a value
+  "or nothing"; the value of a lambda, with its domain, body and environment; a function
+  restricted to a type; a type `A -> B`; or some function of a type, of which nothing is known
+  but the type. An environment is pairs nested to the right. · `Val`
 - **[22.3]** Every value can be used as a type. A function is a function type: it takes what
-  its domain takes, and the type of the result is what it gives. · `Val.isFun`, `Val.dom`
+  its domain takes, and the type of the result is what it gives. A restricted function takes
+  what both the function and the type take: the domain of the type, its data narrowed to the
+  data the function takes. · `Val.isFun`, `Val.dom`, `narrow`
 - **[22.4]** A value is known when every part of it is known exactly. "Or nothing" never is.
   · `Val.known`
 - **[22.5]** A value is absent when it is nothing, and present when it is certainly
-  something. · `Val.absent`, `Val.present`, `Val.nothing`
-- **[22.6]** The data in a value is all its alternatives that are data, and is known when each
-  of them is. · `Val.dpart`, `Val.dknown`
+  something. Data that is not known is something within its bound: it is present unless the
+  bound is `!`. What may be nothing is written "or nothing". · `Val.absent`, `Val.present`,
+  `Val.nothing`
+- **[22.6]** The data in a value is all its alternatives that are data. It is known when each
+  of them is, and certainly something when one of them is. · `Val.dpart`, `Val.dknown`,
+  `Val.dsome`
 - **[22.7]** `v` or nothing; of a value that is already "or nothing" it is the value. · `opt`
 - **[22.8]** A side of a pair, the content of a box and a variable of an environment are read
   through alternatives and through "or nothing"; where the value has no such part they are
   nothing. · `Val.fst`, `Val.snd`, `Val.unbox`, `lookup`
-- **[22.9]** An operation works on the data in its arguments; the result is known when both
-  are. · `primV`
+- **[22.9]** An operation works on the data in its arguments. The result is known when both
+  are. Else it is something within what the operation gives for the bounds, when the operation
+  is total [21.5] and both arguments are certainly something; else that, or nothing.
+  · `primV`
 - **[22.10]** A term and a value moved `k` levels have every constant and every operation in
   them moved. · `Term.shift`, `shiftV`
 - **[22.11]** A record is strict. The pair of two values is nothing when a side is nothing, as
@@ -555,16 +571,37 @@ Lean: `Evaluator.lean`
 Lean: `Evaluator.lean`
 
 - **[23.1]** `fit t v` is the part of the value `v` that fits the type `t`. Data meets the
-  data in `t`, known when both are. A pair meets a pair type side by side, a box a box type,
-  each strictly [22.11]: where a part does not fit, the record does not. A function `g` meets
-  a function type `t` as `g` restricted to `t`. Alternatives and "or nothing" are fitted part
-  by part. Anything else gives nothing. · `fit`, `fitPair`, `fitBox`, `fitFn`
+  data in `t`: known when both are; something, when all of it is within data that is known;
+  else it may be nothing. A pair meets a pair type side by side, a box a box type, each
+  strictly [22.11]: where a part does not fit, the record does not. A function `g` meets a
+  function type `t` as `g` restricted to `t` [23.4]. Alternatives and "or nothing" are fitted
+  part by part. Anything else gives nothing. · `fit`, `fitData`, `fitPair`, `fitBox`, `fitFn`
 - **[23.2]** `t` misses `v` when some part of `v` is not taken by `t`: data not within the
   data in `t`, a pair no pair type in `t` takes, a box no box type takes, a function where `t`
   has no function type. · `miss`, `missPair`, `missBox`, `missFn`
 - **[23.3]** Fitting `v` at `t` loses something when `t` misses `v`, or when `v` is something
-  and `t` is not known exactly. A fit against a type that is only bounded proves nothing.
-  · `Lost`
+  and `t` is not known exactly. A fit against a type that is only bounded proves nothing. A
+  value that loses something does not fit. · `Lost`, `Unfit.lost`
+- **[23.4]** A function restricted to a function type takes what both take [22.3], as a
+  function met with an arrow has its domain narrowed [14.12]. Where they take nothing in
+  common it is nothing, as an arrow from `!` holds no function [14.7]; where they certainly
+  take something it is the restricted function; else that, or nothing. · `mkCast`
+- **[23.5]** Something of a type, not known further: for data, something within it; for a
+  function type, some function of that type; pairs, boxes and alternatives part by part.
+  · `someOf`
+- **[23.6]** The functions, the pairs and the boxes in a value are those among its
+  alternatives; in a type, they are its function types, pair types and box types.
+  · `Val.fns`, `Val.pairs`, `Val.boxes`
+- **[23.7]** A value does not fit a type also when a pair in it fits no pair type of the type,
+  a side not fitting; when a box fits no box type; or when its functions fit no function type
+  of the type [23.8]. · `Unfit.pair`, `Unfit.box`, `Unfit.fn`, `UnfitPair`, `UnfitBox`
+- **[23.8]** A function type is a contract, settled where a function is fitted. The functions
+  in a value fit a function type when, restricted to it and given something it takes [23.5],
+  they take all of it together, alternatives taking what any of them takes; they drop
+  nothing; the type drops nothing as a function; and what each gives fits the type of the
+  result [25.11]. An `Int` function is not a `Num -> Num`, and neither is a function on
+  `Num` that gives a text. This asks more than [14.2], where a function has every arrow type
+  that bounds it. · `UnfitFn`
 
 ## 24. The rules
 
@@ -587,9 +624,11 @@ Lean: `Evaluator.lean`
 - **[24.10]** `A -> B` has the arrow of the results. · `Eval.arrow`
 - **[24.11]** `f a` has what the result of `f` gives applied to the result of `a`.
   · `Eval.app`
-- **[24.12]** `fold f a`: the function is asked about every piece of data, and the fold of
-  the data in `a` is computed from the answers. It is known when `a` and every answer are.
-  · `Eval.fold`, `foldV`, `allKnown`
+- **[24.12]** `fold f a`: the function is asked about every piece of data, and about something
+  within it, and the fold of the data in `a` is computed from the answers. It is known when
+  `a` and every answer are. Else it is something, when `a` is and the function gives something
+  for something within every piece it is handed that is something; else it may be nothing.
+  · `Eval.fold`, `foldV`, `allKnown`, `foldSome`
 - **[24.13]** A term moved `k` levels has its result moved `k` levels. · `Eval.moved`
 
 `f` applied to `a`:
@@ -602,11 +641,13 @@ Lean: `Evaluator.lean`
 
 A function on a parameter that fits its domain:
 
-- **[24.17]** Given nothing, a function gives nothing. · `Run.clo_none`, `Run.arrow_none`
+- **[24.17]** Given nothing, a function gives nothing. · `Run.clo_none`, `Run.arrow_none`,
+  `Run.some_none`
 - **[24.18]** The value of a lambda runs its body with the parameter in front of its
   environment. · `Run.clo`
 - **[24.19]** `A -> B` gives `B` whatever it is given. · `Run.arrow`
-- **[24.20]** Given a parameter that may be nothing, the result may be nothing.
+- **[24.20]** Given a parameter that may be nothing, the result may be nothing. The body of
+  a lambda runs on the parameter as what it is when it is something: it runs only then.
   · `Run.clo_maybe`, `Run.arrow_maybe`
 - **[24.21]** A restricted function is applied, its type is asked for the type of the result,
   and the result is fitted to that. · `Run.cast`
@@ -614,6 +655,8 @@ A function on a parameter that fits its domain:
 - **[24.23]** A function type gives the type of the result for a parameter: `A -> B` gives
   `B`, also for a parameter that may be nothing; any other function gives what it gives.
   · `Res.arrow`, `Res.other`
+- **[24.24]** Some function of a type, given something, gives something of the type its type
+  gives for it, or nothing. · `Run.some`
 
 ## 25. A type error
 
@@ -627,7 +670,7 @@ A type error is a drop: the run meets a value where it does not fit, and drops t
   opened. · `Drops.fst`, `Drops.snd`, `Drops.unbox`, `Val.lostPair`, `Val.lostBox`
 - **[25.3]** An operation on data is given something that is not data. · `Drops.prim_left`,
   `Drops.prim_right`, `Val.lostData`
-- **[25.4]** In `e :: T` the fit loses something. · `Drops.ascribe`
+- **[25.4]** In `e :: T` the value does not fit the type. · `Drops.ascribe`
 - **[25.5]** The body of a definition drops something. · `Drops.define`
 - **[25.6]** Something that is not a function is applied to something. · `Drops.app_fun`,
   `Val.lostFun`
@@ -640,17 +683,21 @@ A type error is a drop: the run meets a value where it does not fit, and drops t
   · `DropsRun.clo`
 - **[25.10]** A restricted function does not take all that its type lets through; or the
   function, or its type as a function, drops something. · `DropsRun.cast_arg`,
-  `DropsRun.cast_fun`, `DropsRun.cast_type`
-- **[25.11]** The result of a restricted function does not fit the result type.
-  · `DropsRun.cast_result`
+  `DropsRun.cast_fun`, `DropsRun.cast_type`, `DropsRun.some_type`
+- **[25.11]** The result of a restricted function does not fit the type of the result. This
+  is settled where the function is fitted when the type of the result is known there, and at
+  the call when it depends on the argument. · `DropsRun.cast_result`, `UnfitFn.gives`
 - **[25.12]** Something that is not data is folded, or the fold is given something that is not
   a function. · `Drops.fold_value`, `Drops.fold_fun`
 - **[25.13]** What the function is given during the fold does not fit its domain.
   · `Drops.fold_needs`, `needsV`
 - **[25.14]** The function of a fold drops something on data of its own domain, or gives
   something that is not data for it. · `Drops.fold_handler`, `Drops.fold_result`
-- **[25.15]** Data given to a function that wants other data is dropped; the identity on a
-  type, given data of that type, drops nothing. · `wrong_data_drops`, `identity_keeps`
+- **[25.15]** Data given to a function that wants other data is dropped; a function that
+  takes less than a function type asks, or whose result is not of the type it gives, is
+  dropped where it is given, before it is called; the identity on a type, given data of that
+  type, drops nothing. · `wrong_data_drops`, `narrow_function_drops`, `wrong_result_drops`,
+  `identity_keeps`
 
 ## 26. Levels in a run
 
@@ -674,14 +721,16 @@ to it, and is never passed on whole.
 
 Lean: `Check.lean`
 
-A check is a run in which some inputs are not known exactly: an input of type `T` is "some
-value within `T`".
+A check is a run in which some inputs are not known exactly: an input of type `T` is
+"something within `T`", or, where it may be missing, "something within `T`, or nothing".
 
-- **[28.1]** `V` bounds `v`: data is bounded by bigger data, and by data marked known only by
-  itself; pairs, boxes, alternatives and functions part by part, the value of a lambda by the
-  same body in a bounding environment; nothing by anything that may be nothing. · `Below`
-- **[28.2]** A value within a type is bounded by "some value within that type".
-  · `below_type`
+- **[28.1]** `V` bounds `v`: data is bounded by bigger data, by data marked known only by
+  itself, and nothing by data only when that is `!`; pairs, boxes, alternatives and functions
+  part by part, the value of a lambda by the same body in a bounding environment; nothing by
+  anything that may be nothing. · `Below`
+- **[28.2]** A value within a type that is something is bounded by "something within that
+  type"; any value within it, nothing too, by "something within that type, or nothing".
+  · `below_type`, `below_type_maybe`
 - **[28.3]** In a bounding environment, the result bounds the result. · `Eval.bounded`,
   `check_result`, `check_result_within`
 - **[28.4]** A fit that loses something in the run loses something in the check.
@@ -691,13 +740,116 @@ value within `T`".
 - **[28.6]** Checking one level up: if the term one level up, in an environment that bounds
   the values one level up, drops nothing, the term drops nothing; and its result bounds the
   lift of the result. · `check_one_level_up`, `check_one_level_up_result`
-- **[28.7]** The identity on `T`, given "some value within `T`", drops nothing; so it drops
-  nothing on any value within `T`. · `identity_checks`, `identity_runs`
+- **[28.7]** The identity on `T`, given "something within `T`", drops nothing; so it drops
+  nothing on any value within `T` that is something. · `identity_checks`, `identity_runs`
+- **[28.8]** A result that is certainly something in the check is something in the run.
+  · `check_present`
+- **[28.9]** A function type is settled where a function is fitted [23.8]. A function that
+  fits a function type whose domain is data takes every argument within that domain; and
+  restricted to the type it drops nothing on any of them, its result fitting the type of the
+  result when that type is known at the fit. · `fit_settles_argument`, `fit_settles`
+- **[28.10]** A result type may depend on the argument: `(x :: A) -> R x`, with `R` an
+  operation on data, is a relation between the argument and the result, as a type. What it
+  gives for something within `A` is not known where a function is fitted, so a function that
+  drops nothing fits it there, and the result is settled at the call: given `d`, a function
+  whose result is `c` drops something exactly when `c` is not within `R d`.
+  · `relation_fits`, `relation_at_call`
+
+## 29. Nothing comes from nowhere
+
+Lean: `Nothing.lean`
+
+- **[29.1]** A value is whole when it is certainly something: data that is not `!`, a pair of
+  whole sides, a box of something whole, alternatives one of which is whole, a function.
+  What may be nothing is not. · `Val.whole`
+- **[29.2]** A value is proper when what it holds is something where the rules rely on it:
+  the sides of a pair, what a box holds, the function a restricted function restricts, what a
+  function type gives. · `Val.proper`
+- **[29.3]** What bounds a value and is whole shows the value whole. · `Below.whole`
+- **[29.4]** An argument reaches a function in a value when the part of it that fits the
+  domain of that function is not nothing. · `Fed`
+- **[29.5]** A fit is void when the value is whole, nothing is lost, and what comes out is not
+  whole. · `Void`
+- **[29.6]** A whole argument that fits what the functions in a whole value take together
+  reaches one of them, unless that fit is void. This is where `&` distributes over `|`.
+  · `fed_or_void`
+- **[29.7]** A run has a source of nothing when: a variable holds what is not whole and
+  proper, an input; `!` is written; an operation or a fold gives nothing, or may; a fit is
+  void, in `e :: T`, of an argument, or of the result of a restricted function; and, in a
+  check only, a function is given a parameter that may be nothing, a function that may be
+  nothing is reached, or some function known only by its type is applied. · `Source`
+- **[29.8]** Nothing comes from nowhere: a result that is not whole comes from a drop, which
+  is a type error, or from a source of nothing. · `nothing_has_a_source`
+- **[29.9]** A check whose result is whole shows that every run it stands for has a whole
+  result. So a check that drops nothing and has no source of nothing proves, for every such
+  run, that it drops nothing and that its result exists. · `check_whole`, `check_proves`
+- **[29.10]** A fold of something is something, when the function gives something for
+  something within every piece it is handed. Such a fold is no source of nothing, in a run
+  and in a check, so a check shows the result of a loop of unknown length to exist.
+  · `fold_something`
+- **[29.11]** A fit is void only where a function, somewhere in the value, meets a function
+  type with which it does not certainly share an argument [23.4]: in a run, one with which
+  it shares none. · `void_apart`, `apart`, `apartFn`, `apartPair`, `apartBox`
+
+## 30. The sets of tuples are data
+
+Lean: `Sets.lean`
+
+- **[30.1]** A value moved `k` levels is its tuples moved `k` levels; `lift` is moving by one.
+  · `moved`
+- **[30.2]** A fold with any function from values to values: a box is folded inside and then
+  given to the function. The pieces it is given, and all it is given. · `foldAtomW`,
+  `foldTupleW`, `foldWith`, `givenWith`, `needsWith`
+- **[30.3]** The laws of data ask nothing of the function of a fold, so it is closed first:
+  all it gives for a part of what it is handed. A function that gives more for more is closed
+  already, and with what a function value gives, this fold is `fold` [15.1]. · `up`,
+  `up_of_mono`, `foldWith_app`, `foldWith_up_app`
+- **[30.4]** The sets of tuples, with `within`, `!`, `&`, `|`, moving levels, `μ` and this
+  fold, keep every law of [21.1]. So what is proved of the evaluator in sections 22 to 29 is
+  proved of them. · `setsAreData`
+- **[30.5]** `,`, `&`, `|` and boxing are operations on them [21.2]; `,`, `|` and boxing give
+  something for something [21.5]. · `tupleOp`, `meetOp`, `sumOp`, `boxOp`, `tupleOp_total`,
+  `sumOp_total`, `boxOp_total`
+
+## 31. A run gives the term's meaning
+
+Lean: `Known.lean`, `Meaning.lean`
+
+- **[31.1]** What is known is nothing or certainly something. What a known function takes is
+  known, and what is known, fitted at a known type, is known. · `known_settled`, `dom_known`,
+  `fit_known`
+- **[31.2]** Known in, known out: in an environment that is known, the result is known.
+  "Something within" and "or nothing" come into a run only through its inputs. · `Eval.known`
+- **[31.3]** A first-order term of the evaluator, and the term [20.1] it stands for: a
+  variable, a constant that is data, `,`, `&`, `|` and boxing of such terms, `e :: T`,
+  `x = v; e`, a lambda and `A -> B` whose domain is a data term, `f a`, `fold f a`, and a data
+  term moved some levels. Every parameter holds data. · `Tr`, `DataTm`
+- **[31.4]** What a value of a run means, with the sets of tuples as data [30.4]: data means
+  itself; alternatives mean the sum; a closure means the lambda [12.1] of its domain and its
+  body; `A -> B` means the arrow [14.1]; a function restricted to a type means the lambda on
+  what both take, giving what both give. · `Means`, `Fn`, `MeansEnv`
+- **[31.5]** Fitting is sharing: a value fitted at a type means `V & T`. A function and a
+  function type that take nothing in common fit to nothing, as their meanings share nothing.
+  · `means_fit`
+- **[31.6]** A run that drops nothing gives what the term means: with the environment meaning
+  `ρ'`, the result of `e` means the value [20.1] of the term `e` stands for in `ρ'`. Applying
+  a function is `F X` [12.2], a restricted function gives what the function and the type
+  both give [14.10]. · `Eval.means`, `Apply.means`, `Run.means`, `Res.means`
+- **[31.7]** The fold of a run is the `fold` [15.1] of what the function and the value mean:
+  on all the function is handed, its answers in the run are what it means, applied.
+  · `means_fold`
+- **[31.8]** So a first-order program that drops nothing has, as its result, the set of
+  tuples it means. · `run_gives_meaning`, `data_run_gives_meaning`
 
 ## Not shown
 
-- That the sets of Part I, with their `&`, `|`, `lift`, `μ` and `fold`, are data in the sense
-  of [21.1].
-- That the result of a run [24] is the meaning of the term [20.1].
+- [31.6] beyond first-order programs: for a function given to a function, and for the
+  record formers of the evaluator [22.11], which [20.1] does not have. There the two differ:
+  a function that answers nothing means `!` [12.1], and to a run it is something [22.5]. So
+  a record of such a function is `!` in what the term means and a record in the run.
 - That a recursive type is recognised by a machine [18].
-- [28.5] for an input that is a function known only by its type.
+- [28.9] for a parameter that is a function: that a function fitted where its type's domain
+  holds functions drops nothing on every function of that domain. The fit is settled by
+  running it on some function of that type [23.8]; that this stands for every function of the
+  type is not shown, and neither is [28.5] for an input that is a function known only by its
+  type.

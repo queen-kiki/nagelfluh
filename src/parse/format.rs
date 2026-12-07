@@ -432,6 +432,7 @@ impl<'s> Printer<'s> {
         cat(docs)
     }
 
+    /// One term laid out. Over 60 lines: one arm per construct of the syntax.
     fn term(&mut self, ast: &Ast, at: At) -> Doc {
         if needs_parentheses(ast, at) {
             let inside = self.body(ast, At::TOP);

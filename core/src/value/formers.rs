@@ -153,6 +153,7 @@ impl Value {
                     from: moved(from),
                     to: moved(to),
                 },
+                Value::Some(of) => Value::Some(moved(of)),
             }
         })
     }

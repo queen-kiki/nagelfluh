@@ -15,6 +15,10 @@ import Core.Evaluator
 import Core.EvaluatorLevel
 import Core.EvaluatorEnds
 import Core.Check
+import Core.Nothing
+import Core.Sets
+import Core.Known
+import Core.Meaning
 
 /-!
 # The nagelfluh core
@@ -42,6 +46,10 @@ other.
 | `EvaluatorLevel` | in it, moving levels changes no run and moves no drop |
 | `EvaluatorEnds` | in it, every run ends with one result |
 | `Check` | a check without a drop means a run without a drop |
+| `Nothing` | nothing comes from nowhere: a result that is not something has a drop or a source |
+| `Sets` | the sets of tuples are data: they keep the laws the evaluator asks of data |
+| `Known` | a run on known values gives known values |
+| `Meaning` | a run that drops nothing gives what the term means, for first-order programs |
 
 Build with `lake build`.
 -/

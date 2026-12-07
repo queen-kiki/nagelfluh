@@ -103,6 +103,11 @@ impl Writer {
         let mut parts: Vec<String> = match leaves.described() {
             Described::Leaves(leaves) => leaves.iter().map(leaf_text).collect(),
             Described::Kinds(kinds, level) => base_types(&kinds, level),
+            Described::Between {
+                after,
+                before,
+                level,
+            } => vec![between_text(after, before, level)],
             Described::Every => vec!["Leaf".into()],
             Described::Other => vec!["<leaves>".into()],
         };
@@ -162,6 +167,19 @@ fn leaf_text(leaf: &Leaf) -> String {
     } else {
         format!("{token}@{}", leaf.level)
     }
+}
+
+/// The numbers after a number, before a number, or both: `above 3`, `above 3 & below 5`.
+fn between_text(after: Option<f64>, before: Option<f64>, level: Level) -> String {
+    let bound = |word: &str, bound: f64| {
+        // `-0` is `0`.
+        let leaf = Leaf::new(Token::number(bound + 0.0), level);
+        format!("{word} {}", leaf_text(&leaf))
+    };
+    let after = after.map(|after| bound("above", after));
+    let before = before.map(|before| bound("below", before));
+    let both: Vec<String> = after.into_iter().chain(before).collect();
+    both.join(" & ")
 }
 
 /// The base types that hold the leaves of `kinds` on `level`, by name: `Num` for every number,

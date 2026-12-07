@@ -71,6 +71,12 @@ dot = math.dot;
 // Unit vector in the direction of `v`.
 normalize = v => v / math.length v;
 
+// The numbers larger than `x`, as data: `(x :: Num) -> above x` is the type of the functions
+// that give more than they are given.
+above = math.above;
+// The numbers smaller than `x`.
+below = math.below;
+
 provide (
     Vec2: Vec2,
     Vec3: Vec3,
@@ -102,5 +108,7 @@ provide (
     smoothstep: smoothstep,
     length: length,
     dot: dot,
-    normalize: normalize
+    normalize: normalize,
+    above: above,
+    below: below
 )

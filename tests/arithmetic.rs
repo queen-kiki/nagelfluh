@@ -25,11 +25,12 @@ fn the_operators_compute_on_numbers() {
         ("1 / 4", "0.25"),
         ("-(1 + 2)", "-3"),
         ("(1 | 2) + 10", "11 | 12"),
-        ("! + 1", "!"),
     ];
     for (source, value) in cases {
         assert_eq!(value_of(source), (value.to_owned(), vec![]), "{source}");
     }
+    // `!` is failure, wherever it is written.
+    assert_eq!(value_of("! + 1"), ("!".into(), vec![FindingKind::Nothing]));
 }
 
 /// A vector is two to four numbers; an operator works component by component, a scalar for

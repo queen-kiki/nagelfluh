@@ -1,6 +1,7 @@
-//! Findings: what a run or a check says about a program. A finding is a drop [25.1] to [25.14]:
-//! somewhere a value met a type it does not fit and the part that did not fit was dropped. The
-//! core only records them; saying them in words is for whoever shows them.
+//! Findings: what a run or a check says about a program. A finding is a drop [25.1] to [25.14],
+//! where a value met a type it does not fit and the part that did not fit was dropped, or a
+//! value that is nothing or cannot be shown to be something. The core only records them;
+//! saying them in words is for whoever shows them.
 
 use crate::{program::Place, value::Value};
 
@@ -21,8 +22,8 @@ pub enum FindingKind {
     NoSuchBox,
     /// A position is read past the end of a tuple.
     PastTheEnd,
-    /// The fold of a recursive type did not settle, so its result is only known to be data.
-    FoldNotSettled,
+    /// A value is nothing, or cannot be shown to be something: `!` is failure.
+    Nothing,
 }
 
 /// What did not fit, and the type it was fitted to.

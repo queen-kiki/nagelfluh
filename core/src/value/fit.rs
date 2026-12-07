@@ -1,29 +1,23 @@
-//! Fitting [23.1], [23.3]: the part of a value that fits a type, and whether fitting
-//! loses something. Data meets the data in the type; a pair meets a pair type side by side, a
-//! box a box type; a function meets a function type as the function restricted to it;
-//! alternatives and "or nothing" are fitted part by part; anything else gives nothing.
+//! Fitting [23.1] to [23.4]: the part of a value that fits a type, and whether fitting loses
+//! something. Data meets the data in the type; a pair meets a pair type side by side, a box a
+//! box type; a function meets `A -> B` as itself, tested where it is fitted, and a function
+//! type whose result depends on the argument as the function restricted to it, which takes what
+//! both take; alternatives and "or nothing" are fitted part by part; anything else gives
+//! nothing. Whether a function keeps the contract of a function type needs a run, and is
+//! `run/contract.rs`.
 
 use std::sync::Arc;
 
 use super::Value;
-use crate::{data::DataError, deep::deep};
+use crate::{
+    data::{Data, DataError},
+    deep::deep,
+};
 
 /// The part of `value` that fits the type `to`.
 pub fn fit(to: &Value, value: &Value) -> Result<Value, DataError> {
     deep(|| match value {
-        Value::Data { data, known } => {
-            let takes = to.data_part();
-            // What is within the type meets it as itself.
-            let kept = if data.within(&takes)? {
-                data.clone()
-            } else {
-                data.meet(&takes)?
-            };
-            Ok(Value::Data {
-                data: kept,
-                known: *known && to.data_known(),
-            })
-        }
+        Value::Data { data, known } => fit_data(to, data, *known),
         Value::Alternatives(first, second) => Ok(Value::Alternatives(
             Arc::new(fit(to, first)?),
             Arc::new(fit(to, second)?),
@@ -33,7 +27,43 @@ pub fn fit(to: &Value, value: &Value) -> Result<Value, DataError> {
         | Value::Box { .. }
         | Value::Closure(_)
         | Value::Cast { .. }
-        | Value::Arrow { .. } => fit_whole(to, value),
+        | Value::Arrow { .. }
+        | Value::Some(_) => fit_whole(to, value),
+    })
+}
+
+/// Data fitted at the type `to`: what it shares with the data in `to`. Known when both are;
+/// something, when all of it is within data that is known; else it may be nothing [23.1].
+fn fit_data(to: &Value, data: &Data, known: bool) -> Result<Value, DataError> {
+    let takes = to.data_part();
+    let all_taken = data.within(&takes)?;
+    // What is within the type meets it as itself.
+    let kept = if all_taken {
+        data.clone()
+    } else {
+        data.meet(&takes)?
+    };
+    if known && to.data_known() {
+        return Ok(Value::known(kept));
+    }
+    let something = Value::within(kept);
+    Ok(if to.data_known() && all_taken {
+        something
+    } else {
+        something.or_nothing()
+    })
+}
+
+/// The type `of` narrowed to the data that `takes` takes [22.3].
+pub(super) fn narrowed(takes: &Value, of: &Value) -> Result<Value, DataError> {
+    Ok(match of {
+        Value::Data { data, known } => fit_data(takes, data, *known)?,
+        Value::Alternatives(first, second) => Value::Alternatives(
+            Arc::new(narrowed(takes, first)?),
+            Arc::new(narrowed(takes, second)?),
+        ),
+        Value::Maybe(inside) => narrowed(takes, inside)?.or_nothing(),
+        other => other.clone(),
     })
 }
 
@@ -57,23 +87,44 @@ fn fit_whole(to: &Value, value: &Value) -> Result<Value, DataError> {
             Value::Box { label, content },
         ) if wanted == label => Ok(fit(inside, content)?.boxed(label.clone())),
         (function_type, function) if function_type.is_function() && function.is_function() => {
-            Ok(Value::Cast {
-                function: Arc::new(function.clone()),
-                to: Arc::new(function_type.clone()),
-            })
+            restricted(function, function_type)
         }
         _ => Ok(Value::nothing()),
     }
 }
 
+/// A function fitted at a function type: at `A -> B` the function as it is, at any other
+/// function type the function restricted to it. Nothing when they take nothing in common; that
+/// when they certainly take something; else that, or nothing.
+fn restricted(function: &Value, to: &Value) -> Result<Value, DataError> {
+    let restricted = Value::Cast {
+        function: Arc::new(function.clone()),
+        to: Arc::new(to.clone()),
+    };
+    let takes = restricted.domain()?;
+    // At `A -> B` the function is tested and stays as it is. A type whose result depends on
+    // the argument stays with it: that can only be settled at each call.
+    let kept = match to {
+        Value::Arrow { .. } => function.clone(),
+        _ => restricted,
+    };
+    Ok(if takes.is_absent()? {
+        Value::nothing()
+    } else if takes.is_present()? {
+        kept
+    } else {
+        kept.or_nothing()
+    })
+}
+
 /// Whether fitting `value` at `to` loses something: a part of the value is not taken, or the
 /// type is not known exactly and the value is something. A fit against a type that is only
-/// bounded proves nothing.
+/// bounded proves nothing [23.3].
 pub fn lost(to: &Value, value: &Value) -> Result<bool, DataError> {
     Ok(misses(to, value)? || (!to.is_known() && !value.is_absent()?))
 }
 
-/// Whether some part of `value` is not taken by the type `to`.
+/// Whether some part of `value` is not taken by the type `to` [23.2].
 fn misses(to: &Value, value: &Value) -> Result<bool, DataError> {
     deep(|| match value {
         Value::Data { data, .. } => Ok(!data.within(&to.data_part())?),
@@ -83,7 +134,8 @@ fn misses(to: &Value, value: &Value) -> Result<bool, DataError> {
         | Value::Box { .. }
         | Value::Closure(_)
         | Value::Cast { .. }
-        | Value::Arrow { .. } => misses_whole(to, value),
+        | Value::Arrow { .. }
+        | Value::Some(_) => misses_whole(to, value),
     })
 }
 

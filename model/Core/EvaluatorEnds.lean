@@ -60,6 +60,7 @@ theorem Cl.opt {C : Val D → Prop} {v : Val D} (h : Cl C v) : Cl C (opt v) := b
   | clo d e ρ => exact Cl.maybe h
   | cast g t => exact Cl.maybe h
   | arrow a b => exact Cl.maybe h
+  | some t => exact Cl.maybe h
 
 theorem Cl.mono {C C' : Val D → Prop} (hC : ∀ v, C v → C' v) {v : Val D} (h : Cl C v) :
     Cl C' v := by
@@ -101,6 +102,11 @@ inductive Good : Val D → (Val D → Prop) → Prop
       Good f (Cl fun w => ∃ g, w = .cast g f ∧
         ∀ b, PA b → (∃ r, Apply g b r) ∧ ∀ r s, Apply g b r → Res f b s → PB b s (fit s r))
 
+theorem Good.congr {v : Val D} {P P' : Val D → Prop} (h : Good v P) (e : ∀ w, P w ↔ P' w) :
+    Good v P' := by
+  have : P = P' := funext fun w => propext (e w)
+  rw [← this]; exact h
+
 /-- `v` is a good value. -/
 def IsGood (v : Val D) : Prop := ∃ P, Good v P
 
@@ -116,6 +122,12 @@ theorem members_alt {t : Val D} {P : Val D → Prop} (h : Good t P) {a b : Val D
 theorem members_opt {t : Val D} {P : Val D → Prop} (h : Good t P) {a : Val D} (ha : P a) :
     P (opt a) := by
   cases h <;> exact Cl.opt ha
+
+/-- Data fitted at any type is a member of every type. -/
+theorem members_fitData {t : Val D} {P : Val D → Prop} (h : Good t P) (σ : Val D) (d : D)
+    (k : Bool) : P (fitData σ d k) :=
+  fitData_cases σ d k P (fun _ _ => members_data h _ _)
+    (fun _ => members_opt h (members_data h _ false))
 
 /-- The parts of a good function. -/
 theorem good_fn_inv {w : Val D} {Qw : Val D → Prop} (h : Good w Qw) (hf : w.isFun = true) :
@@ -142,7 +154,7 @@ theorem fitBox_fun {f : Val D} (hf : f.isFun = true) (fa : Val D → Val D) :
     fitBox f fa = .nothing := by
   cases f <;> first | rfl | simp [Val.isFun] at hf
 
-theorem fitFn_fun {f : Val D} (hf : f.isFun = true) (g : Val D) : fitFn g f = .cast g f := by
+theorem fitFn_fun {f : Val D} (hf : f.isFun = true) (g : Val D) : fitFn g f = mkCast g f := by
   cases f <;> first | rfl | simp [Val.isFun] at hf
 
 theorem fit_fun {f : Val D} (hf : f.isFun = true) (t : Val D) : fit t f = fitFn f t := by
@@ -191,12 +203,15 @@ theorem fitFn_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) (g : Val D
   | box h₁ => exact Cl.data _ _
   | alt h₁ h₂ ih₁ ih₂ => exact Cl.alt (Cl.base (Or.inl ih₁)) (Cl.base (Or.inr ih₂))
   | maybe h₁ ih => exact Cl.opt (Cl.base ih)
-  | fn hf hdom tot ty _ _ => rw [fitFn_fun hf]; exact hg (Good.fn hf hdom tot ty) hf
+  | fn hf hdom tot ty _ _ =>
+    rw [fitFn_fun hf]
+    have hm := hg (Good.fn hf hdom tot ty) hf
+    exact mkCast_cases g _ _ (Cl.data _ _) hm (Cl.maybe hm)
 
 /-- To show every `Cl C` fitted at `τ` a member: show it of what is in `C`. -/
 theorem fit_cl {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {C : Val D → Prop}
     (hC : ∀ b, C b → Q (fit τ b)) : ∀ b, Cl C b → Q (fit τ b) :=
-  Cl.all (X := fun b => Q (fit τ b)) (fun _ _ => members_data hτ _ _)
+  Cl.all (X := fun b => Q (fit τ b)) (fun _ _ => members_fitData hτ _ _ _)
     (fun _ _ ha hb => members_alt hτ ha hb) (fun _ ha => members_opt hτ ha) hC
 
 /-- To show something of every member of a good type: show it of data, of pairs and boxes of
@@ -231,31 +246,132 @@ theorem members_cases {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {X : V
     rintro _ ⟨g, rfl, hg⟩
     exact hfn hf hdom tot ty g hg
 
-/-- `members_cases` for "fitted at `σ` it is a member of `σ`". -/
-theorem back {σ : Val D} {P : Val D → Prop} (hσ : Good σ P) {τ : Val D} {Q : Val D → Prop}
-    (hτ : Good τ Q)
+/-- `members_cases` for "fitted at `σ'` it is a member of `σ`". -/
+theorem back {σ : Val D} {P : Val D → Prop} (hσ : Good σ P) (σ' : Val D) {τ : Val D}
+    {Q : Val D → Prop} (hτ : Good τ Q)
     (hpair : ∀ {τ₁ τ₂ : Val D} {Q₁ Q₂ : Val D → Prop}, Good τ₁ Q₁ → Good τ₂ Q₂ →
-      ∀ x y, Q₁ x → Q₂ y → P (fit σ (.pair x y)))
-    (hbox : ∀ {τ₁ : Val D} {Q₁ : Val D → Prop}, Good τ₁ Q₁ → ∀ x, Q₁ x → P (fit σ (.box x)))
+      ∀ x y, Q₁ x → Q₂ y → P (fit σ' (.pair x y)))
+    (hbox : ∀ {τ₁ : Val D} {Q₁ : Val D → Prop}, Good τ₁ Q₁ → ∀ x, Q₁ x → P (fit σ' (.box x)))
     (hfn : ∀ {w : Val D} {PA : Val D → Prop} {PB : Val D → Val D → Val D → Prop},
       w.isFun = true → Good w.dom PA → (∀ p, PA p → ∃ s, Res w p s) →
       (∀ p s, PA p → Res w p s → Good s (PB p s)) → ∀ g,
       (∀ b, PA b → (∃ r, Apply g b r) ∧ ∀ r s, Apply g b r → Res w b s → PB b s (fit s r)) →
-      P (fit σ (.cast g w))) :
-    ∀ b, Q b → P (fit σ b) :=
-  members_cases hτ (X := fun b => P (fit σ b)) (fun _ _ => members_data hσ _ _)
+      P (fit σ' (.cast g w))) :
+    ∀ b, Q b → P (fit σ' b) :=
+  members_cases hτ (X := fun b => P (fit σ' b)) (fun _ _ => members_fitData hσ _ _ _)
     (fun _ _ ha hb => members_alt hσ ha hb) (fun _ ha => members_opt hσ ha) hpair hbox hfn
+
+/-! ## Narrowed types -/
+
+theorem opt_forms (v : Val D) : (∃ a, v = .maybe a ∧ opt v = v) ∨ opt v = .maybe v := by
+  cases v <;> first | exact Or.inr rfl | exact Or.inl ⟨_, rfl, rfl⟩
+
+theorem narrow_fun {f : Val D} (hf : f.isFun = true) (G : Val D) : narrow G f = f := by
+  cases f <;> first | rfl | simp [Val.isFun] at hf
+
+theorem cl_cl {C : Val D → Prop} (w : Val D) : Cl (Cl C) w ↔ Cl C w :=
+  ⟨Cl.all (fun d k => Cl.data d k) (fun _ _ => Cl.alt) (fun _ => Cl.maybe) (fun _ h => h) w,
+    Cl.base⟩
+
+theorem members_maybe {t : Val D} {P : Val D → Prop} (h : Good t P) {a : Val D} (ha : P a) :
+    P (.maybe a) := by
+  cases h <;> exact Cl.maybe ha
+
+/-- The members of a good type are closed under data, alternatives and "or nothing". -/
+theorem good_closed {t : Val D} {P : Val D → Prop} (h : Good t P) (w : Val D) : Cl P w ↔ P w :=
+  ⟨Cl.all (fun _ _ => members_data h _ _) (fun _ _ => members_alt h)
+    (fun _ => members_maybe h) (fun _ h => h) w, Cl.base⟩
+
+/-- A good type narrowed is a good type with the same members. -/
+theorem good_narrow {t : Val D} {P : Val D → Prop} (h : Good t P) (G : Val D) :
+    Good (narrow G t) P := by
+  induction h with
+  | data d k =>
+    show Good (fitData G d k) _
+    exact fitData_cases G d k (fun v => Good v (Cl fun _ => False)) (fun m k' => Good.data m k')
+      (fun m => (Good.maybe (Good.data m false)).congr cl_cl)
+  | pair h₁ h₂ _ _ => exact Good.pair h₁ h₂
+  | box h₁ _ => exact Good.box h₁
+  | alt _ _ ih₁ ih₂ => exact Good.alt ih₁ ih₂
+  | @maybe σ P h₁ ih =>
+    show Good (opt (narrow G σ)) (Cl P)
+    rcases opt_forms (narrow G σ) with ⟨a, _, e'⟩ | e
+    · rw [e']; exact ih.congr (fun w => (good_closed ih w).symm)
+    · rw [e]; exact Good.maybe ih
+  | fn hf hdom tot ty _ _ => rw [narrow_fun hf]; exact Good.fn hf hdom tot ty
+
+/-- A type of data, or of data or nothing. -/
+def DataLike (σ : Val D) : Prop := (∃ d k, σ = .data d k) ∨ ∃ d k, σ = .maybe (.data d k)
+
+/-- Anything fitted at a type of data is data, alternatives of data, or that or nothing. -/
+theorem fit_dataLike {σ : Val D} (h : DataLike σ) : ∀ b : Val D, Cl (fun _ => False) (fit σ b)
+  | .data d k => fitData_cases σ d k _ (fun _ _ => Cl.data _ _) (fun _ => Cl.maybe (Cl.data _ _))
+  | .alt a b => Cl.alt (fit_dataLike h a) (fit_dataLike h b)
+  | .maybe a => Cl.opt (fit_dataLike h a)
+  | .pair a b => by
+    rcases h with ⟨d, k, rfl⟩ | ⟨d, k, rfl⟩
+    · exact Cl.data _ _
+    · exact Cl.maybe (Cl.data _ _)
+  | .box a => by
+    rcases h with ⟨d, k, rfl⟩ | ⟨d, k, rfl⟩
+    · exact Cl.data _ _
+    · exact Cl.maybe (Cl.data _ _)
+  | .clo d e ρ => by
+    rcases h with ⟨d, k, rfl⟩ | ⟨d, k, rfl⟩
+    · exact Cl.data _ _
+    · exact Cl.maybe (Cl.data _ _)
+  | .cast g t => by
+    rcases h with ⟨d, k, rfl⟩ | ⟨d, k, rfl⟩
+    · exact Cl.data _ _
+    · exact Cl.maybe (Cl.data _ _)
+  | .arrow a b => by
+    rcases h with ⟨d, k, rfl⟩ | ⟨d, k, rfl⟩
+    · exact Cl.data _ _
+    · exact Cl.maybe (Cl.data _ _)
+  | .some t => by
+    rcases h with ⟨d, k, rfl⟩ | ⟨d, k, rfl⟩
+    · exact Cl.data _ _
+    · exact Cl.maybe (Cl.data _ _)
+
+/-- `σ'` is `σ`, or `σ` narrowed. -/
+def Nar (σ σ' : Val D) : Prop := σ' = σ ∨ ∃ G, σ' = narrow G σ
+
+theorem nar_data {d : D} {k : Bool} {σ' : Val D} (h : Nar (.data d k) σ') : DataLike σ' := by
+  rcases h with rfl | ⟨G, rfl⟩
+  · exact Or.inl ⟨_, _, rfl⟩
+  · show DataLike (fitData G d k)
+    exact fitData_cases G d k DataLike (fun _ _ => Or.inl ⟨_, _, rfl⟩)
+      (fun _ => Or.inr ⟨_, _, rfl⟩)
+
+theorem nar_same {σ σ' : Val D} (h : Nar σ σ') (hs : ∀ G, narrow G σ = σ) : σ' = σ := by
+  rcases h with rfl | ⟨G, rfl⟩
+  · rfl
+  · exact hs G
+
+theorem nar_alt {σ₁ σ₂ σ' : Val D} (h : Nar (.alt σ₁ σ₂) σ') :
+    ∃ a b, σ' = .alt a b ∧ Nar σ₁ a ∧ Nar σ₂ b := by
+  rcases h with rfl | ⟨G, rfl⟩
+  · exact ⟨_, _, rfl, Or.inl rfl, Or.inl rfl⟩
+  · exact ⟨_, _, rfl, Or.inr ⟨G, rfl⟩, Or.inr ⟨G, rfl⟩⟩
+
+theorem nar_maybe {σ₁ σ' : Val D} (h : Nar (.maybe σ₁) σ') :
+    (∃ a, σ' = .maybe a ∧ Nar σ₁ a) ∨ Nar σ₁ σ' := by
+  rcases h with rfl | ⟨G, rfl⟩
+  · exact Or.inl ⟨_, rfl, Or.inl rfl⟩
+  · show (∃ a, opt (narrow G σ₁) = .maybe a ∧ Nar σ₁ a) ∨ Nar σ₁ (opt (narrow G σ₁))
+    rcases opt_forms (narrow G σ₁) with ⟨a, _, e'⟩ | e
+    · rw [e']; exact Or.inr (Or.inr ⟨G, rfl⟩)
+    · rw [e]; exact Or.inl ⟨_, rfl, Or.inr ⟨G, rfl⟩⟩
 
 /-! ## Refitting -/
 
 /-- A function restricted to one type, restricted again to another function type, is a member
 of it, when members of the domains and of the result types refit. -/
-theorem refit_fn {u w : Val D} {PA QA : Val D → Prop} {PB QB : Val D → Val D → Val D → Prop}
+theorem refit_fn {u w g : Val D} {PA QA : Val D → Prop} {PB QB : Val D → Val D → Val D → Prop}
     (totu : ∀ p, PA p → ∃ s, Res u p s)
-    (hdom : ∀ d, QA d → PA (fit u.dom d))
-    (hres : ∀ d s sw, QA d → Res u (fit u.dom d) s → Res w d sw →
-      ∀ x, PB (fit u.dom d) s x → QB d sw (fit sw x))
-    {g : Val D}
+    (hdom : ∀ d, QA d → PA (fit (Val.cast g u).dom d))
+    (hres : ∀ d s sw, QA d → Res u (fit (Val.cast g u).dom d) s → Res w d sw →
+      ∀ x, PB (fit (Val.cast g u).dom d) s x → QB d sw (fit sw x))
     (hg : ∀ x, PA x → (∃ r, Apply g x r) ∧ ∀ r s, Apply g x r → Res u x s → PB x s (fit s r)) :
     ∀ d, QA d → (∃ r, Apply (.cast g u) d r) ∧
       ∀ r s, Apply (.cast g u) d r → Res w d s → QB d s (fit s r) := by
@@ -270,84 +386,98 @@ theorem refit_fn {u w : Val D} {PA QA : Val D → Prop} {PB QB : Val D → Val D
     | cast h₁ h₂ => exact hres d _ sw hd h₂ hsw _ ((hg _ hd').2 _ _ h₁ h₂)
     | other h => simp [Val.isFun] at h
 
-/-- A member of one good type, fitted at another, is a member of that one; and back. -/
+/-- A member of one good type, fitted at another, is a member of that one; and back, also when
+the type is narrowed. -/
 theorem refit {σ : Val D} {P : Val D → Prop} (hσ : Good σ P) :
     ∀ {τ : Val D} {Q : Val D → Prop}, Good τ Q →
-      (∀ b, P b → Q (fit τ b)) ∧ (∀ b, Q b → P (fit σ b)) := by
+      (∀ b, P b → Q (fit τ b)) ∧ (∀ σ', Nar σ σ' → ∀ b, Q b → P (fit σ' b)) := by
   induction hσ with
   | data d k =>
     intro τ Q hτ
-    exact ⟨fit_cl hτ (fun b hb => hb.elim),
-      back (Good.data d k) hτ (fun _ _ _ _ _ _ => Cl.data _ _) (fun _ _ _ => Cl.data _ _)
-        (fun _ _ _ _ _ _ => Cl.data _ _)⟩
+    exact ⟨fit_cl hτ (fun b hb => hb.elim), fun σ' hN b _ => fit_dataLike (nar_data hN) b⟩
   | pair g₁ g₂ ih₁ ih₂ =>
     intro τ Q hτ
-    refine ⟨fit_cl hτ ?_, back (Good.pair g₁ g₂) hτ ?_ ?_ ?_⟩
+    refine ⟨fit_cl hτ ?_, fun σ' hN => ?_⟩
     · rintro _ ⟨x, y, rfl, hx, hy⟩
       exact fitPair_mem hτ (fun h => (ih₁ h).1 x hx) (fun h => (ih₂ h).1 y hy)
-    · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
-      exact mkPair_cl ⟨_, _, rfl, (ih₁ h₁).2 x hx, (ih₂ h₂).2 y hy⟩
-    · intro τ₁ Q₁ h₁ x hx; exact Cl.data _ _
-    · intro w PA PB hw hdom tot ty g hg; exact Cl.data _ _
+    · rw [nar_same hN (fun _ => rfl)]
+      refine back (Good.pair g₁ g₂) _ hτ ?_ ?_ ?_
+      · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
+        exact mkPair_cl ⟨_, _, rfl, (ih₁ h₁).2 _ (Or.inl rfl) x hx,
+          (ih₂ h₂).2 _ (Or.inl rfl) y hy⟩
+      · intro τ₁ Q₁ h₁ x hx; exact Cl.data _ _
+      · intro w PA PB hw hdom tot ty g hg; exact Cl.data _ _
   | box g₁ ih₁ =>
     intro τ Q hτ
-    refine ⟨fit_cl hτ ?_, back (Good.box g₁) hτ ?_ ?_ ?_⟩
+    refine ⟨fit_cl hτ ?_, fun σ' hN => ?_⟩
     · rintro _ ⟨x, rfl, hx⟩
       exact fitBox_mem hτ (fun h => (ih₁ h).1 x hx)
-    · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy; exact Cl.data _ _
-    · intro τ₁ Q₁ h₁ x hx
-      exact mkBox_cl ⟨_, rfl, (ih₁ h₁).2 x hx⟩
-    · intro w PA PB hw hdom tot ty g hg; exact Cl.data _ _
+    · rw [nar_same hN (fun _ => rfl)]
+      refine back (Good.box g₁) _ hτ ?_ ?_ ?_
+      · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy; exact Cl.data _ _
+      · intro τ₁ Q₁ h₁ x hx
+        exact mkBox_cl ⟨_, rfl, (ih₁ h₁).2 _ (Or.inl rfl) x hx⟩
+      · intro w PA PB hw hdom tot ty g hg; exact Cl.data _ _
   | alt g₁ g₂ ih₁ ih₂ =>
     intro τ Q hτ
     refine ⟨fit_cl hτ (fun b hb => hb.elim (fun h => (ih₁ hτ).1 b h) (fun h => (ih₂ hτ).1 b h)),
-      back (Good.alt g₁ g₂) hτ ?_ ?_ ?_⟩
+      fun σ' hN => ?_⟩
+    obtain ⟨a, b, rfl, ha, hb⟩ := nar_alt hN
+    refine back (Good.alt g₁ g₂) _ hτ ?_ ?_ ?_
     · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
       have hm : (Cl fun w => ∃ a b, w = Val.pair a b ∧ Q₁ a ∧ Q₂ b) (.pair x y) :=
         Cl.base ⟨_, _, rfl, hx, hy⟩
-      exact Cl.alt (Cl.base (Or.inl ((ih₁ (Good.pair h₁ h₂)).2 _ hm)))
-        (Cl.base (Or.inr ((ih₂ (Good.pair h₁ h₂)).2 _ hm)))
+      exact Cl.alt (Cl.base (Or.inl ((ih₁ (Good.pair h₁ h₂)).2 a ha _ hm)))
+        (Cl.base (Or.inr ((ih₂ (Good.pair h₁ h₂)).2 b hb _ hm)))
     · intro τ₁ Q₁ h₁ x hx
       have hm : (Cl fun w => ∃ a, w = Val.box a ∧ Q₁ a) (.box x) := Cl.base ⟨_, rfl, hx⟩
-      exact Cl.alt (Cl.base (Or.inl ((ih₁ (Good.box h₁)).2 _ hm)))
-        (Cl.base (Or.inr ((ih₂ (Good.box h₁)).2 _ hm)))
+      exact Cl.alt (Cl.base (Or.inl ((ih₁ (Good.box h₁)).2 a ha _ hm)))
+        (Cl.base (Or.inr ((ih₂ (Good.box h₁)).2 b hb _ hm)))
     · intro w PA PB hw hdom tot ty g hg
       have hgood := Good.fn hw hdom tot ty
-      exact Cl.alt (Cl.base (Or.inl ((ih₁ hgood).2 _ (Cl.base ⟨g, rfl, hg⟩))))
-        (Cl.base (Or.inr ((ih₂ hgood).2 _ (Cl.base ⟨g, rfl, hg⟩))))
+      exact Cl.alt (Cl.base (Or.inl ((ih₁ hgood).2 a ha _ (Cl.base ⟨g, rfl, hg⟩))))
+        (Cl.base (Or.inr ((ih₂ hgood).2 b hb _ (Cl.base ⟨g, rfl, hg⟩))))
   | maybe g₁ ih₁ =>
     intro τ Q hτ
-    refine ⟨fit_cl hτ (fun b hb => (ih₁ hτ).1 b hb), back (Good.maybe g₁) hτ ?_ ?_ ?_⟩
-    · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
-      have hm : (Cl fun w => ∃ a b, w = Val.pair a b ∧ Q₁ a ∧ Q₂ b) (.pair x y) :=
-        Cl.base ⟨_, _, rfl, hx, hy⟩
-      exact Cl.opt (Cl.base ((ih₁ (Good.pair h₁ h₂)).2 _ hm))
-    · intro τ₁ Q₁ h₁ x hx
-      have hm : (Cl fun w => ∃ a, w = Val.box a ∧ Q₁ a) (.box x) := Cl.base ⟨_, rfl, hx⟩
-      exact Cl.opt (Cl.base ((ih₁ (Good.box h₁)).2 _ hm))
-    · intro w PA PB hw hdom tot ty g hg
-      exact Cl.opt (Cl.base ((ih₁ (Good.fn hw hdom tot ty)).2 _ (Cl.base ⟨g, rfl, hg⟩)))
+    refine ⟨fit_cl hτ (fun b hb => (ih₁ hτ).1 b hb), fun σ' hN => ?_⟩
+    rcases nar_maybe hN with ⟨a, rfl, ha⟩ | hN'
+    · refine back (Good.maybe g₁) _ hτ ?_ ?_ ?_
+      · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
+        have hm : (Cl fun w => ∃ a b, w = Val.pair a b ∧ Q₁ a ∧ Q₂ b) (.pair x y) :=
+          Cl.base ⟨_, _, rfl, hx, hy⟩
+        exact Cl.opt (Cl.base ((ih₁ (Good.pair h₁ h₂)).2 a ha _ hm))
+      · intro τ₁ Q₁ h₁ x hx
+        have hm : (Cl fun w => ∃ a, w = Val.box a ∧ Q₁ a) (.box x) := Cl.base ⟨_, rfl, hx⟩
+        exact Cl.opt (Cl.base ((ih₁ (Good.box h₁)).2 a ha _ hm))
+      · intro w PA PB hw hdom tot ty g hg
+        exact Cl.opt (Cl.base ((ih₁ (Good.fn hw hdom tot ty)).2 a ha _ (Cl.base ⟨g, rfl, hg⟩)))
+    · exact fun b hb => Cl.base ((ih₁ hτ).2 σ' hN' b hb)
   | @fn u PA PB hu hudom totu tyu ihdom ihres =>
     intro τ Q hτ
-    refine ⟨fit_cl hτ ?_, back (Good.fn hu hudom totu tyu) hτ ?_ ?_ ?_⟩
+    refine ⟨fit_cl hτ ?_, fun σ' hN => ?_⟩
     · rintro _ ⟨g, rfl, hg⟩
       refine fitFn_mem hτ _ fun hw hfun => ?_
       obtain ⟨QA, QB, hwdom, totw, tyw, rfl⟩ := good_fn_inv hw hfun
-      exact Cl.base ⟨_, rfl, refit_fn totu (fun d hd => (ihdom hwdom).2 d hd)
+      have hnar : Nar u.dom (Val.cast g u).dom := Or.inr ⟨g.dom, rfl⟩
+      exact Cl.base ⟨_, rfl, refit_fn totu (fun d hd => (ihdom hwdom).2 _ hnar d hd)
         (fun d s sw hd hs hsw x hx =>
-          (ihres _ s ((ihdom hwdom).2 d hd) hs (tyw d sw hd hsw)).1 x hx) hg⟩
-    · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
-      have e : fit u (.pair x y) = .nothing := fitPair_fun hu _ _
-      rw [e]; exact Cl.data _ _
-    · intro τ₁ Q₁ h₁ x hx
-      have e : fit u (.box x) = .nothing := fitBox_fun hu _
-      rw [e]; exact Cl.data _ _
-    · intro w QA QB hw hwdom totw tyw g hg
-      have e : fit u (.cast g w) = .cast (.cast g w) u := fitFn_fun hu _
-      rw [e]
-      exact Cl.base ⟨_, rfl, refit_fn totw (fun x hx => (ihdom hwdom).1 x hx)
-        (fun x s su hx hs hsu y hy =>
-          (ihres x su hx hsu (tyw _ s ((ihdom hwdom).1 x hx) hs)).2 y hy) hg⟩
+          (ihres _ s ((ihdom hwdom).2 _ hnar d hd) hs (tyw d sw hd hsw)).1 x hx) hg⟩
+    · rw [nar_same hN (narrow_fun hu)]
+      refine back (Good.fn hu hudom totu tyu) _ hτ ?_ ?_ ?_
+      · intro τ₁ τ₂ Q₁ Q₂ h₁ h₂ x y hx hy
+        have e : fit u (.pair x y) = .nothing := fitPair_fun hu _ _
+        rw [e]; exact Cl.data _ _
+      · intro τ₁ Q₁ h₁ x hx
+        have e : fit u (.box x) = .nothing := fitBox_fun hu _
+        rw [e]; exact Cl.data _ _
+      · intro w QA QB hw hwdom totw tyw g hg
+        have e : fit u (.cast g w) = mkCast (.cast g w) u := fitFn_fun hu _
+        rw [e]
+        have hwn := good_narrow hwdom g.dom
+        refine mkCast_cases _ _ _ (Cl.data _ _) ?_ (Cl.maybe ?_) <;>
+          exact Cl.base ⟨_, rfl, refit_fn totw (fun x hx => (ihdom hwn).1 x hx)
+            (fun x s su hx hs hsu y hy =>
+              (ihres x su hx hsu (tyw _ s ((ihdom hwn).1 x hx) hs)).2 _ (Or.inl rfl) y hy) hg⟩
 
 /-! ## Good values -/
 
@@ -383,6 +513,7 @@ theorem isGood_opt {v : Val D} (h : IsGood v) : IsGood (opt v) := by
   | clo d e ρ => exact isGood_maybe h
   | cast g t => exact isGood_maybe h
   | arrow a b => exact isGood_maybe h
+  | some t => exact isGood_maybe h
 
 /-- A function is good when its domain is, it gives a result type for every member of its
 domain, and those are good. -/
@@ -420,7 +551,7 @@ theorem members_good {τ : Val D} {P : Val D → Prop} (h : Good τ P) : ∀ w, 
   | @fn f PA PB hf hdom tot ty _ ihres =>
     refine Cl.all (fun _ _ => isGood_data _ _) (fun _ _ => isGood_alt) (fun _ => isGood_maybe) ?_
     rintro _ ⟨g, rfl, hg⟩
-    refine isGood_fn (f := .cast g f) rfl (PA := PA) hdom ?_ ?_
+    refine isGood_fn (f := .cast g f) rfl (PA := PA) (good_narrow hdom _) ?_ ?_
     · intro p hp
       obtain ⟨r, hr⟩ := (hg p hp).1
       obtain ⟨s, hs⟩ := tot p hp
@@ -455,6 +586,8 @@ theorem run_all {f p : Val D} {X : Val D → Prop} (hres : ∀ s, Res f p s → 
   | arrow hp => exact hres _ Res.arrow
   | arrow_maybe _ _ => exact hopt _ (hres _ Res.arrow)
   | cast h₁ h₂ => exact hres _ (Res.other rfl (Run.cast h₁ h₂))
+  | some_none hp => exact hn
+  | some hn' h₁ => exact hres _ (Res.other rfl (Run.some hn' h₁))
   | other ht => exact hn
 
 /-- A function that gives a result type gives a result. -/
@@ -468,6 +601,7 @@ theorem run_total {f p : Val D} (hf : f.isFun = true) (h : ∃ s, Res f p s) : �
       · exact ⟨_, Run.arrow_maybe hn hp⟩
   | clo d e ρ => obtain ⟨s, hs⟩ := h; exact ⟨s, (res_run rfl).mp hs⟩
   | cast g t => obtain ⟨s, hs⟩ := h; exact ⟨s, (res_run rfl).mp hs⟩
+  | some t => obtain ⟨s, hs⟩ := h; exact ⟨s, (res_run rfl).mp hs⟩
   | data d k => simp [Val.isFun] at hf
   | pair a b => simp [Val.isFun] at hf
   | box a => simp [Val.isFun] at hf
@@ -496,6 +630,7 @@ theorem fit_opt_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {v : Val
   | clo d e ρ => exact members_opt hτ h
   | cast g t => exact members_opt hτ h
   | arrow a b => exact members_opt hτ h
+  | some t => exact members_opt hτ h
 
 /-! ## Good values fit -/
 
@@ -503,7 +638,7 @@ theorem fit_opt_mem {τ : Val D} {Q : Val D → Prop} (hτ : Good τ Q) {v : Val
 theorem good_fits {v : Val D} {P : Val D → Prop} (hv : Good v P) :
     ∀ {τ : Val D} {Q : Val D → Prop}, Good τ Q → Q (fit τ v) := by
   induction hv with
-  | data d k => intro τ Q hτ; exact members_data hτ _ _
+  | data d k => intro τ Q hτ; exact members_fitData hτ _ _ _
   | pair _ _ ih₁ ih₂ => intro τ Q hτ; exact fitPair_mem hτ (fun h => ih₁ h) (fun h => ih₂ h)
   | box _ ih => intro τ Q hτ; exact fitBox_mem hτ (fun h => ih h)
   | alt _ _ ih₁ ih₂ => intro τ Q hτ; exact members_alt hτ (ih₁ hτ) (ih₂ hτ)
@@ -519,7 +654,7 @@ theorem good_fits {v : Val D} {P : Val D → Prop} (hv : Good v P) :
     refine ⟨⟨r, Apply.fn hf hr⟩, fun r' s hr' hs => ?_⟩
     have hs_good := tyw b s hb hs
     exact run_all (X := fun r => QB b s (fit s r)) (fun s' hs' => ihres _ _ hb' hs' hs_good)
-      (members_data hs_good _ _) (fun _ h => fit_opt_mem hs_good h) r' (apply_fn_inv hf hr')
+      (members_fitData hs_good _ _ _) (fun _ h => fit_opt_mem hs_good h) r' (apply_fn_inv hf hr')
 
 /-- A good value fitted at a good type is a good value. -/
 theorem isGood_fit {t v : Val D} (ht : IsGood t) (hv : IsGood v) : IsGood (fit t v) := by
@@ -528,11 +663,6 @@ theorem isGood_fit {t v : Val D} (ht : IsGood t) (hv : IsGood v) : IsGood (fit t
   exact members_good ht _ (good_fits hv ht)
 
 /-! ## A good value moved is good -/
-
-theorem Good.congr {v : Val D} {P P' : Val D → Prop} (h : Good v P) (e : ∀ w, P w ↔ P' w) :
-    Good v P' := by
-  have : P = P' := funext fun w => propext (e w)
-  rw [← this]; exact h
 
 theorem cl_congr {C C' : Val D → Prop} (e : ∀ w, C w ↔ C' w) (w : Val D) : Cl C w ↔ Cl C' w :=
   ⟨Cl.mono fun v => (e v).mp, Cl.mono fun v => (e v).mpr⟩
@@ -687,6 +817,7 @@ theorem isGood_dom : ∀ v : Val D, IsGood v → IsGood v.dom
   | .clo _ _ _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
   | .cast _ _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
   | .arrow _ _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
+  | .some _, ⟨_, h⟩ => by obtain ⟨_, _, hdom, _⟩ := good_fn_inv h rfl; exact ⟨_, hdom⟩
 
 theorem isGood_fst : ∀ v : Val D, IsGood v → IsGood v.fst
   | .pair _ _, h => (isGood_pair_inv h).1
@@ -698,6 +829,7 @@ theorem isGood_fst : ∀ v : Val D, IsGood v → IsGood v.fst
   | .clo _ _ _, _ => isGood_nothing
   | .cast _ _, _ => isGood_nothing
   | .arrow _ _, _ => isGood_nothing
+  | .some _, _ => isGood_nothing
 
 theorem isGood_snd : ∀ v : Val D, IsGood v → IsGood v.snd
   | .pair _ _, h => (isGood_pair_inv h).2
@@ -709,6 +841,7 @@ theorem isGood_snd : ∀ v : Val D, IsGood v → IsGood v.snd
   | .clo _ _ _, _ => isGood_nothing
   | .cast _ _, _ => isGood_nothing
   | .arrow _ _, _ => isGood_nothing
+  | .some _, _ => isGood_nothing
 
 theorem isGood_unbox : ∀ v : Val D, IsGood v → IsGood v.unbox
   | .box _, h => isGood_box_inv h
@@ -720,6 +853,7 @@ theorem isGood_unbox : ∀ v : Val D, IsGood v → IsGood v.unbox
   | .clo _ _ _, _ => isGood_nothing
   | .cast _ _, _ => isGood_nothing
   | .arrow _ _, _ => isGood_nothing
+  | .some _, _ => isGood_nothing
 
 theorem isGood_lookup (ρ : Val D) : ∀ i : Nat, IsGood ρ → IsGood (lookup ρ i) := by
   induction ρ with
@@ -735,6 +869,7 @@ theorem isGood_lookup (ρ : Val D) : ∀ i : Nat, IsGood ρ → IsGood (lookup �
   | clo d e ρ => intro i _; exact isGood_nothing
   | cast g t => intro i _; exact isGood_nothing
   | arrow a b => intro i _; exact isGood_nothing
+  | some t => intro i _; exact isGood_nothing
 
 /-! ## Applying -/
 
@@ -784,6 +919,19 @@ theorem apply_total : ∀ (f : Val D), IsGood f → ∀ a : Val D, IsGood a →
   | .clo _ _ _, hs, _, ha => apply_fun_total rfl hs ha
   | .cast _ _, hs, _, ha => apply_fun_total rfl hs ha
   | .arrow _ _, hs, _, ha => apply_fun_total rfl hs ha
+  | .some _, hs, _, ha => apply_fun_total rfl hs ha
+
+/-- What a good value is when it is something is good. -/
+theorem isGood_sure : ∀ {v : Val D}, IsGood v → IsGood v.sure
+  | .maybe a, h => isGood_sure (v := a) (isGood_maybe_inv h)
+  | .data _ _, h => h
+  | .pair _ _, h => h
+  | .box _, h => h
+  | .alt _ _, h => h
+  | .clo _ _ _, h => h
+  | .cast _ _, h => h
+  | .arrow _ _, h => h
+  | .some _, h => h
 
 /-! ## Every term has a result -/
 
@@ -798,18 +946,20 @@ theorem isGood_clo {d : Val D} {e : Term D} {ρ : Val D} (hd : IsGood d)
   · intro p hp
     rcases Classical.em p.absent with hn | hn
     · exact ⟨_, Res.other rfl (Run.clo_none hn)⟩
-    · obtain ⟨⟨r, hr⟩, _⟩ := hbody p (members_good hPA p hp)
-      rcases Classical.em p.present with hpr | hpr
-      · exact ⟨r, Res.other rfl (Run.clo hpr hr)⟩
-      · exact ⟨_, Res.other rfl (Run.clo_maybe hn hpr hr)⟩
+    · rcases Classical.em p.present with hpr | hpr
+      · obtain ⟨⟨r, hr⟩, _⟩ := hbody p (members_good hPA p hp)
+        exact ⟨r, Res.other rfl (Run.clo hpr hr)⟩
+      · obtain ⟨⟨r, hr⟩, _⟩ := hbody p.sure (isGood_sure (members_good hPA p hp))
+        exact ⟨_, Res.other rfl (Run.clo_maybe hn hpr hr)⟩
   · intro p s hp hres
     have hb := hbody p (members_good hPA p hp)
+    have hs := hbody p.sure (isGood_sure (members_good hPA p hp))
     cases hres with
     | other _ hrun =>
       cases hrun with
       | clo_none _ => exact isGood_nothing
       | clo _ h => exact hb.2 _ h
-      | clo_maybe _ _ h => exact isGood_opt (hb.2 _ h)
+      | clo_maybe _ _ h => exact isGood_opt (hs.2 _ h)
       | other h => simp [Val.isFun] at h
 
 /-- `A -> B` is good when `A` and `B` are. -/
@@ -847,8 +997,10 @@ theorem isGood_cast {g t : Val D} (hg : IsGood g) (ht : IsGood t) : IsGood (.cas
         | arrow _ => simp [Val.isFun] at hfun
         | arrow_maybe _ _ => simp [Val.isFun] at hfun
         | cast _ _ => simp [Val.isFun] at hfun
+        | some_none _ => simp [Val.isFun] at hfun
+        | some _ _ => simp [Val.isFun] at hfun
   obtain ⟨PA, hPA, hres⟩ := key
-  refine isGood_fn (f := .cast g t) rfl (PA := PA) hPA ?_ ?_
+  refine isGood_fn (f := .cast g t) rfl (PA := PA) (good_narrow hPA _) ?_ ?_
   · intro p hp
     obtain ⟨⟨r, hr⟩, _⟩ := apply_total g hg p (members_good hPA p hp)
     obtain ⟨s, hs⟩ := (hres p hp).1
@@ -861,6 +1013,70 @@ theorem isGood_cast {g t : Val D} (hg : IsGood g) (ht : IsGood t) : IsGood (.cas
         exact isGood_fit ((hres p hp).2 _ hs)
           ((apply_total g hg p (members_good hPA p hp)).2 _ hr)
       | other h => simp [Val.isFun] at h
+
+theorem someOf_fun {f : Val D} (hf : f.isFun = true) : someOf f = .some f := by
+  cases f <;> first | rfl | simp [Val.isFun] at hf
+
+/-- Some function of a type whose result types have good somethings is good. -/
+theorem isGood_some_of {t : Val D} {PA : Val D → Prop} (hdom : Good t.dom PA)
+    (tot : ∀ p, PA p → ∃ s, Res t p s)
+    (ty : ∀ p s, PA p → Res t p s → IsGood (someOf s)) : IsGood (.some t) := by
+  refine isGood_fn (f := .some t) rfl (PA := PA) hdom ?_ ?_
+  · intro p hp
+    rcases Classical.em p.absent with hn | hn
+    · exact ⟨_, Res.other rfl (Run.some_none hn)⟩
+    · obtain ⟨s, hs⟩ := tot p hp
+      exact ⟨_, Res.other rfl (Run.some hn hs)⟩
+  · intro p s' hp hres
+    cases hres with
+    | other _ hrun =>
+      cases hrun with
+      | some_none _ => exact isGood_nothing
+      | some _ hs => exact isGood_opt (ty p _ hp hs)
+      | other h => simp [Val.isFun] at h
+
+/-- Something of a good type is a good value. -/
+theorem good_someOf {s : Val D} {P : Val D → Prop} (h : Good s P) : IsGood (someOf s) := by
+  induction h with
+  | data d k => exact isGood_data _ _
+  | pair _ _ ih₁ ih₂ =>
+    exact mkPair_cases _ _ IsGood isGood_nothing (isGood_pair ih₁ ih₂)
+      (isGood_maybe (isGood_pair ih₁ ih₂))
+  | box _ ih =>
+    exact mkBox_cases _ IsGood isGood_nothing (isGood_box ih) (isGood_maybe (isGood_box ih))
+  | alt _ _ ih₁ ih₂ => exact isGood_alt ih₁ ih₂
+  | maybe _ ih => exact isGood_opt ih
+  | @fn f PA PB hf hdom tot ty _ ihres =>
+    rw [someOf_fun hf]
+    exact isGood_some_of hdom tot ihres
+
+/-- Some function of a good type is good. -/
+theorem isGood_some {t : Val D} (ht : IsGood t) : IsGood (.some t) := by
+  cases hfun : t.isFun with
+  | true =>
+    obtain ⟨_, ht'⟩ := ht
+    have h := good_someOf ht'
+    rwa [someOf_fun hfun] at h
+  | false =>
+    obtain ⟨PA, hPA⟩ := isGood_dom t ht
+    have harrow : t.isArrow = false := by
+      cases t <;> first | rfl | simp [Val.isFun] at hfun
+    refine isGood_some_of hPA (fun p _ => ⟨_, Res.other harrow (Run.other hfun)⟩) ?_
+    intro p s _ hs
+    cases hs with
+    | arrow => simp [Val.isFun] at hfun
+    | other _ hrun =>
+      cases hrun with
+      | other _ => exact isGood_data _ _
+      | clo_none _ => simp [Val.isFun] at hfun
+      | clo _ _ => simp [Val.isFun] at hfun
+      | clo_maybe _ _ _ => simp [Val.isFun] at hfun
+      | arrow_none _ => simp [Val.isFun] at hfun
+      | arrow _ => simp [Val.isFun] at hfun
+      | arrow_maybe _ _ => simp [Val.isFun] at hfun
+      | cast _ _ => simp [Val.isFun] at hfun
+      | some_none _ => simp [Val.isFun] at hfun
+      | some _ _ => simp [Val.isFun] at hfun
 
 /-- In a good environment every term has a result, and its results are good. -/
 theorem eval_total : ∀ (e : Term D) (ρ : Val D), IsGood ρ →
@@ -902,7 +1118,9 @@ theorem eval_total : ∀ (e : Term D) (ρ : Val D), IsGood ρ →
     obtain ⟨⟨y, hy⟩, _⟩ := eval_total b ρ hρ
     refine ⟨⟨_, Eval.prim hx hy⟩, fun r h => ?_⟩
     cases h with
-    | prim _ _ => exact isGood_data _ _
+    | prim _ _ =>
+      exact primV_cases _ _ _ IsGood (fun _ _ => isGood_data _ _)
+        (fun _ => isGood_maybe (isGood_data _ _))
   | .sum a b, ρ, hρ => by
     obtain ⟨⟨x, hx⟩, hxs⟩ := eval_total a ρ hρ
     obtain ⟨⟨y, hy⟩, hys⟩ := eval_total b ρ hρ
@@ -945,9 +1163,14 @@ theorem eval_total : ∀ (e : Term D) (ρ : Val D), IsGood ρ →
     obtain ⟨⟨av, ha⟩, _⟩ := eval_total a ρ hρ
     have hall : ∀ x : D, ∃ r, Apply fv (.data x true) r := fun x =>
       (apply_total fv (hfs fv hf) _ (isGood_data x true)).1
-    refine ⟨⟨_, Eval.fold hf ha (fun x => Classical.choose_spec (hall x))⟩, fun r h => ?_⟩
+    have hsome : ∀ x : D, ∃ r, Apply fv (.data x false) r := fun x =>
+      (apply_total fv (hfs fv hf) _ (isGood_data x false)).1
+    refine ⟨⟨_, Eval.fold hf ha (fun x => Classical.choose_spec (hall x))
+      (fun x => Classical.choose_spec (hsome x))⟩, fun r h => ?_⟩
     cases h with
-    | fold _ _ _ => exact isGood_data _ _
+    | fold _ _ _ _ =>
+      exact foldV_cases _ _ _ IsGood (fun _ _ => isGood_data _ _)
+        (fun _ => isGood_maybe (isGood_data _ _))
   | .moved k e, ρ, hρ => by
     obtain ⟨⟨v, hv⟩, hvs⟩ := eval_total e ρ hρ
     refine ⟨⟨_, Eval.moved hv⟩, fun r h => ?_⟩
@@ -965,6 +1188,7 @@ theorem all_good : ∀ v : Val D, IsGood v
     isGood_clo (all_good d) fun p hp => eval_total e (.pair p ρ) (isGood_pair hp (all_good ρ))
   | .cast g t => isGood_cast (all_good g) (all_good t)
   | .arrow a b => isGood_arrow (all_good a) (all_good b)
+  | .some t => isGood_some (all_good t)
 
 /-- Every term, in every environment, has a result: evaluation terminates [27.1]. -/
 theorem terminates (e : Term D) (ρ : Val D) : ∃ r, Eval e ρ r :=
@@ -993,10 +1217,12 @@ mutual
     | _, _, _, _, .app h₁ h₂ h₃, .app h₁' h₂' h₃' => by
       have e₁ := Eval.det h₁ h₁'; have e₂ := Eval.det h₂ h₂'; subst e₁ e₂
       exact Apply.det h₃ h₃'
-    | _, _, _, _, .fold (r := r) h₁ h₂ h₃, .fold (r := r') h₁' h₂' h₃' => by
+    | _, _, _, _, .fold (r := r) (s := s) h₁ h₂ h₃ h₄,
+        .fold (r := r') (s := s') h₁' h₂' h₃' h₄' => by
       have e₁ := Eval.det h₁ h₁'; have e₂ := Eval.det h₂ h₂'; subst e₁ e₂
       have e : r = r' := funext fun x => Apply.det (h₃ x) (h₃' x)
-      rw [e]
+      have e' : s = s' := funext fun x => Apply.det (h₄ x) (h₄' x)
+      rw [e, e']
     | _, _, _, _, .moved h, .moved h' => by rw [Eval.det h h']
   termination_by structural h
   theorem Apply.det {f a r r' : Val D} (h : Apply f a r) (h' : Apply f a r') : r = r' :=
@@ -1039,6 +1265,14 @@ mutual
     | _, _, _, _, .arrow_maybe _ hp', .arrow hp => absurd hp hp'
     | _, _, _, _, .arrow_maybe _ _, .arrow_maybe _ _ => rfl
     | _, _, _, _, .cast h₁ h₂, .cast h₁' h₂' => by rw [Apply.det h₁ h₁', Res.det h₂ h₂']
+    | _, _, _, _, .some_none _, .some_none _ => rfl
+    | _, _, _, _, .some_none hn, .some hn' _ => absurd hn hn'
+    | _, _, _, _, .some hn' _, .some_none hn => absurd hn hn'
+    | _, _, _, _, .some _ h, .some _ h' => by rw [Res.det h h']
+    | _, _, _, _, .other h, .some_none _ => by simp [Val.isFun] at h
+    | _, _, _, _, .other h, .some _ _ => by simp [Val.isFun] at h
+    | _, _, _, _, .some_none _, .other h => by simp [Val.isFun] at h
+    | _, _, _, _, .some _ _, .other h => by simp [Val.isFun] at h
     | _, _, _, _, .other _, .other _ => rfl
     | _, _, _, _, .other h, .clo_none _ => by simp [Val.isFun] at h
     | _, _, _, _, .other h, .clo _ _ => by simp [Val.isFun] at h

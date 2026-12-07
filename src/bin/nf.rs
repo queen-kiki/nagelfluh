@@ -1,9 +1,11 @@
-//! nagelfluh at a prompt: each line is a term, printed with its findings; `:t term` prints its
-//! checked type; `name = term;` defines a name for later lines. `nf file.nf` runs the file
-//! instead, serving the modules beside it and the standard library, and prints what it provides.
-//! `nf fmt file.nf ...` formats the files in place.
+//! nagelfluh at a prompt: each line is a term, checked and then run, printed with its findings;
+//! `:t term` prints its checked type; `name = term;` defines a name for later lines.
+//! `nf file.nf` checks the file, serving the modules beside it and the standard library, and
+//! runs it when the check finds nothing: it prints what the file provides, or for a file with
+//! givens the type of that. `nf fmt file.nf ...` formats the files in place. A file that does
+//! not parse or does not check ends the command with an error.
 
-use std::{error::Error, path::Path};
+use std::{error::Error, path::Path, process::ExitCode};
 
 use nagelfluh::{
     host::Host,
@@ -18,12 +20,19 @@ use rustyline::{DefaultEditor, error::ReadlineError};
 const HISTORY_FILE: &str = ".nagelfluh_history";
 const TYPE_COMMAND: &str = ":t ";
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    match arguments.split_first() {
+    let done = match arguments.split_first() {
         Some((command, paths)) if command == FORMAT_COMMAND => format_files(paths),
         Some((path, _)) => run_file(Path::new(path)),
         None => prompt(),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -52,19 +61,45 @@ fn format_files(paths: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Runs the file at `path` and prints what it provides.
+/// Checks the file at `path`, and runs it when the check finds nothing: prints what it
+/// provides, or its type when it has givens, which a run would need values for.
 fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let host = Host::new().with_std();
     host.serve_beside(path);
-    match parse_file(&source, &core_environment(), &host) {
-        Ok(parsed) => {
-            show(&source, &parsed, Supply::Values(&[]));
+    let parsed = match parse_file(&source, &core_environment(), &host) {
+        Ok(parsed) => parsed,
+        Err(errors) => {
+            eprint!("{}", render_errors(&source, &errors));
+            return Err(format!("{} does not parse", path.display()).into());
         }
-        Err(errors) => eprint!("{}", render_errors(&source, &errors)),
+    };
+    if !checks(&source, &parsed) {
+        return Err(format!("{} does not check", path.display()).into());
     }
+    let supply = if parsed.givens.is_empty() {
+        Supply::Values(&[])
+    } else {
+        Supply::Types
+    };
+    show(&source, &parsed, supply);
     Ok(())
+}
+
+/// Whether the check of `parsed` finds nothing; what it finds is printed.
+fn checks(source: &str, parsed: &Parsed) -> bool {
+    match evaluate_parsed(parsed, Supply::Types) {
+        Ok(outcome) => {
+            let findings = render_findings(source, parsed, &outcome.findings, Ran::OnTypes);
+            eprint!("{findings}");
+            outcome.findings.is_empty()
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            false
+        }
+    }
 }
 
 fn prompt() -> Result<(), Box<dyn Error>> {
@@ -101,10 +136,14 @@ fn answer(line: &str, environment: &mut Environment) {
     }
     match parse_line(line, environment) {
         Ok(Line::Term(parsed)) => {
-            show(line, &parsed, Supply::Values(&[]));
+            if checks(line, &parsed) {
+                show(line, &parsed, Supply::Values(&[]));
+            }
         }
         Ok(Line::Definition { name, value }) => {
-            if let Some(value) = show(line, &value, Supply::Values(&[])) {
+            if checks(line, &value)
+                && let Some(value) = show(line, &value, Supply::Values(&[]))
+            {
                 environment.insert(name, value);
             }
         }

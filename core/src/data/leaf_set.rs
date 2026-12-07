@@ -1,13 +1,21 @@
 //! Sets of leaves, closed under union, meet and complement, so that "every leaf of this set is
-//! in that one" is decided exactly. A set is, on each level and for each kind of leaf, a finite
-//! set or all but a finite set; on all but finitely many levels it is all of a kind or none.
-//! Knows nothing of boxes.
+//! in that one" is decided exactly. A set is, on each level, for names and for texts a finite
+//! set or all but a finite set, and for whole numbers and for the other numbers runs in the
+//! order of numbers (`ranges.rs`); on all but finitely many levels it is all of a kind or
+//! none. Knows nothing of boxes. Over 300 lines: the set, its three operations, and how it is
+//! listed and described.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::leaf::{Kind, Leaf, Level, Token};
+use super::{
+    leaf::{Kind, Leaf, Level, Token},
+    ranges::{Numbers, before, next},
+};
 
-/// The leaves of one kind on one level: a finite set, or all but a finite set.
+/// The most numbers a set is listed as one by one; with more it is a type.
+const MAX_LISTED: usize = 1024;
+
+/// The names, or the texts, of one level: a finite set, or all but a finite set.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum Cut {
     Only(BTreeSet<Token>),
@@ -21,10 +29,6 @@ impl Cut {
         } else {
             Cut::Only(BTreeSet::new())
         }
-    }
-
-    fn is_nothing(&self) -> bool {
-        matches!(self, Cut::Only(tokens) if tokens.is_empty())
     }
 
     fn contains(&self, token: &Token) -> bool {
@@ -59,7 +63,72 @@ impl Cut {
 }
 
 /// The leaves of one level, by kind.
-type OneLevel = [Cut; 4];
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+struct OneLevel {
+    names: Cut,
+    whole: Numbers,
+    fractions: Numbers,
+    texts: Cut,
+}
+
+impl OneLevel {
+    /// All the leaves of each kind `all` says, and no other.
+    fn filled(all: [bool; 4]) -> Self {
+        OneLevel {
+            names: Cut::filled(all[Kind::Name.index()]),
+            whole: Numbers::filled(true, all[Kind::Whole.index()]),
+            fractions: Numbers::filled(false, all[Kind::Fraction.index()]),
+            texts: Cut::filled(all[Kind::Text.index()]),
+        }
+    }
+
+    fn combined(
+        &self,
+        other: &OneLevel,
+        cut: impl Fn(&Cut, &Cut) -> Cut,
+        numbers: impl Fn(&Numbers, &Numbers) -> Numbers,
+    ) -> OneLevel {
+        OneLevel {
+            names: cut(&self.names, &other.names),
+            whole: numbers(&self.whole, &other.whole),
+            fractions: numbers(&self.fractions, &other.fractions),
+            texts: cut(&self.texts, &other.texts),
+        }
+    }
+
+    fn complement(&self) -> OneLevel {
+        OneLevel {
+            names: self.names.complement(),
+            whole: self.whole.complement(),
+            fractions: self.fractions.complement(),
+            texts: self.texts.complement(),
+        }
+    }
+
+    fn contains(&self, token: &Token) -> bool {
+        match token {
+            Token::Name(_) => self.names.contains(token),
+            Token::Text(_) => self.texts.contains(token),
+            Token::Number(bits) => self.whole.contains(*bits) || self.fractions.contains(*bits),
+        }
+    }
+
+    /// Which kinds the level holds all leaves of, when it holds all or none of each.
+    fn whole_kinds(&self) -> Option<[bool; 4]> {
+        let mut all = [false; 4];
+        for kind in Kind::ALL {
+            all[kind.index()] = true;
+            let with = OneLevel::filled(all);
+            all[kind.index()] = match kind {
+                Kind::Name => self.names == with.names,
+                Kind::Whole => self.whole == with.whole,
+                Kind::Fraction => self.fractions == with.fractions,
+                Kind::Text => self.texts == with.texts,
+            };
+        }
+        (*self == OneLevel::filled(all)).then_some(all)
+    }
+}
 
 /// A set of leaves.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -77,6 +146,12 @@ pub enum Described {
     Leaves(Vec<Leaf>),
     /// All leaves of these kinds on one level, and nothing else.
     Kinds(Vec<Kind>, Level),
+    /// The numbers on one level after a number, before a number, or both.
+    Between {
+        after: Option<f64>,
+        before: Option<f64>,
+        level: Level,
+    },
     /// Every leaf.
     Every,
     /// Anything else.
@@ -100,8 +175,15 @@ impl LeafSet {
     }
 
     pub fn one(leaf: &Leaf) -> Self {
-        let mut level = Self::no_level();
-        level[leaf.token.kind().index()] = Cut::Only(BTreeSet::from([leaf.token.clone()]));
+        let mut level = OneLevel::filled([false; 4]);
+        match &leaf.token {
+            Token::Name(_) => level.names = Cut::Only(BTreeSet::from([leaf.token.clone()])),
+            Token::Text(_) => level.texts = Cut::Only(BTreeSet::from([leaf.token.clone()])),
+            Token::Number(bits) => {
+                level.whole = Numbers::one(true, *bits);
+                level.fractions = Numbers::one(false, *bits);
+            }
+        }
         LeafSet {
             levels: BTreeMap::from([(leaf.level, level)]),
             elsewhere: [false; 4],
@@ -110,15 +192,27 @@ impl LeafSet {
 
     /// Every leaf of the kinds `kinds` on `level`.
     pub fn kinds(kinds: &[Kind], level: Level) -> Self {
-        let mut cuts = Self::no_level();
+        let mut all = [false; 4];
         for kind in kinds {
-            cuts[kind.index()] = Cut::filled(true);
+            all[kind.index()] = true;
         }
         LeafSet {
-            levels: BTreeMap::from([(level, cuts)]),
+            levels: BTreeMap::from([(level, OneLevel::filled(all))]),
             elsewhere: [false; 4],
         }
         .normal()
+    }
+
+    /// Every leaf of the kinds `kinds`, on every level.
+    pub fn kinds_on_every_level(kinds: &[Kind]) -> Self {
+        let mut all = [false; 4];
+        for kind in kinds {
+            all[kind.index()] = true;
+        }
+        LeafSet {
+            levels: BTreeMap::new(),
+            elsewhere: all,
+        }
     }
 
     /// Every leaf on `level`.
@@ -126,21 +220,81 @@ impl LeafSet {
         Self::kinds(&Kind::ALL, level)
     }
 
-    fn no_level() -> OneLevel {
-        std::array::from_fn(|_| Cut::filled(false))
+    /// The finite numbers on `level` after `after`, before `before`, or both.
+    pub fn between(after: Option<f64>, before: Option<f64>, level: Level) -> Self {
+        let mut numbers = OneLevel::filled([false, true, true, false]);
+        for (bound, is_after) in [(after, true), (before, false)] {
+            let Some(bound) = bound else { continue };
+            // Nothing is after or before what is not a number; `0` and `-0` are one number.
+            if bound.is_nan() {
+                return LeafSet::nothing();
+            }
+            let bound = match (bound == 0.0, is_after) {
+                (true, true) => 0.0,
+                (true, false) => -0.0,
+                (false, _) => bound,
+            };
+            let beyond = OneLevel {
+                whole: Numbers::beyond(true, bound.to_bits(), is_after),
+                fractions: Numbers::beyond(false, bound.to_bits(), is_after),
+                ..OneLevel::filled([false; 4])
+            };
+            numbers = numbers.combined(&beyond, Cut::meet, Numbers::meet);
+        }
+        LeafSet {
+            levels: BTreeMap::from([(level, numbers)]),
+            elsewhere: [false; 4],
+        }
+        .normal()
+    }
+
+    /// The numbers after some number of the set, on its level, or before some number of it:
+    /// after the first of them, or before the last.
+    pub fn beyond(&self, after: bool) -> LeafSet {
+        let mut all = LeafSet::nothing();
+        for (level, leaves) in &self.levels {
+            let ends = [leaves.whole.ends(), leaves.fractions.ends()];
+            let bound = ends
+                .into_iter()
+                .flatten()
+                .map(|(first, last)| if after { first } else { last });
+            let bound = bound.reduce(|a, b| if before(a, b) == after { a } else { b });
+            if let Some(bits) = bound {
+                let bound = Some(f64::from_bits(bits));
+                let (after, before) = if after { (bound, None) } else { (None, bound) };
+                all = all.union(&LeafSet::between(after, before, *level));
+            }
+        }
+        // Where the set holds every number of a level, what is beyond one of them is every
+        // number again, as near as a type says it.
+        let mut elsewhere = [false; 4];
+        for kind in [Kind::Whole, Kind::Fraction] {
+            let some =
+                self.elsewhere[Kind::Whole.index()] || self.elsewhere[Kind::Fraction.index()];
+            elsewhere[kind.index()] = some;
+        }
+        let rest = LeafSet {
+            levels: self
+                .levels
+                .keys()
+                .map(|level| (*level, OneLevel::filled([false; 4])))
+                .collect(),
+            elsewhere,
+        };
+        all.union(&rest.normal())
     }
 
     fn at(&self, level: Level) -> OneLevel {
         match self.levels.get(&level) {
-            Some(cuts) => cuts.clone(),
-            None => self.elsewhere.map(Cut::filled),
+            Some(leaves) => leaves.clone(),
+            None => OneLevel::filled(self.elsewhere),
         }
     }
 
     /// The same set with no level listed that says what `elsewhere` says.
     fn normal(mut self) -> Self {
-        let elsewhere = self.elsewhere.map(Cut::filled);
-        self.levels.retain(|_, cuts| *cuts != elsewhere);
+        let elsewhere = OneLevel::filled(self.elsewhere);
+        self.levels.retain(|_, leaves| *leaves != elsewhere);
         self
     }
 
@@ -148,16 +302,14 @@ impl LeafSet {
         &self,
         other: &LeafSet,
         cut: impl Fn(&Cut, &Cut) -> Cut,
+        numbers: impl Fn(&Numbers, &Numbers) -> Numbers,
         flag: impl Fn(bool, bool) -> bool,
     ) -> LeafSet {
         let levels = self.levels.keys().chain(other.levels.keys()).copied();
         let levels = levels
             .map(|level| {
                 let (mine, theirs) = (self.at(level), other.at(level));
-                (
-                    level,
-                    std::array::from_fn(|kind| cut(&mine[kind], &theirs[kind])),
-                )
+                (level, mine.combined(&theirs, &cut, &numbers))
             })
             .collect();
         let elsewhere =
@@ -166,18 +318,18 @@ impl LeafSet {
     }
 
     pub fn union(&self, other: &LeafSet) -> LeafSet {
-        self.combined(other, Cut::union, |a, b| a || b)
+        self.combined(other, Cut::union, Numbers::union, |a, b| a || b)
     }
 
     pub fn meet(&self, other: &LeafSet) -> LeafSet {
-        self.combined(other, Cut::meet, |a, b| a && b)
+        self.combined(other, Cut::meet, Numbers::meet, |a, b| a && b)
     }
 
     pub fn complement(&self) -> LeafSet {
         let levels = self
             .levels
             .iter()
-            .map(|(level, cuts)| (*level, cuts.each_ref().map(Cut::complement)));
+            .map(|(level, leaves)| (*level, leaves.complement()));
         LeafSet {
             levels: levels.collect(),
             elsewhere: self.elsewhere.map(|all| !all),
@@ -189,7 +341,7 @@ impl LeafSet {
     }
 
     pub fn contains(&self, leaf: &Leaf) -> bool {
-        self.at(leaf.level)[leaf.token.kind().index()].contains(&leaf.token)
+        self.at(leaf.level).contains(&leaf.token)
     }
 
     /// Whether every leaf of this set is in `other`. Exact.
@@ -202,24 +354,28 @@ impl LeafSet {
         let levels = self
             .levels
             .iter()
-            .map(|(level, cuts)| (level + by, cuts.clone()));
+            .map(|(level, leaves)| (level + by, leaves.clone()));
         LeafSet {
             levels: levels.collect(),
             elsewhere: self.elsewhere,
         }
     }
 
-    /// The leaves of the set when there are finitely many.
+    /// The leaves of the set when there are finitely many, and few numbers.
     pub fn finite(&self) -> Option<Vec<Leaf>> {
         if self.elsewhere != [false; 4] {
             return None;
         }
         let mut leaves = Vec::new();
-        for (level, cuts) in &self.levels {
-            for cut in cuts {
-                let Cut::Only(tokens) = cut else { return None };
-                leaves.extend(tokens.iter().map(|token| Leaf::new(token.clone(), *level)));
-            }
+        for (level, here) in &self.levels {
+            let (Cut::Only(names), Cut::Only(texts)) = (&here.names, &here.texts) else {
+                return None;
+            };
+            let numbers = [here.whole.few(MAX_LISTED)?, here.fractions.few(MAX_LISTED)?];
+            let numbers = numbers.into_iter().flatten().map(Token::Number);
+            let tokens = names.iter().cloned().chain(numbers);
+            let tokens = tokens.chain(texts.iter().cloned());
+            leaves.extend(tokens.map(|token| Leaf::new(token, *level)));
         }
         Some(leaves)
     }
@@ -232,18 +388,49 @@ impl LeafSet {
             return Described::Leaves(leaves);
         }
         let mut levels = self.levels.iter();
-        let (Some((level, cuts)), None, [false, false, false, false]) =
+        let (Some((level, leaves)), None, [false, false, false, false]) =
             (levels.next(), levels.next(), self.elsewhere)
         else {
             return Described::Other;
         };
-        let all = Cut::filled(true);
-        if cuts.iter().any(|cut| *cut != all && !cut.is_nothing()) {
+        if let Some(all) = leaves.whole_kinds() {
+            let kinds = Kind::ALL.into_iter().filter(|kind| all[kind.index()]);
+            return Described::Kinds(kinds.collect(), *level);
+        }
+        self.described_between(leaves, *level)
+    }
+
+    /// The numbers after a number or before one, when the set is that.
+    fn described_between(&self, leaves: &OneLevel, level: Level) -> Described {
+        let (Some((first, last)), Some((first_fraction, last_fraction))) =
+            (leaves.whole.one_run(), leaves.fractions.one_run())
+        else {
+            return Described::Other;
+        };
+        // The number just before the first of the set, and the one just after its last.
+        let first = if before(first, first_fraction) {
+            first
+        } else {
+            first_fraction
+        };
+        let last = if before(last, last_fraction) {
+            last_fraction
+        } else {
+            last
+        };
+        let unbounded = |bits: u64| f64::from_bits(bits).abs() == f64::MAX;
+        let bound = |bits: u64, after: bool| {
+            let beside = next(bits, after).filter(|_| !unbounded(bits));
+            beside.map(f64::from_bits)
+        };
+        let (after, before) = (bound(first, false), bound(last, true));
+        if after.is_none() && before.is_none() || *self != LeafSet::between(after, before, level) {
             return Described::Other;
         }
-        let kinds = Kind::ALL
-            .into_iter()
-            .filter(|kind| cuts[kind.index()] == all);
-        Described::Kinds(kinds.collect(), *level)
+        Described::Between {
+            after,
+            before,
+            level,
+        }
     }
 }

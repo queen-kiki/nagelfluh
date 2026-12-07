@@ -38,6 +38,10 @@ name = "language_server"
 path = "tests/language_server.rs"
 
 [[test]]
+name = "command"
+path = "tests/command.rs"
+
+[[test]]
 name = "benchmark"
 path = "tests/benchmark.rs"
 

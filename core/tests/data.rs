@@ -4,7 +4,7 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use nagelfluh_core::data::{Atom, Data, DataError, Leaf, Token, Tuple};
+use nagelfluh_core::data::{Atom, Atoms, Data, DataError, Kind, Leaf, LeafSet, Token, Tuple};
 use proptest::prelude::*;
 use support::{label, model, name, name_on, num, number, of_model, sum_of, tuple_of, tuples};
 
@@ -231,4 +231,160 @@ fn deeply_nested_data_is_built_asked_and_dropped() {
     assert!(deep.within(&Data::anything().unwrap()).unwrap());
     assert!(deep.meet(&Data::anything().unwrap()).unwrap() == deep);
     assert!(deep.sum(&Data::nothing()) == deep);
+}
+
+/// `within` is exact [18.3], also where no one alternative of the wider type covers an
+/// alternative of the narrower: a run is the empty tuple or an atom and a run.
+#[test]
+fn within_is_decided_where_several_alternatives_cover_together() {
+    let x = name("x");
+    let runs = x.many().unwrap();
+    let unrolled = Data::unit().sum(&tuple_of(&[x.clone(), runs.clone()]));
+    assert!(runs.within(&unrolled).unwrap());
+    assert!(unrolled.within(&runs).unwrap());
+    let at_least_one = tuple_of(&[x.clone(), runs.clone()]);
+    assert!(!runs.within(&at_least_one).unwrap());
+    assert!(at_least_one.within(&runs).unwrap());
+    // Runs of either, as runs of one and then of the other, and so on, are not all of them.
+    let y = name("y");
+    let either = x.sum(&y).many().unwrap();
+    let ordered = tuple_of(&[runs.clone(), y.many().unwrap()]);
+    assert!(ordered.within(&either).unwrap());
+    assert!(!either.within(&ordered).unwrap());
+}
+
+/// Five places of two atoms each are within their thirty-two tuples written out.
+#[test]
+fn within_is_decided_past_what_taking_apart_shows() {
+    let either = name("x").sum(&name("y"));
+    let five = tuple_of(&[
+        either.clone(),
+        either.clone(),
+        either.clone(),
+        either.clone(),
+        either,
+    ]);
+    let mut written_out = Data::nothing();
+    for bits in 0..32u32 {
+        let atoms: Vec<Data> = (0..5)
+            .map(|place| name(if bits >> place & 1 == 0 { "x" } else { "y" }))
+            .collect();
+        written_out = written_out.sum(&tuple_of(&atoms));
+    }
+    assert!(five.within(&written_out).unwrap());
+    assert!(written_out.within(&five).unwrap());
+}
+
+/// What boxes hold is decided the same way: a box of a run against boxes written apart.
+#[test]
+fn within_is_decided_inside_boxes() {
+    let x = name("x");
+    let runs = x.many().unwrap();
+    let unrolled = Data::unit().sum(&tuple_of(&[x, runs.clone()]));
+    let boxed = runs.boxed(label("l"));
+    let apart = Data::unit()
+        .boxed(label("l"))
+        .sum(&unrolled.boxed(label("l")));
+    assert!(boxed.within(&apart).unwrap());
+    assert!(apart.within(&boxed).unwrap());
+    assert!(!boxed.within(&Data::unit().boxed(label("l"))).unwrap());
+    // A recursive type against itself unrolled once.
+    assert!(tree().within(&tree().sum(&name("z"))).unwrap());
+    assert!(!tree().sum(&name("z")).within(&tree()).unwrap());
+}
+
+proptest! {
+    /// What two sets share is within each, and each is within their sum; `within` passes on.
+    #[test]
+    fn within_agrees_with_meet_and_sum(a in tuples(), b in tuples(), c in tuples()) {
+        let (a, b, c) = (of_model(&a), of_model(&b), of_model(&c));
+        let runs = |data: &Data| data.sum(&name("x").many().unwrap());
+        let (a, b) = (runs(&a), b.sum(&tuple_of(&[name("y"), name("x").many().unwrap()])));
+        prop_assert!(a.meet(&b).unwrap().within(&a).unwrap());
+        prop_assert!(a.meet(&b).unwrap().within(&b).unwrap());
+        prop_assert!(a.within(&a.sum(&c)).unwrap());
+        if a.within(&b).unwrap() && b.within(&c).unwrap() {
+            prop_assert!(a.within(&c).unwrap());
+        }
+    }
+}
+
+/// A number on a grid of halves, small enough to list.
+fn half(steps: i32) -> f64 {
+    f64::from(steps) / 2.0
+}
+
+proptest! {
+    /// The numbers above one number and below another are those between them, the ends left
+    /// out; with the numbers at or outside the ends they are all the numbers.
+    #[test]
+    fn numbers_beyond_a_number_are_those_the_order_says(
+        a in -8..=8i32, b in -8..=8i32, p in -10..=10i32,
+    ) {
+        let (above, below) = (number(half(a)).beyond(true), number(half(b)).beyond(false));
+        let between = above.meet(&below).unwrap();
+        let point = number(half(p));
+        prop_assert_eq!(point.within(&above).unwrap(), p > a);
+        prop_assert_eq!(point.within(&below).unwrap(), p < b);
+        prop_assert_eq!(point.within(&between).unwrap(), a < p && p < b);
+        prop_assert_eq!(between.holds_nothing().unwrap(), a >= b);
+        // Above, below and the number itself are every finite number, and no two overlap.
+        let all = above.sum(&number(half(a))).sum(&number(half(a)).beyond(false));
+        prop_assert!(number(1.0e300).within(&all).unwrap());
+        prop_assert!(between.within(&all).unwrap());
+        prop_assert!(!all.within(&above.sum(&number(half(a)).beyond(false))).unwrap());
+        prop_assert_eq!(above.within(&number(half(b)).beyond(true)).unwrap(), a >= b);
+    }
+}
+
+/// The whole numbers between two numbers are listed; `0` and `-0` are one number, and nothing
+/// is above or below what is not a number.
+#[test]
+fn numbers_between_are_listed_and_zero_is_one_number() {
+    let whole = Data::atoms(Atoms::leaves(LeafSet::kinds(&[Kind::Whole], 0)));
+    let between = number(1.5).beyond(true).meet(&number(5.0).beyond(false));
+    let listed = between.unwrap().meet(&whole).unwrap();
+    let expected: BTreeSet<Tuple> = [2.0, 3.0, 4.0]
+        .map(|x| vec![Atom::Leaf(Leaf::new(Token::number(x), 0))])
+        .into();
+    assert_eq!(model(&listed), expected);
+    assert!(!number(0.0).within(&number(-0.0).beyond(true)).unwrap());
+    assert!(!number(-0.0).within(&number(0.0).beyond(false)).unwrap());
+    assert!(number(f64::NAN).beyond(true).holds_nothing().unwrap());
+    assert!(name("x").beyond(true).holds_nothing().unwrap());
+    // On its own level only.
+    assert!(
+        !number(4.0)
+            .shifted(1)
+            .within(&number(3.0).beyond(true))
+            .unwrap()
+    );
+    assert!(
+        number(4.0)
+            .shifted(1)
+            .within(&number(3.0).shifted(1).beyond(true))
+            .unwrap()
+    );
+    assert_eq!(number(3.0).beyond(true).to_string(), "above 3");
+}
+
+/// Data nested many boxes deep asks about what the same boxes hold again and again; `within`
+/// and `&` answer each such question once, so their work does not double with every layer.
+#[test]
+fn within_and_meet_of_deeply_nested_data_keep_step_with_its_size() {
+    let mut narrow = name("a");
+    let mut wide = sum_of(&[name("a"), name("b")]);
+    for _ in 0..40 {
+        narrow = sum_of(&[name("a"), tuple_of(&[narrow.clone(), narrow]).boxed(None)]);
+        wide = sum_of(&[
+            name("a"),
+            name("b"),
+            tuple_of(&[wide.clone(), wide]).boxed(None),
+        ]);
+    }
+    let started = std::time::Instant::now();
+    assert!(narrow.within(&wide).unwrap());
+    assert!(!wide.within(&narrow).unwrap());
+    assert!(narrow.meet(&wide).unwrap().same(&narrow).unwrap());
+    assert!(started.elapsed().as_secs() < 5);
 }

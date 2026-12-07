@@ -2,6 +2,7 @@
 //! document symbols, completions (including module members), semantic tokens, and what the
 //! document provides. Built on the
 //! checker's findings, `editor::editor_graph` types, `parse::outline`, and `Host` modules.
+//! Over 300 lines: one method per request of the editor, and the walks they share.
 
 pub mod lines;
 pub mod server;

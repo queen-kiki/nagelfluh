@@ -1,7 +1,7 @@
 // A small 1D kinematics and tagged-command benchmark.
 // Exercises: modules, givens, records, label lookup, projection, named tags,
 // sums of functions (domain dispatch), higher-order arrow types, ascription,
-// lift, Atom@1*, a function of a pair, fold over a count and local definitions.
+// lift, Atom@1*, a function of a pair, a generic fold over a count and local definitions.
 
 use math;
 
@@ -30,12 +30,14 @@ id0 = (x :: Atom@1*) => x;
 checked_tag = unbox {id0 #ok};
 lifted_ok = lift checked_tag;
 
-// Iteration defined in the language: a fold over the chain of boxes `nat n`.
-iter = (n :: Int) => (f :: Any -> Any) => z =>
-    fold (((k :: (z: ())) => z) | ((k :: (s: Any)) => f k.s)) (nat n);
+// Iteration defined in the language: a fold over the chain of boxes `nat n`. It is generic in
+// the type `S` of what it steps: a function fits `S -> S` only when it takes all of `S`.
+iter = (S :: Any) => (n :: Int) => (f :: S -> S) => (z :: S) =>
+    fold (((k :: (z: ())) => z) | ((k :: (s: S)) => f k.s)) (nat n);
 
 // Integrate kinematics for 4 steps: x' = x + v, v' = v * 0.5 + 1.0.
-step = (s :: (x: Num, v: Num)) =>
+State = (x: Num, v: Num);
+step = (s :: State) =>
     nx = s.x + s.v;
     nv = s.v * 0.5 + 1.0;
     (x: nx, v: nv);
@@ -44,6 +46,6 @@ start = (x: scaled.0 + offset, v: scaled.1);
 after_thrust = apply_cmd (kind: #thrust, force: 3.0) start;
 after_brake = apply_cmd (kind: #brake, factor: 0.5) after_thrust;
 after_coast = apply_cmd (kind: #coast) after_brake;
-final = iter 4 step after_coast;
+final = iter State 4 step after_coast;
 
 provide (x: final.x, v: final.v, tag: checked_tag, lifted: lifted_ok)

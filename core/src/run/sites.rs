@@ -21,27 +21,35 @@ impl Runner {
     /// What `value` holds when it is one box labelled `label`.
     pub(super) fn opened(&mut self, value: &Value, label: &Label) -> Result<Value, EvalError> {
         let one_box = Data::anything()?.boxed(label.clone());
-        if drops(value, &one_box, &|has| has == label)? {
+        let dropped = drops(value, &one_box, &|has| has == label)?;
+        if dropped {
             self.found(FindingKind::NoSuchBox, None);
         }
-        Ok(value.unboxed(label)?)
+        Ok(kept(value.unboxed(label)?, dropped))
     }
 
     /// `value.label`
     pub(super) fn read(&mut self, value: &Value, label: &Label) -> Result<Value, EvalError> {
-        if reading_drops(value, label)? {
+        let dropped = reading_drops(value, label)?;
+        if dropped {
             self.found(FindingKind::NoSuchBox, None);
         }
-        Ok(value.got(label)?)
+        Ok(kept(value.got(label)?, dropped))
     }
 
     /// `value.index`
     pub(super) fn projected(&mut self, value: &Value, index: usize) -> Result<Value, EvalError> {
-        if drops(value, &longer_than(index)?, &|_| false)? {
+        let dropped = drops(value, &longer_than(index)?, &|_| false)?;
+        if dropped {
             self.found(FindingKind::PastTheEnd, None);
         }
-        Ok(value.projected(index)?)
+        Ok(kept(value.projected(index)?, dropped))
     }
+}
+
+/// What is left where something was dropped: of what is not known exactly, that or nothing.
+fn kept(value: Value, dropped: bool) -> Value {
+    if dropped { value.unless_known() } else { value }
 }
 
 /// Whether a part of `value` is something and not of the shape: its data is not within

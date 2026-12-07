@@ -190,7 +190,8 @@ where
 /// A whole file, to the end of the input. It recovers from an error in a definition's value
 /// by skipping to the definition's semicolon, and from a line that is no definition by
 /// skipping to its semicolon, each an error and no statement; the definitions around it are
-/// parsed as usual (what an editor needs of a file being edited).
+/// parsed as usual (what an editor needs of a file being edited). Over 60 lines: one
+/// parser per kind of statement, with its recovery.
 pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,

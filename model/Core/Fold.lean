@@ -109,6 +109,49 @@ theorem fold_box_within (F : Value α) (l : Option α) (a : Value α) :
   rw [foldTuple_one] at hr
   exact app_mono (within_refl F) (box_mono l fun v hv => ⟨w, hw, hv⟩) r hr
 
+/-! ## A fold of something is something -/
+
+mutual
+  /-- `F` is given `x` while the atom is folded. -/
+  def givenAtom (F : Value α) : Atom α → Value α → Prop
+    | .leaf _ _, _ => False
+    | .step _ _, _ => False
+    | .box l w, x => x = box l (foldTuple F w) ∨ givenTuple F w x
+  /-- `F` is given `x` while the tuple is folded. -/
+  def givenTuple (F : Value α) : Tuple α → Value α → Prop
+    | [], _ => False
+    | a :: w, x => givenAtom F a x ∨ givenTuple F w x
+end
+
+/-- `foldGiven F a x`: `x` is one of the pieces `F` is given while `a` is folded: a box of a
+tuple of `a`, its content folded [15.13]. -/
+def foldGiven (F a x : Value α) : Prop := ∃ w, a w ∧ givenTuple F w x
+
+mutual
+  theorem foldAtom_inhabited {F : Value α} : ∀ a : Atom α,
+      (∀ x, givenAtom F a x → Inhabited x → Inhabited (app F x)) → Inhabited (foldAtom F a)
+    | .leaf x n, _ => ⟨_, rfl⟩
+    | .step β b, _ => ⟨_, rfl⟩
+    | .box l w, h => by
+      obtain ⟨u, hu⟩ := foldTuple_inhabited w fun x hx => h x (Or.inr hx)
+      exact h _ (Or.inl rfl) ⟨[Atom.box l u], u, hu, rfl⟩
+  theorem foldTuple_inhabited {F : Value α} : ∀ w : Tuple α,
+      (∀ x, givenTuple F w x → Inhabited x → Inhabited (app F x)) → Inhabited (foldTuple F w)
+    | [], _ => ⟨[], rfl⟩
+    | a :: w, h => by
+      obtain ⟨u, hu⟩ := foldAtom_inhabited a fun x hx => h x (Or.inl hx)
+      obtain ⟨v, hv⟩ := foldTuple_inhabited w fun x hx => h x (Or.inr hx)
+      exact ⟨u ++ v, u, v, hu, hv, rfl⟩
+end
+
+/-- A fold of something is something, when `F` gives something for every piece it is given
+that is something [15.13]. -/
+theorem fold_inhabited {F a : Value α} (ha : Inhabited a)
+    (h : ∀ x, foldGiven F a x → Inhabited x → Inhabited (app F x)) : Inhabited (fold F a) := by
+  obtain ⟨w, hw⟩ := ha
+  obtain ⟨r, hr⟩ := foldTuple_inhabited w fun x hx => h x ⟨w, hw, hx⟩
+  exact ⟨r, w, hw, hr⟩
+
 /-! ## Bigger in, bigger out; continuity; `lift` -/
 
 mutual
@@ -125,6 +168,35 @@ end
 /-- [15.8] -/
 theorem fold_mono {F F' a a' : Value α} (hF : F ⊑ F') (ha : a ⊑ a') : fold F a ⊑ fold F' a' := by
   rintro r ⟨w, hw, hr⟩; exact ⟨w, ha w hw, foldTuple_mono hF w r hr⟩
+
+mutual
+  theorem givenAtom_mono {F F' : Value α} (hF : F ⊑ F') : ∀ (a : Atom α) (x : Value α),
+      givenAtom F a x → ∃ x', givenAtom F' a x' ∧ x ⊑ x'
+    | .leaf _ _, _, h => h.elim
+    | .step _ _, _, h => h.elim
+    | .box l w, x, h => by
+      rcases h with rfl | h
+      · exact ⟨_, Or.inl rfl, box_mono l (foldTuple_mono hF w)⟩
+      · obtain ⟨x', hx', hle⟩ := givenTuple_mono hF w x h
+        exact ⟨x', Or.inr hx', hle⟩
+  theorem givenTuple_mono {F F' : Value α} (hF : F ⊑ F') : ∀ (w : Tuple α) (x : Value α),
+      givenTuple F w x → ∃ x', givenTuple F' w x' ∧ x ⊑ x'
+    | [], _, h => h.elim
+    | a :: w, x, h => by
+      rcases h with h | h
+      · obtain ⟨x', hx', hle⟩ := givenAtom_mono hF a x h
+        exact ⟨x', Or.inl hx', hle⟩
+      · obtain ⟨x', hx', hle⟩ := givenTuple_mono hF w x h
+        exact ⟨x', Or.inr hx', hle⟩
+end
+
+/-- Folding more with a bigger function gives it, for every piece, a piece that holds it
+[15.14]. -/
+theorem foldGiven_mono {F F' a a' x : Value α} (hF : F ⊑ F') (ha : a ⊑ a')
+    (h : foldGiven F a x) : ∃ x', foldGiven F' a' x' ∧ x ⊑ x' := by
+  obtain ⟨w, hw, hx⟩ := h
+  obtain ⟨x', hx', hle⟩ := givenTuple_mono hF w x hx
+  exact ⟨x', ⟨w, ha w hw, hx'⟩, hle⟩
 
 mutual
   theorem Cont_foldAtom {f : Value α → Value α} (hf : Cont f) :

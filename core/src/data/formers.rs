@@ -29,6 +29,12 @@ impl Data {
         Ok(self.runs()?.named(name))
     }
 
+    /// `self*` of data that names no recursive type from outside it, worked out at once: an
+    /// error here, not when the run is looked at, where a tuple of it is not one atom.
+    pub fn many_at_once(&self) -> Result<Data, DataError> {
+        Data::from_sequences(self.forced()?).many()
+    }
+
     fn runs(&self) -> Result<Data, DataError> {
         if self
             .alternatives()
@@ -46,6 +52,19 @@ impl Data {
             atoms = atoms.union(one);
         }
         Ok(Data::from_alternatives([vec![Item::many(atoms)]]))
+    }
+
+    /// The numbers after some number of the data, on its level, or before some number of it.
+    /// What in the data is not one number has none. A relation between numbers, as data:
+    /// what is larger than `x`.
+    pub fn beyond(&self, after: bool) -> Data {
+        let single = self.alternatives().iter().filter_map(|alternative| {
+            let [Item::Now(Place::One(atoms))] = alternative.as_slice() else {
+                return None;
+            };
+            Some(vec![Item::one(Atoms::leaves(atoms.leaves.beyond(after)))])
+        });
+        Data::from_alternatives(single)
     }
 
     /// The data with every leaf moved `by` levels: `lift` is one level up.

@@ -82,11 +82,15 @@ fn the_server_publishes_diagnostics_answers_hover_and_shuts_down() {
     client.notify("textDocument/didOpen", opened);
     let published = client.notification("textDocument/publishDiagnostics");
     let diagnostics = &published.params["diagnostics"];
-    assert_eq!(diagnostics.as_array().map(Vec::len), Some(1));
-    assert!(
-        diagnostics[0]["message"]
+    let said = |diagnostic: &serde_json::Value| {
+        diagnostic["message"]
             .as_str()
-            .is_some_and(|m| m.contains("adopt")),
+            .is_some_and(|m| m.contains("adopt"))
+    };
+    assert!(
+        diagnostics
+            .as_array()
+            .is_some_and(|all| all.iter().any(said)),
         "{diagnostics}"
     );
 

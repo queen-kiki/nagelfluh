@@ -1,7 +1,12 @@
 //! Sets of single atoms: leaves, and boxes by label with what the boxes may hold. A label is
 //! part of its box and has no level. Knows data only as what a box holds.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 use super::{DataError, hedge::Data, leaf_set::LeafSet};
 
@@ -20,10 +25,62 @@ pub struct Atoms {
 
 /// A set of boxes: what the boxes with each listed label may hold, and what the boxes with any
 /// other label may hold.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Boxes {
     by_label: BTreeMap<Label, Arc<Data>>,
     others: Arc<Data>,
+}
+
+/// The order of what two boxes hold; a piece is not read to compare it with itself. Nested
+/// data shares what its boxes hold, so comparing it stays in step with its size.
+fn contents_ordered(mine: &Arc<Data>, theirs: &Arc<Data>) -> Ordering {
+    if Arc::ptr_eq(mine, theirs) {
+        Ordering::Equal
+    } else {
+        mine.cmp(theirs)
+    }
+}
+
+impl Ord for Boxes {
+    fn cmp(&self, other: &Boxes) -> Ordering {
+        let mut mine = self.by_label.iter();
+        let mut theirs = other.by_label.iter();
+        loop {
+            let ordered = match (mine.next(), theirs.next()) {
+                (None, None) => break,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some((label, content)), Some((other_label, other_content))) => label
+                    .cmp(other_label)
+                    .then_with(|| contents_ordered(content, other_content)),
+            };
+            if ordered != Ordering::Equal {
+                return ordered;
+            }
+        }
+        contents_ordered(&self.others, &other.others)
+    }
+}
+
+impl PartialOrd for Boxes {
+    fn partial_cmp(&self, other: &Boxes) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Boxes {
+    fn eq(&self, other: &Boxes) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Boxes {}
+
+impl Hash for Boxes {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.by_label.hash(state);
+        self.others.hash(state);
+    }
 }
 
 impl Boxes {

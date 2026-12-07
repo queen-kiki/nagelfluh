@@ -11,7 +11,6 @@ use support::{file, kinds, ran, type_of, value_of};
 
 /// A source, the value it prints as, and the type the check gives it; neither has a finding.
 const CLEAN: &[(&str, &str, &str)] = &[
-    ("!", "!", "!"),
     ("()", "()", "()"),
     ("#a", "#a", "#a@1"),
     ("#a@2", "#a@2", "#a@3"),
@@ -68,6 +67,7 @@ const CLEAN: &[(&str, &str, &str)] = &[
 /// A source, the value it prints as, and the kinds of its findings: the same in a run and in
 /// a check.
 const DROPPING: &[(&str, &str, &[FindingKind])] = &[
+    ("!", "!", &[FindingKind::Nothing]),
     ("1 :: Text", "!", &[FindingKind::DoesNotFit]),
     ("((x :: Text) => x) 1", "!", &[FindingKind::ArgumentDropped]),
     (
@@ -162,12 +162,14 @@ fn a_pair_of_functions_is_not_a_function() {
 }
 
 /// A record is strict: with a part that is nothing it is nothing [22.11], also where it is
-/// fitted. So a function that cannot take a record gives nothing for it, what two alternative
-/// functions give is then the other's result alone, and a wrong argument to that is found.
+/// fitted, and nothing is failure. A function that cannot take a record is not reached by
+/// it, so what two alternative functions give is the other's result alone, and a wrong
+/// argument to that is found.
 #[test]
 fn a_record_with_a_part_that_is_nothing_is_nothing() {
+    let nothing = vec![FindingKind::Nothing];
     for source in ["{!}", "l: !", "(a: !, f: (x => x))", "{!, 1}"] {
-        assert_eq!(value_of(source), ("!".into(), vec![]), "{source}");
+        assert_eq!(value_of(source), ("!".into(), nothing.clone()), "{source}");
     }
     let both = "h = (n :: Num) => n + 1; \
         f1 = (p :: (a: Num, g: Num -> Num)) => (x :: Num) => (p.g x, x); \
@@ -180,6 +182,97 @@ fn a_record_with_a_part_that_is_nothing_is_nothing() {
         ("!".into(), dropped.clone())
     );
     assert_eq!(type_of(&format!("{both} both \"t\"")).1, dropped);
+}
+
+/// A function type is a test, settled where a function is given it. One that takes less than
+/// the type takes does not have the type: that is found where it is given, not where it is
+/// later called. The function stays what it is.
+#[test]
+fn a_function_that_takes_less_than_its_type_asks_does_not_fit() {
+    let dropped = vec![FindingKind::ArgumentDropped];
+    let narrow = "((g :: Num -> Num) => g) ((x :: Int) => x)";
+    let as_it_is = "(x :: Int) => x";
+    assert_eq!(value_of(narrow), (as_it_is.into(), dropped.clone()));
+    assert_eq!(type_of(narrow).1, dropped);
+    let wide = "((g :: Int -> Int) => g 2) ((x :: Num) => x)";
+    assert_eq!(value_of(wide), ("2".into(), vec![]));
+    assert_eq!(type_of(wide).1, vec![]);
+    let not_every = "((h :: Any -> Any) => h 1) ((x :: Num) => x)";
+    assert_eq!(value_of(not_every), ("1".into(), dropped));
+    let generic = "twice = (S :: Any) => (f :: S -> S) => (z :: S) => f (f z); \
+        twice Num ((x :: Num) => x + 1) 1";
+    assert_eq!(value_of(generic), ("3".into(), vec![]));
+    assert_eq!(type_of(generic).1, vec![]);
+}
+
+/// A function whose result is not of the type its function type gives does not fit either,
+/// and that too is found where it is given, before it is called [25.11].
+#[test]
+fn a_result_of_the_wrong_type_is_found_where_the_function_is_given() {
+    let dropped = vec![FindingKind::ArgumentDropped];
+    let never_called = "((g :: Num -> Num) => 0) ((x :: Num) => \"a\")";
+    assert_eq!(value_of(never_called), ("0".into(), dropped.clone()));
+    assert_eq!(type_of(never_called).1, dropped);
+    let ascribed = "((x :: Num) => \"a\") :: Num -> Num";
+    assert_eq!(value_of(ascribed).1, vec![FindingKind::DoesNotFit]);
+    let fine = "((g :: Num -> Num) => 0) ((x :: Num) => x + 1)";
+    assert_eq!(value_of(fine), ("0".into(), vec![]));
+}
+
+/// A domain that holds functions is settled where the function is given too: a function that
+/// calls its parameter with any number is not one for functions on whole numbers only.
+#[test]
+fn a_domain_that_holds_functions_is_settled_where_the_function_is_given() {
+    let dropped = vec![FindingKind::ArgumentDropped];
+    let asks_more = "((k :: (Int -> Num) -> Num) => 0) ((h :: Num -> Num) => h 1.5)";
+    assert_eq!(value_of(asks_more), ("0".into(), dropped.clone()));
+    assert_eq!(type_of(asks_more).1, dropped);
+    let asks_less = "((k :: (Num -> Num) -> Num) => 0) ((h :: Int -> Num) => h 1)";
+    assert_eq!(value_of(asks_less), ("0".into(), vec![]));
+    assert_eq!(type_of(asks_less).1, vec![]);
+    let wrong_result = "((k :: (Num -> Num) -> Num) => 0) ((h :: Num -> Text) => 1)";
+    assert_eq!(value_of(wrong_result).1, dropped);
+}
+
+/// A function met with a function type with which it shares no argument is nothing, so
+/// alternatives that take functions of different types each get their own. Written out, that
+/// nothing is failure.
+#[test]
+fn a_function_that_shares_nothing_with_a_function_type_is_nothing() {
+    let disjoint = "((x :: Int) => x) & lower (Text -> Text)";
+    assert_eq!(value_of(disjoint), ("!".into(), vec![FindingKind::Nothing]));
+    let either = "(((f :: Int -> Int) => #i) | ((f :: Text -> Text) => #t)) ((x :: Int) => x)";
+    assert_eq!(value_of(either), ("#i".into(), vec![]));
+}
+
+/// The type of a result may depend on the argument. It is then not known where a function is
+/// fitted, and the result is settled at each call [25.11].
+#[test]
+fn a_result_type_that_depends_on_the_argument_is_settled_at_the_call() {
+    let same = "same = (g :: (x :: Num) -> x) => g;";
+    let kept = format!("{same} same ((x :: Num) => x) 3");
+    assert_eq!(value_of(&kept), ("3".into(), vec![]));
+    let other = format!("{same} same ((x :: Num) => x + 1) 3");
+    assert_eq!(
+        value_of(&other),
+        ("!".into(), vec![FindingKind::ResultDropped])
+    );
+    let unused = format!("{same} same ((x :: Num) => x + 1)");
+    assert_eq!(value_of(&unused).1, vec![]);
+}
+
+/// Alternatives of functions are one function: they fit a function type when together they
+/// take all it takes, and what one of them does not take is not dropped.
+#[test]
+fn alternatives_of_functions_fit_a_function_type_together() {
+    let either = "either = ((x :: Num) => #n) | ((x :: Text) => #t);";
+    let both = format!("{either} ((h :: (Num | Text) -> Any) => h (1 | \"a\")) either");
+    assert_eq!(value_of(&both), ("#n | #t".into(), vec![]));
+    assert_eq!(type_of(&both).1, vec![]);
+    let one = format!("{either} ((h :: (Num | Text) -> Any) => h 1) either");
+    assert_eq!(value_of(&one), ("#n".into(), vec![]));
+    let more = format!("{either} ((h :: (Num | Text | #x@1) -> Any) => h 1) either");
+    assert_eq!(value_of(&more).1, vec![FindingKind::ArgumentDropped]);
 }
 
 #[test]
@@ -251,4 +344,129 @@ fn the_example_runs_and_checks() {
     let outcome = ran(&parsed);
     assert_eq!(kinds(&outcome), []);
     assert_eq!(kinds(&support::checked(&parsed)), []);
+}
+
+/// In a check an input is something of its type. Where the check cannot show a value to be
+/// something, that is a type error: `!` is failure.
+#[test]
+fn a_value_that_may_be_nothing_is_a_type_error() {
+    let typed = |term: &str| {
+        let source = format!("in = given (x: Num);\nprovide {term}");
+        kinds(&support::checked(&file(&source)))
+    };
+    assert_eq!(typed("in.x"), []);
+    assert_eq!(typed("in.x + 1"), []);
+    assert_eq!(typed("((y :: Num) => (y, y)) in.x"), []);
+    // What a number shares with the whole numbers may be nothing.
+    assert_eq!(typed("in.x & lower Int"), [FindingKind::Nothing]);
+    assert_eq!(
+        typed("((y :: Num) => y + 1) (in.x & lower Int)"),
+        [FindingKind::Nothing]
+    );
+    // A function that does not take every number is not given one.
+    assert_eq!(
+        typed("((y :: Int) => y) in.x"),
+        [FindingKind::ArgumentDropped]
+    );
+}
+
+/// Alternatives of functions that together take an argument give, for one that is not known,
+/// the join of what each gives.
+#[test]
+fn alternatives_that_take_an_argument_together_give_something() {
+    let source = "in = given (s: (circle: Num | square: Num));\n\
+        provide (((c :: (circle: Num)) => c.circle * 3) \
+        | ((q :: (square: Num)) => q.square * 4)) in.s";
+    let outcome = support::checked(&file(source));
+    assert_eq!(
+        (
+            nagelfluh::parse::print_type(&outcome.value),
+            kinds(&outcome)
+        ),
+        ("Num".into(), vec![])
+    );
+}
+
+/// A fold has the type its function gives: one pass, with every box inside a box taken as what
+/// the function gives on all it takes [16.5]. Where the function may give nothing, that is a
+/// type error.
+#[test]
+fn a_fold_has_the_type_its_function_gives() {
+    let typed = |handlers: &str| {
+        let source = format!(
+            "in = given (tree: μ T. leaf: Num | node: (T, T));\n\
+             provide fold ({handlers}) in.tree"
+        );
+        let outcome = support::checked(&file(&source));
+        (
+            nagelfluh::parse::print_type(&outcome.value),
+            kinds(&outcome),
+        )
+    };
+    let node = "((n :: (node: (Num, Num))) => n.node.0 + n.node.1)";
+    let count = format!("((n :: (leaf: Num)) => 1) | {node}");
+    assert_eq!(typed(&count), ("Num".into(), vec![]));
+    let sum = format!("((n :: (leaf: Num)) => n.leaf) | {node}");
+    assert_eq!(typed(&sum), ("Num".into(), vec![]));
+    let whole_only = format!("((n :: (leaf: Num)) => n.leaf & lower Int) | {node}");
+    assert!(typed(&whole_only).1.contains(&FindingKind::Nothing));
+}
+
+/// A fold that builds a longer tuple with every layer has a type too: the function says what
+/// is under a layer.
+#[test]
+fn a_fold_that_builds_a_tuple_has_a_type() {
+    let typed = |of_layer: &str| {
+        let source = format!(
+            "in = given (drink: (μ L. glass: () | layer: (Num, L)));\n\
+             provide fold (((g :: (glass: ())) => ()) | ({of_layer})) in.drink"
+        );
+        kinds(&support::checked(&file(&source)))
+    };
+    assert_eq!(typed("(l :: (layer: (Num, Num*))) => l.layer"), []);
+    assert_eq!(typed("(l :: (layer: Any)) => l.layer"), []);
+    // A function that takes less under a layer than is there is not given it.
+    assert!(typed("(l :: (layer: (Num, Num))) => l.layer").contains(&FindingKind::ArgumentDropped));
+}
+
+/// A relation between values is a type [28.10]: `math.above x` is the numbers larger than `x`,
+/// and a function type whose result depends on its argument says what the function gives for
+/// each argument. It is settled at each call, where the argument is known.
+#[test]
+fn a_relation_between_the_argument_and_the_result_is_a_type() {
+    let ran = |term: &str| {
+        let source = format!("use math;\nprovide {term}");
+        let outcome = ran(&file(&source));
+        (nagelfluh::parse::print(&outcome.value), kinds(&outcome))
+    };
+    assert_eq!(ran("math.above 3"), ("above 3".into(), vec![]));
+    assert_eq!(
+        ran("math.above 3 & math.below 5"),
+        ("above 3 & below 5".into(), vec![])
+    );
+    assert_eq!(ran("4.5 & math.above 3"), ("4.5".into(), vec![]));
+    assert_eq!(
+        ran("3 & math.above 3"),
+        ("!".into(), vec![FindingKind::Nothing])
+    );
+    assert_eq!(
+        ran("math.above 2 & math.below 6 & lower Int"),
+        ("3 | 4 | 5".into(), vec![])
+    );
+    let grows = "grows = (g :: (x :: Num) -> math.above x) => g;";
+    assert_eq!(
+        ran(&format!("{grows} grows ((x :: Num) => x + 1) 3")),
+        ("4".into(), vec![])
+    );
+    let shrinks = format!("{grows} grows ((x :: Num) => x - 1) 3");
+    assert_eq!(
+        ran(&shrinks),
+        ("!".into(), vec![FindingKind::ResultDropped])
+    );
+    // The pairs whose second is larger than the argument.
+    let pairs = "after = (g :: (x :: Num) -> (Num, math.above x)) => g;";
+    let kept = format!("{pairs} after ((x :: Num) => (x, x * 2)) 3");
+    assert_eq!(ran(&kept), ("3, 6".into(), vec![]));
+    let lost = format!("{pairs} after ((x :: Num) => (x, x)) 3");
+    assert_eq!(ran(&lost), ("!".into(), vec![FindingKind::ResultDropped]));
 }

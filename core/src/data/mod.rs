@@ -7,10 +7,12 @@ mod atoms;
 mod decide;
 mod formers;
 mod hedge;
+mod include;
 mod leaf;
 mod leaf_set;
 mod meet;
 mod print;
+mod ranges;
 mod recursive;
 mod tuples;
 
@@ -29,4 +31,6 @@ pub enum DataError {
     Unguarded,
     #[error("`*` of tuples that are not single atoms")]
     ManyOfTuples,
+    #[error("more than {limit} states to decide `within`")]
+    TooManyStates { limit: usize },
 }

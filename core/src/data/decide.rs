@@ -1,13 +1,17 @@
-//! Deciding: is this data within that, and does it hold anything. `within` is "this can show
-//! it": `true` is certain, `false` means not shown. It is exact for finitely many tuples of
-//! leaves against any data, which is every fit of a run. Between two types it shows what one
-//! alternative of the wider covers, taking sets of atoms apart where that helps. Between
-//! recursive types a question that comes back to itself is answered yes: the tuples are finite.
+//! Deciding: is this data within that, and does it hold anything. Both are exact [18.3].
+//! `within` first looks for what one alternative of the wider data covers, taking sets of
+//! atoms apart where that helps; that shows most of what is true at once. What it does not
+//! show is decided in `include.rs`. Between recursive types a question that comes back to
+//! itself is answered yes: the tuples are finite. Over 300 lines: the two questions and the
+//! memory of what was asked, which they share.
+
+use std::{collections::HashMap, sync::Arc};
 
 use super::{
     DataError,
     atoms::Atoms,
     hedge::{Data, Place, Sequence},
+    include::MAX_STATES,
 };
 use crate::deep::deep;
 
@@ -15,17 +19,17 @@ use crate::deep::deep;
 const MAX_SPLITS: usize = 4;
 
 impl Data {
-    /// Whether every tuple of `self` is in `other`, as far as this can show it.
+    /// Whether every tuple of `self` is in `other`. Exact [18.3].
     pub fn within(&self, other: &Data) -> Result<bool, DataError> {
         Deciding::default().within(self, other)
     }
 
-    /// Whether both hold the same tuples, as far as this can show it.
+    /// Whether both hold the same tuples. Exact.
     pub fn same(&self, other: &Data) -> Result<bool, DataError> {
         Ok(self.within(other)? && other.within(self)?)
     }
 
-    /// Whether the data is `Any`, as far as this can show it. Every tuple of data is in `Any`,
+    /// Whether the data is `Any`. Every tuple of data is in `Any`,
     /// so this asks whether `Any` is within the data; data that is finite in depth is not.
     pub fn is_anything(&self) -> Result<bool, DataError> {
         if self.known_as_anything() || self.is_plain() {
@@ -78,21 +82,67 @@ fn shorter(data: &Data) -> Data {
 
 /// One question and the questions it came from.
 #[derive(Default)]
-struct Deciding {
-    /// The pairs being shown: asked again, the answer is yes.
-    assumed: Vec<(Data, Data)>,
+pub(super) struct Deciding {
+    /// The pairs being shown, and those shown since: asked again, the answer is yes.
+    assumed: Vec<(Arc<Data>, Arc<Data>)>,
     /// The data being searched for a tuple: asked again, there is none this way.
     searched: Vec<Data>,
+    /// The answers so far that rest on no pair being assumed: every answer about plain data,
+    /// and every "no". Nested data asks the same question about what its boxes hold many
+    /// times over; answered once, the work stays in step with the size.
+    answered: HashMap<(Asked, Asked), bool>,
+    /// The pieces the answers are about, kept so that no other piece comes to stand where
+    /// one of them stood.
+    pub(super) kept: Vec<Arc<Data>>,
+    /// The ways a tuple of plain content can be among several pieces of data
+    /// (`include.rs`), by what was asked.
+    pub(super) ways: HashMap<(Asked, Vec<Asked>), Vec<Vec<bool>>>,
+    /// The states walked through so far.
+    walked: usize,
+}
+
+/// What a question is about. Plain data is the piece it is: nested data shares what its
+/// boxes hold, and reading all of it to tell two pieces apart would take as long as the
+/// work it saves. Data that waits to be worked out is how it is written, since working it
+/// out makes it anew each time.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Asked {
+    Piece(*const Data),
+    Written(Arc<Data>),
+}
+
+impl Asked {
+    pub(super) fn about(data: &Arc<Data>) -> Asked {
+        if data.is_plain() {
+            Asked::Piece(Arc::as_ptr(data))
+        } else {
+            Asked::Written(data.clone())
+        }
+    }
 }
 
 impl Deciding {
+    /// One more state walked through; an error past the most one `within` may walk.
+    pub(super) fn step(&mut self) -> Result<(), DataError> {
+        self.walked += 1;
+        if self.walked > MAX_STATES {
+            return Err(DataError::TooManyStates { limit: MAX_STATES });
+        }
+        Ok(())
+    }
+
     fn within(&mut self, narrow: &Data, wide: &Data) -> Result<bool, DataError> {
-        if wide.known_as_anything() || narrow == wide {
+        // Plain data is not read to see whether the two are written alike: nested, that takes
+        // as long as deciding.
+        if wide.known_as_anything() || (!narrow.is_plain() && narrow == wide) {
             return Ok(true);
         }
+        self.step()?;
         let wide = wide.forced()?;
         for alternative in narrow.forced()? {
-            if !self.covered(&alternative, &wide, MAX_SPLITS)? {
+            if !self.covered(&alternative, &wide, MAX_SPLITS)?
+                && !self.included(&alternative, &wide)?
+            {
                 return Ok(false);
             }
         }
@@ -154,14 +204,24 @@ impl Deciding {
         self.content_within(narrow.boxes.others(), wide.boxes.others())
     }
 
-    fn content_within(&mut self, narrow: &Data, wide: &Data) -> Result<bool, DataError> {
-        if narrow.is_nothing() || wide.known_as_anything() || narrow == wide {
+    pub(super) fn content_within(
+        &mut self,
+        narrow: &Arc<Data>,
+        wide: &Arc<Data>,
+    ) -> Result<bool, DataError> {
+        if narrow.is_nothing() || wide.known_as_anything() || Arc::ptr_eq(narrow, wide) {
             return Ok(true);
         }
-        // Plain data is finite in depth: the question gets smaller each time and is not asked
-        // again.
+        let asked = (Asked::about(narrow), Asked::about(wide));
+        // Plain data is finite in depth: the question gets smaller each time, and its answer
+        // rests on no pair being shown.
         if narrow.is_plain() {
-            return deep(|| self.within(narrow, wide));
+            if let Some(answer) = self.answered.get(&asked) {
+                return Ok(*answer);
+            }
+            let answer = deep(|| self.within(narrow, wide))?;
+            self.keep(asked, answer, narrow, wide);
+            return Ok(answer);
         }
         if self
             .assumed
@@ -170,14 +230,30 @@ impl Deciding {
         {
             return Ok(true);
         }
+        if self.answered.contains_key(&asked) {
+            return Ok(false);
+        }
+        // A pair that was shown stays assumed: what showed it rests only on pairs assumed
+        // before it, and those go only together with it. A pair that was not shown takes
+        // with it all that was assumed while it was tried, and is not within whatever is
+        // assumed, so that answer is kept.
+        let before = self.assumed.len();
         self.assumed.push((narrow.clone(), wide.clone()));
-        let within = deep(|| self.within(narrow, wide));
-        self.assumed.pop();
-        within
+        let within = deep(|| self.within(narrow, wide))?;
+        if !within {
+            self.assumed.truncate(before);
+            self.keep(asked, false, narrow, wide);
+        }
+        Ok(within)
+    }
+
+    fn keep(&mut self, asked: (Asked, Asked), answer: bool, narrow: &Arc<Data>, wide: &Arc<Data>) {
+        self.answered.insert(asked, answer);
+        self.kept.extend([narrow.clone(), wide.clone()]);
     }
 
     /// Whether the data holds a tuple.
-    fn inhabited(&mut self, data: &Data) -> Result<bool, DataError> {
+    pub(super) fn inhabited(&mut self, data: &Data) -> Result<bool, DataError> {
         if data.is_plain() {
             return Ok(data.plain_and_inhabited());
         }

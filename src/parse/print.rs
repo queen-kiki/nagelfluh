@@ -3,7 +3,7 @@
 //! what it captured as its value when that is data, else by the name it was bound by. The
 //! text is written with more parentheses than needed and then formatted (`format.rs`), which
 //! drops them. `print_type` writes a checked type as people read one. Where a value has no
-//! syntax `..` stands in, and the text no longer reads back. Over 300 lines: a value, a type
+//! syntax `..` stands in, and the text does not read back. Over 300 lines: a value, a type
 //! and a program each written, an arm per former.
 
 use std::sync::Arc;
@@ -88,7 +88,8 @@ fn value_text(value: &Value) -> String {
         Value::Alternatives(first, second) => {
             format!("({} | {})", value_text(first), value_text(second))
         }
-        Value::Maybe(inside) => value_text(inside),
+        // What may be nothing, as it would be written: the value, or nothing.
+        Value::Maybe(inside) => format!("({} | !)", value_text(inside)),
         Value::Closure(closure) => closure_text(closure),
         // A function restricted to a type, written as it comes about: `f :: T`.
         Value::Cast { function, to } => format!(
@@ -97,6 +98,8 @@ fn value_text(value: &Value) -> String {
             value_text(&to.shifted(1))
         ),
         Value::Arrow { from, to } => format!("({} -> {})", value_text(from), value_text(to)),
+        // Some function of a type is known by its type only.
+        Value::Some(of) => value_text(&of.shifted(1)),
     })
 }
 
@@ -137,22 +140,21 @@ fn type_text(value: &Value) -> String {
         Value::Alternatives(first, second) => {
             format!("({} | {})", type_text(first), type_text(second))
         }
-        Value::Maybe(inside) => type_text(inside),
+        Value::Maybe(inside) => format!("({} | !)", type_text(inside)),
         Value::Arrow { from, to } => format!("({} -> {})", type_text(from), type_text(to)),
         Value::Closure(_) | Value::Cast { .. } => arrow_text(value),
+        Value::Some(of) => type_text(of),
     })
 }
 
 /// A function of a checked type, which is over types, as the arrow from the type it takes to
 /// the type it gives for it; as its value when that is not to be had.
 fn arrow_text(function: &Value) -> String {
-    match result_type(function) {
-        Some(result) => format!(
-            "({} -> {})",
-            type_text(&function.domain()),
-            type_text(&result)
-        ),
-        None => value_text(function),
+    match (function.domain(), result_type(function)) {
+        (Ok(domain), Some(result)) => {
+            format!("({} -> {})", type_text(&domain), type_text(&result))
+        }
+        _ => value_text(function),
     }
 }
 
@@ -163,7 +165,8 @@ pub fn result_type(function: &Value) -> Option<Value> {
         function: Arc::new(Program::Variable(0)),
         argument: Arc::new(Program::Variable(1)),
     };
-    let ran = run(&call, &[function.domain().bounded(), function.clone()]);
+    let parameter = function.domain().ok()?.bounded().ok()?;
+    let ran = run(&call, &[parameter, function.clone()]);
     ran.ok().map(|ran| ran.value)
 }
 

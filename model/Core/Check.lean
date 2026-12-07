@@ -51,16 +51,18 @@ theorem bot_sup_bot : sup (bot : D) bot = bot :=
 /-- `Below v V`: `V` bounds `v` [28.1]. -/
 inductive Below : Val D → Val D → Prop
   | data {a A : D} {ka kA : Bool} : le a A → (kA = true → a = A ∧ ka = true) →
-      Below (.data a ka) (.data A kA)
+      (a = bot → A = bot) → Below (.data a ka) (.data A kA)
   | pair {a b A B : Val D} : Below a A → Below b B → Below (.pair a b) (.pair A B)
   | box {a A : Val D} : Below a A → Below (.box a) (.box A)
   | alt {a b A B : Val D} : Below a A → Below b B → Below (.alt a b) (.alt A B)
   | maybe {a A : Val D} : Below a A → Below (.maybe a) (.maybe A)
   | clo {d d' : Val D} {e : Term D} {ρ ρ' : Val D} : Below d d' → Below ρ ρ' →
       Below (.clo d e ρ) (.clo d' e ρ')
-  | cast {g G t T : Val D} : Below g G → Below t T → T.isFun = true →
+  | cast {g G t T : Val D} : Below g G → Below t T → (t.isFun = true → T.isFun = true) →
       Below (.cast g t) (.cast G T)
   | arrow {a b A B : Val D} : Below a A → Below b B → Below (.arrow a b) (.arrow A B)
+  | some {t T : Val D} : Below t T → (t.isFun = true → T.isFun = true) →
+      Below (.some t) (.some T)
   /-- Nothing is bounded by anything that may be nothing. -/
   | maybe_none {v A : Val D} : v.absent → Below v (.maybe A)
   | maybe_some {v A : Val D} : Below v A → Below v (.maybe A)
@@ -68,11 +70,38 @@ inductive Below : Val D → Val D → Prop
 theorem absent_nothing : (Val.nothing : Val D).absent := rfl
 
 theorem below_nothing : Below (Val.nothing : Val D) .nothing :=
-  Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩)
+  Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩) (fun h => h)
+
+/-- Data is bounded by any bigger data, or nothing. -/
+theorem below_data_maybe {m M : D} (h : le m M) (k : Bool) :
+    Below (.data m k) (.maybe (.data M false)) := by
+  by_cases hm : m = bot
+  · exact Below.maybe_none hm
+  · exact Below.maybe_some (Below.data h (fun hk => Bool.noConfusion hk) (fun e => absurd e hm))
+
+theorem below_maybe_maybe {m M : D} (h : le m M) :
+    Below (.maybe (.data m false)) (.maybe (.data M false)) := by
+  by_cases hm : m = bot
+  · exact Below.maybe_none hm
+  · exact Below.maybe (Below.data h (fun hk => Bool.noConfusion hk) (fun e => absurd e hm))
+
+/-- Data bounds itself. -/
+theorem below_refl' (d : D) {k : Bool} : Below (.data d k : Val D) (.data d k) :=
+  Below.data (Data.le_refl _) (fun hk => ⟨rfl, hk⟩) (fun h => h)
+
+theorem inf_eq_left {a b : D} (h : le a b) : inf a b = a :=
+  Data.le_antisymm (inf_le_left a b) (le_inf (Data.le_refl a) h)
 
 /-- A value within a type is bounded by "some value within that type" [28.2]. -/
-theorem below_type {d T : D} (h : le d T) (k : Bool) : Below (.data d k) (.data T false) :=
-  Below.data h (fun hk => Bool.noConfusion hk)
+theorem below_type {d T : D} (h : le d T) (hd : d ≠ bot) (k : Bool) :
+    Below (.data d k) (.data T false) :=
+  Below.data h (fun hk => Bool.noConfusion hk) (fun e => absurd e hd)
+
+/-- Any value within a type, nothing too, is bounded by "some value within that type, or
+nothing" [28.2]. -/
+theorem below_type_maybe {d T : D} (h : le d T) (k : Bool) :
+    Below (.data d k) (.maybe (.data T false)) :=
+  below_data_maybe h k
 
 /-- What is known exactly bounds only itself. -/
 theorem Below.eq_of_known {v V : Val D} (h : Below v V) : V.known = true → v = V := by
@@ -94,6 +123,7 @@ theorem Below.eq_of_known {v V : Val D} (h : Below v V) : V.known = true → v =
     intro hk; simp [Val.known] at hk; rw [ihg hk.1, iht hk.2]
   | arrow _ _ iha ihb =>
     intro hk; simp [Val.known] at hk; rw [iha hk.1, ihb hk.2]
+  | some _ _ _ => intro hk; simp [Val.known] at hk
   | maybe_none _ => intro hk; simp [Val.known] at hk
   | maybe_some _ _ => intro hk; simp [Val.known] at hk
 
@@ -110,16 +140,14 @@ theorem Below.absent {v V : Val D} (h : Below v V) : V.absent → v.absent := by
   | clo _ _ _ _ => exact fun h => h
   | cast _ _ _ _ _ => exact fun h => h
   | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
   | maybe_none hv => exact fun _ => hv
   | maybe_some _ ih => exact ih
 
 /-- What is bounded by something certain is certain. -/
 theorem Below.present {v V : Val D} (h : Below v V) : V.present → v.present := by
   induction h with
-  | @data a A ka kA h₁ h₂ =>
-    rintro ⟨hk, hne⟩
-    obtain ⟨e₁, e₂⟩ := h₂ hk
-    exact ⟨e₂, e₁ ▸ hne⟩
+  | @data a A ka kA h₁ h₂ h₃ => exact fun hA ha => hA (h₃ ha)
   | pair _ _ _ _ => exact fun h => h
   | box _ _ => exact fun h => h
   | alt _ _ iha ihb => exact Or.imp iha ihb
@@ -127,6 +155,7 @@ theorem Below.present {v V : Val D} (h : Below v V) : V.present → v.present :=
   | clo _ _ _ _ => exact fun h => h
   | cast _ _ _ _ _ => exact fun h => h
   | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
   | maybe_none _ => exact fun h => h.elim
   | maybe_some _ _ => exact fun h => h.elim
 
@@ -141,6 +170,7 @@ theorem absent_dpart : ∀ {v : Val D}, v.absent → v.dpart = bot
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 /-- The data in a bounded value is within the data in its bound. -/
 theorem Below.dpart {v V : Val D} (h : Below v V) :
@@ -159,6 +189,7 @@ theorem Below.dpart {v V : Val D} (h : Below v V) :
   | clo _ _ _ _ => exact ⟨Data.le_refl _, fun _ => ⟨rfl, rfl⟩⟩
   | cast _ _ _ _ _ => exact ⟨Data.le_refl _, fun _ => ⟨rfl, rfl⟩⟩
   | arrow _ _ _ _ => exact ⟨Data.le_refl _, fun _ => ⟨rfl, rfl⟩⟩
+  | some _ _ _ => exact ⟨Data.le_refl _, fun _ => ⟨rfl, rfl⟩⟩
   | maybe_none hv =>
     exact ⟨by rw [absent_dpart hv]; exact bot_le _, fun hk => by simp [Val.dknown] at hk⟩
   | maybe_some _ ih => exact ⟨ih.1, fun hk => by simp [Val.dknown] at hk⟩
@@ -180,7 +211,7 @@ theorem below_opt {v V : Val D} (h : Below v V) : Below v (opt V) := by
 
 theorem below_opt_opt {v V : Val D} (h : Below v V) : Below (opt v) (opt V) := by
   cases h with
-  | data h₁ h₂ => exact Below.maybe (Below.data h₁ h₂)
+  | data h₁ h₂ h₃ => exact Below.maybe (Below.data h₁ h₂ h₃)
   | pair ha hb => exact Below.maybe (Below.pair ha hb)
   | box ha => exact Below.maybe (Below.box ha)
   | alt ha hb => exact Below.maybe (Below.alt ha hb)
@@ -188,6 +219,7 @@ theorem below_opt_opt {v V : Val D} (h : Below v V) : Below (opt v) (opt V) := b
   | clo hd hρ => exact Below.maybe (Below.clo hd hρ)
   | cast hg ht hT => exact Below.maybe (Below.cast hg ht hT)
   | arrow ha hb => exact Below.maybe (Below.arrow ha hb)
+  | some ht hT => exact Below.maybe (Below.some ht hT)
   | maybe_none hv => exact Below.maybe_none ((absent_opt _).mpr hv)
   | @maybe_some v A ha =>
     cases v with
@@ -199,6 +231,7 @@ theorem below_opt_opt {v V : Val D} (h : Below v V) : Below (opt v) (opt V) := b
     | clo d e ρ => exact Below.maybe ha
     | cast g t => exact Below.maybe ha
     | arrow a b => exact Below.maybe ha
+    | some t => exact Below.maybe ha
 
 /-! ## Nothing stays nothing -/
 
@@ -211,6 +244,7 @@ theorem absent_fst : ∀ {v : Val D}, v.absent → v.fst.absent
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem absent_snd : ∀ {v : Val D}, v.absent → v.snd.absent
   | .data _ _, _ => rfl
@@ -221,6 +255,7 @@ theorem absent_snd : ∀ {v : Val D}, v.absent → v.snd.absent
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem absent_unbox : ∀ {v : Val D}, v.absent → v.unbox.absent
   | .data _ _, _ => rfl
@@ -231,6 +266,7 @@ theorem absent_unbox : ∀ {v : Val D}, v.absent → v.unbox.absent
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem absent_dom : ∀ {v : Val D}, v.absent → v.dom.absent
   | .data _ _, _ => rfl
@@ -241,6 +277,7 @@ theorem absent_dom : ∀ {v : Val D}, v.absent → v.dom.absent
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem absent_lookup : ∀ {v : Val D} (i : Nat), v.absent → (lookup v i).absent
   | .data _ _, _, _ => rfl
@@ -251,6 +288,7 @@ theorem absent_lookup : ∀ {v : Val D} (i : Nat), v.absent → (lookup v i).abs
   | .clo _ _ _, _, h => h.elim
   | .cast _ _, _, h => h.elim
   | .arrow _ _, _, h => h.elim
+  | .some _, _, h => h.elim
 
 theorem absent_fitPair (fa fb : Val D → Val D) : ∀ {t : Val D}, t.absent →
     (fitPair t fa fb).absent
@@ -262,6 +300,7 @@ theorem absent_fitPair (fa fb : Val D → Val D) : ∀ {t : Val D}, t.absent →
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem absent_fitBox (fa : Val D → Val D) : ∀ {t : Val D}, t.absent → (fitBox t fa).absent
   | .data _ _, _ => rfl
@@ -272,6 +311,7 @@ theorem absent_fitBox (fa : Val D → Val D) : ∀ {t : Val D}, t.absent → (fi
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem absent_fitFn (g : Val D) : ∀ {t : Val D}, t.absent → (fitFn g t).absent
   | .data _ _, _ => rfl
@@ -282,13 +322,15 @@ theorem absent_fitFn (g : Val D) : ∀ {t : Val D}, t.absent → (fitFn g t).abs
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 /-- Nothing fitted is nothing. -/
 theorem absent_fit (t : Val D) : ∀ {v : Val D}, v.absent → (fit t v).absent
   | .data d k, h => by
     have hd : d = bot := h
-    show inf d t.dpart = bot
-    rw [hd, bot_inf]
+    show (fitData t d k).absent
+    have hb : inf d t.dpart = bot := by rw [hd, bot_inf]
+    rcases fitData_forms t d k with e | e | e <;> rw [e] <;> exact hb
   | .alt _ _, h => ⟨absent_fit t h.1, absent_fit t h.2⟩
   | .maybe _, h => (absent_opt _).mpr (absent_fit t h)
   | .pair _ _, h => h.elim
@@ -296,12 +338,13 @@ theorem absent_fit (t : Val D) : ∀ {v : Val D}, v.absent → (fit t v).absent
   | .clo _ _ _, h => h.elim
   | .cast _ _, h => h.elim
   | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 /-! ## The parts of the rules keep bounds -/
 
 theorem fst_below {v V : Val D} (h : Below v V) : Below v.fst V.fst := by
   induction h with
-  | data h₁ h₂ => exact Below.data (Data.le_refl _) (fun hk => ⟨rfl, (h₂ hk).2⟩)
+  | data h₁ h₂ => exact Below.data (Data.le_refl _) (fun hk => ⟨rfl, (h₂ hk).2⟩) (fun h => h)
   | pair ha _ _ _ => exact ha
   | box _ _ => exact below_nothing
   | alt _ _ iha ihb => exact Below.alt iha ihb
@@ -309,12 +352,13 @@ theorem fst_below {v V : Val D} (h : Below v V) : Below v.fst V.fst := by
   | clo _ _ _ _ => exact below_nothing
   | cast _ _ _ _ _ => exact below_nothing
   | arrow _ _ _ _ => exact below_nothing
+  | some _ _ _ => exact below_nothing
   | maybe_none hv => exact below_absent_opt (absent_fst hv) _
   | maybe_some _ ih => exact below_opt ih
 
 theorem snd_below {v V : Val D} (h : Below v V) : Below v.snd V.snd := by
   induction h with
-  | data h₁ h₂ => exact Below.data (Data.le_refl _) (fun hk => ⟨rfl, (h₂ hk).2⟩)
+  | data h₁ h₂ => exact Below.data (Data.le_refl _) (fun hk => ⟨rfl, (h₂ hk).2⟩) (fun h => h)
   | pair _ hb _ _ => exact hb
   | box _ _ => exact below_nothing
   | alt _ _ iha ihb => exact Below.alt iha ihb
@@ -322,12 +366,13 @@ theorem snd_below {v V : Val D} (h : Below v V) : Below v.snd V.snd := by
   | clo _ _ _ _ => exact below_nothing
   | cast _ _ _ _ _ => exact below_nothing
   | arrow _ _ _ _ => exact below_nothing
+  | some _ _ _ => exact below_nothing
   | maybe_none hv => exact below_absent_opt (absent_snd hv) _
   | maybe_some _ ih => exact below_opt ih
 
 theorem unbox_below {v V : Val D} (h : Below v V) : Below v.unbox V.unbox := by
   induction h with
-  | data h₁ h₂ => exact Below.data (Data.le_refl _) (fun hk => ⟨rfl, (h₂ hk).2⟩)
+  | data h₁ h₂ => exact Below.data (Data.le_refl _) (fun hk => ⟨rfl, (h₂ hk).2⟩) (fun h => h)
   | pair _ _ _ _ => exact below_nothing
   | box ha _ => exact ha
   | alt _ _ iha ihb => exact Below.alt iha ihb
@@ -335,13 +380,14 @@ theorem unbox_below {v V : Val D} (h : Below v V) : Below v.unbox V.unbox := by
   | clo _ _ _ _ => exact below_nothing
   | cast _ _ _ _ _ => exact below_nothing
   | arrow _ _ _ _ => exact below_nothing
+  | some _ _ _ => exact below_nothing
   | maybe_none hv => exact below_absent_opt (absent_unbox hv) _
   | maybe_some _ ih => exact below_opt ih
 
 /-- What bounds a value that is something bounds it as what it is when it is something. -/
 theorem below_sure {v V : Val D} (h : Below v V) : ¬ v.absent → Below v.sure V.sure := by
   induction h with
-  | data h₁ h₂ => exact fun _ => Below.data h₁ h₂
+  | data h₁ h₂ h₃ => exact fun _ => Below.data h₁ h₂ h₃
   | pair ha hb _ _ => exact fun _ => Below.pair ha hb
   | box ha _ => exact fun _ => Below.box ha
   | alt ha hb _ _ => exact fun _ => Below.alt ha hb
@@ -349,8 +395,72 @@ theorem below_sure {v V : Val D} (h : Below v V) : ¬ v.absent → Below v.sure 
   | clo hd hρ _ _ => exact fun _ => Below.clo hd hρ
   | cast hg ht hT _ _ => exact fun _ => Below.cast hg ht hT
   | arrow ha hb _ _ => exact fun _ => Below.arrow ha hb
+  | some ht hT _ => exact fun _ => Below.some ht hT
   | maybe_none hv => exact fun hn => (hn hv).elim
   | maybe_some _ ih => exact fun hn => ih hn
+
+/-- Data fitted at a type keeps bounds. -/
+theorem fitData_below {a A : D} {ka kA : Bool} (h₁ : le a A)
+    (h₂ : kA = true → a = A ∧ ka = true) (h₃ : a = bot → A = bot) {t T : Val D}
+    (ht : Below t T) : Below (fitData t a ka) (fitData T A kA) := by
+  obtain ⟨hd, hk⟩ := ht.dpart
+  have hle := inf_mono h₁ hd
+  show Below (fitData t a ka) (fitData T A kA)
+  by_cases hK : (kA && T.dknown) = true
+  · have hK' := hK
+    simp at hK'
+    obtain ⟨e₁, e₂⟩ := h₂ hK'.1
+    obtain ⟨e₃, e₄⟩ := hk hK'.2
+    rw [fitData_known hK, fitData_known (by simp [e₂, e₄]), e₁, e₃]
+    exact below_refl' _
+  · by_cases hS : T.dknown = true ∧ le A T.dpart
+    · obtain ⟨e₃, e₄⟩ := hk hS.1
+      have hat : le a t.dpart := by rw [e₃]; exact Data.le_trans h₁ hS.2
+      have hbot : inf a t.dpart = bot → inf A T.dpart = bot := fun e => by
+        rw [inf_eq_left hat] at e
+        rw [h₃ e, bot_inf]
+      rw [fitData_some hK hS]
+      by_cases hk' : (ka && t.dknown) = true
+      · rw [fitData_known hk']
+        exact Below.data hle (fun h => Bool.noConfusion h) hbot
+      · rw [fitData_some hk' ⟨e₄, hat⟩]
+        exact Below.data hle (fun h => Bool.noConfusion h) hbot
+    · rw [fitData_maybe hK hS]
+      rcases fitData_forms t a ka with e | e | e <;> rw [e]
+      · exact below_data_maybe hle _
+      · exact below_data_maybe hle _
+      · exact below_maybe_maybe hle
+
+theorem absent_narrow (G : Val D) : ∀ {v : Val D}, v.absent → (narrow G v).absent
+  | .data d k, h => by
+    have hd : d = bot := h
+    have hb : inf d G.dpart = bot := by rw [hd, bot_inf]
+    show (fitData G d k).absent
+    rcases fitData_forms G d k with e | e | e <;> rw [e] <;> exact hb
+  | .alt _ _, h => ⟨absent_narrow G h.1, absent_narrow G h.2⟩
+  | .maybe _, h => (absent_opt _).mpr (absent_narrow G h)
+  | .pair _ _, h => h.elim
+  | .box _, h => h.elim
+  | .clo _ _ _, h => h.elim
+  | .cast _ _, h => h.elim
+  | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
+
+/-- A bounded type narrowed to bounded data is bounded. -/
+theorem narrow_below {c C : Val D} (hc : Below c C) {t T : Val D} (h : Below t T) :
+    Below (narrow c t) (narrow C T) := by
+  induction h with
+  | data h₁ h₂ h₃ => exact fitData_below h₁ h₂ h₃ hc
+  | pair ha hb _ _ => exact Below.pair ha hb
+  | box ha _ => exact Below.box ha
+  | alt _ _ iha ihb => exact Below.alt iha ihb
+  | maybe _ ih => exact below_opt_opt ih
+  | clo hd hρ _ _ => exact Below.clo hd hρ
+  | cast hg ht hT _ _ => exact Below.cast hg ht hT
+  | arrow ha hb _ _ => exact Below.arrow ha hb
+  | some ht hT _ => exact Below.some ht hT
+  | maybe_none hv => exact below_absent_opt (absent_narrow c hv) _
+  | maybe_some _ ih => exact below_opt ih
 
 theorem dom_below {f F : Val D} (h : Below f F) : Below f.dom F.dom := by
   induction h with
@@ -360,8 +470,9 @@ theorem dom_below {f F : Val D} (h : Below f F) : Below f.dom F.dom := by
   | alt _ _ iha ihb => exact Below.alt iha ihb
   | maybe _ ih => exact Below.maybe ih
   | clo hd _ _ _ => exact hd
-  | cast _ _ _ _ iht => exact iht
+  | cast _ _ _ ihg iht => exact narrow_below ihg iht
   | arrow ha _ _ _ => exact ha
+  | some _ _ ih => exact ih
   | maybe_none hv => exact Below.maybe_none (absent_dom hv)
   | maybe_some _ ih => exact Below.maybe_some ih
 
@@ -379,18 +490,65 @@ theorem lookup_below {ρ Γ : Val D} (h : Below ρ Γ) : ∀ i, Below (lookup ρ
   | clo _ _ _ _ => exact fun _ => below_nothing
   | cast _ _ _ _ _ => exact fun _ => below_nothing
   | arrow _ _ _ _ => exact fun _ => below_nothing
+  | some _ _ _ => exact fun _ => below_nothing
   | maybe_none hv => exact fun i => below_absent_opt (absent_lookup i hv) _
   | maybe_some _ ih => exact fun i => below_opt (ih i)
+
+theorem Below.dsome {v V : Val D} (h : Below v V) : V.dsome → v.dsome := by
+  induction h with
+  | data _ _ h₃ => exact fun hA ha => hA (h₃ ha)
+  | alt _ _ iha ihb => exact Or.imp iha ihb
+  | pair _ _ _ _ => exact fun h => h
+  | box _ _ => exact fun h => h
+  | maybe _ _ => exact fun h => h.elim
+  | clo _ _ _ _ => exact fun h => h
+  | cast _ _ _ _ _ => exact fun h => h
+  | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
+  | maybe_none _ => exact fun h => h.elim
+  | maybe_some _ _ => exact fun h => h.elim
+
+theorem dsome_dpart : ∀ {v : Val D}, v.dsome → v.dpart ≠ bot
+  | .data _ _, h => h
+  | .alt a b, h => fun e => by
+    rcases h with h | h
+    · exact dsome_dpart h (le_bot_eq (e ▸ le_sup_left a.dpart b.dpart))
+    · exact dsome_dpart h (le_bot_eq (e ▸ le_sup_right a.dpart b.dpart))
+  | .maybe _, h => h.elim
+  | .pair _ _, h => h.elim
+  | .box _, h => h.elim
+  | .clo _ _ _, h => h.elim
+  | .cast _ _, h => h.elim
+  | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
 
 theorem primV_below (o : Op D) {x X y Y : Val D} (hx : Below x X) (hy : Below y Y) :
     Below (primV o x y) (primV o X Y) := by
   obtain ⟨hx₁, hx₂⟩ := hx.dpart
   obtain ⟨hy₁, hy₂⟩ := hy.dpart
-  refine Below.data (o.mono hx₁ hy₁) (fun hk => ?_)
-  simp at hk
-  obtain ⟨e₁, k₁⟩ := hx₂ hk.1
-  obtain ⟨e₂, k₂⟩ := hy₂ hk.2
-  simp [e₁, e₂, k₁, k₂]
+  have hle := o.mono hx₁ hy₁
+  by_cases hK : (X.dknown && Y.dknown) = true
+  · have hK' := hK
+    simp at hK'
+    obtain ⟨e₁, k₁⟩ := hx₂ hK'.1
+    obtain ⟨e₂, k₂⟩ := hy₂ hK'.2
+    rw [primV_known hK, primV_known (by simp [k₁, k₂]), e₁, e₂]
+    exact below_refl' _
+  · by_cases hS : o.total ∧ X.dsome ∧ Y.dsome
+    · rw [primV_some hK hS]
+      have hne : o.run x.dpart y.dpart ≠ bot :=
+        hS.1 _ _ (dsome_dpart (hx.dsome hS.2.1)) (dsome_dpart (hy.dsome hS.2.2))
+      have hs : o.total ∧ x.dsome ∧ y.dsome := ⟨hS.1, hx.dsome hS.2.1, hy.dsome hS.2.2⟩
+      by_cases hk : (x.dknown && y.dknown) = true
+      · rw [primV_known hk]
+        exact Below.data hle (fun h => Bool.noConfusion h) (fun e => absurd e hne)
+      · rw [primV_some hk hs]
+        exact Below.data hle (fun h => Bool.noConfusion h) (fun e => absurd e hne)
+    · rw [primV_maybe hK hS]
+      rcases primV_forms o x y with e | e | e <;> rw [e]
+      · exact below_data_maybe hle _
+      · exact below_data_maybe hle _
+      · exact below_maybe_maybe hle
 
 /-- A strict pair is bounded by the strict pair of what bounds its sides: where the check has
 nothing the run has nothing, where the check is sure the run is, and else the check says "or
@@ -433,6 +591,7 @@ theorem fitPair_below {t T : Val D} (h : Below t T) {fa fb fA fB : Val D → Val
   | clo _ _ _ _ => exact below_nothing
   | cast _ _ _ _ _ => exact below_nothing
   | arrow _ _ _ _ => exact below_nothing
+  | some _ _ _ => exact below_nothing
   | maybe_none hv => exact below_absent_opt (absent_fitPair fa fb hv) _
   | maybe_some _ ih => exact below_opt ih
 
@@ -448,8 +607,23 @@ theorem fitBox_below {t T : Val D} (h : Below t T) {fa fA : Val D → Val D}
   | clo _ _ _ _ => exact below_nothing
   | cast _ _ _ _ _ => exact below_nothing
   | arrow _ _ _ _ => exact below_nothing
+  | some _ _ _ => exact below_nothing
   | maybe_none hv => exact below_absent_opt (absent_fitBox fa hv) _
   | maybe_some _ ih => exact below_opt ih
+
+/-- A function restricted to a type keeps bounds: where the check has nothing the run has
+nothing, where the check is sure the run is, and else the check says "or nothing". -/
+theorem mkCast_below {g G t T : Val D} (hg : Below g G) (ht : Below t T)
+    (hT : t.isFun = true → T.isFun = true) : Below (mkCast g t) (mkCast G T) := by
+  have hd : Below (Val.cast g t).dom (Val.cast G T).dom := dom_below (Below.cast hg ht hT)
+  rcases Classical.em (Val.cast G T).dom.absent with hN | hN
+  · rw [mkCast_none hN, mkCast_none (hd.absent hN)]; exact below_nothing
+  · rcases Classical.em (Val.cast G T).dom.present with hP | hP
+    · rw [mkCast_some hP, mkCast_some (hd.present hP)]; exact Below.cast hg ht hT
+    · rw [mkCast_maybe hN hP]
+      exact mkCast_cases g t (fun v => Below v (.maybe (.cast G T)))
+        (Below.maybe_none absent_nothing) (Below.maybe_some (Below.cast hg ht hT))
+        (Below.maybe (Below.cast hg ht hT))
 
 theorem fitFn_below {g G : Val D} (hg : Below g G) {t T : Val D} (h : Below t T) :
     Below (fitFn g t) (fitFn G T) := by
@@ -459,9 +633,10 @@ theorem fitFn_below {g G : Val D} (hg : Below g G) {t T : Val D} (h : Below t T)
   | box _ _ => exact below_nothing
   | alt _ _ ih₁ ih₂ => exact Below.alt ih₁ ih₂
   | maybe _ ih => exact below_opt_opt ih
-  | clo hd hρ _ _ => exact Below.cast hg (Below.clo hd hρ) rfl
-  | cast hg' ht hT _ _ => exact Below.cast hg (Below.cast hg' ht hT) rfl
-  | arrow ha hb _ _ => exact Below.cast hg (Below.arrow ha hb) rfl
+  | clo hd hρ _ _ => exact mkCast_below hg (Below.clo hd hρ) (fun _ => rfl)
+  | cast hg' ht hT _ _ => exact mkCast_below hg (Below.cast hg' ht hT) (fun _ => rfl)
+  | arrow ha hb _ _ => exact mkCast_below hg (Below.arrow ha hb) (fun _ => rfl)
+  | some ht hT _ => exact mkCast_below hg (Below.some ht hT) (fun _ => rfl)
   | maybe_none hv => exact below_absent_opt (absent_fitFn g hv) _
   | maybe_some _ ih => exact below_opt ih
 
@@ -470,14 +645,7 @@ bounds. -/
 theorem fit_below {v V : Val D} (h : Below v V) :
     ∀ {t T : Val D}, Below t T → Below (fit t v) (fit T V) := by
   induction h with
-  | data h₁ h₂ =>
-    intro t T ht
-    obtain ⟨hd, hk⟩ := ht.dpart
-    refine Below.data (inf_mono h₁ hd) (fun hkk => ?_)
-    simp at hkk
-    obtain ⟨e₁, e₂⟩ := h₂ hkk.1
-    obtain ⟨e₃, e₄⟩ := hk hkk.2
-    simp [e₁, e₂, e₃, e₄]
+  | data h₁ h₂ h₃ => intro t T ht; exact fitData_below h₁ h₂ h₃ ht
   | pair _ _ iha ihb =>
     intro t T ht; exact fitPair_below ht (fun hs => iha hs) (fun hs => ihb hs)
   | box _ ih => intro t T ht; exact fitBox_below ht (fun hs => ih hs)
@@ -486,6 +654,7 @@ theorem fit_below {v V : Val D} (h : Below v V) :
   | clo hd hρ _ _ => intro t T ht; exact fitFn_below (Below.clo hd hρ) ht
   | cast hg ht' hT _ _ => intro t T ht; exact fitFn_below (Below.cast hg ht' hT) ht
   | arrow ha hb _ _ => intro t T ht; exact fitFn_below (Below.arrow ha hb) ht
+  | some hu hU _ => intro t T ht; exact fitFn_below (Below.some hu hU) ht
   | maybe_none hv => intro t T ht; exact below_absent_opt (absent_fit t hv) _
   | maybe_some _ ih => intro t T ht; exact below_opt (ih ht)
 
@@ -502,6 +671,7 @@ theorem miss_absent : ∀ {v t : Val D}, miss t v → ¬ v.absent
   | .clo _ _ _, _, _, hv => hv
   | .cast _ _, _, _, hv => hv
   | .arrow _ _, _, _, hv => hv
+  | .some _, _, _, hv => hv
 
 theorem lost_not_absent {t v : Val D} (h : Lost t v) : ¬ v.absent :=
   h.elim miss_absent (fun h => h.1)
@@ -516,6 +686,7 @@ theorem missPair_mono {la lb la' lb' : Val D → Prop} (ha : ∀ s, la s → la'
   | .clo _ _ _ => id
   | .cast _ _ => id
   | .arrow _ _ => id
+  | .some _ => id
 
 theorem missBox_mono {la la' : Val D → Prop} (ha : ∀ s, la s → la' s) :
     ∀ t : Val D, missBox t la → missBox t la'
@@ -527,6 +698,7 @@ theorem missBox_mono {la la' : Val D → Prop} (ha : ∀ s, la s → la' s) :
   | .clo _ _ _ => id
   | .cast _ _ => id
   | .arrow _ _ => id
+  | .some _ => id
 
 /-- What a type misses of a value, it misses of every bound of that value. -/
 theorem miss_mono {v V : Val D} (h : Below v V) : ∀ t : Val D, miss t v → miss t V := by
@@ -539,6 +711,7 @@ theorem miss_mono {v V : Val D} (h : Below v V) : ∀ t : Val D, miss t v → mi
   | clo _ _ _ _ => exact fun _ h => h
   | cast _ _ _ _ _ => exact fun _ h => h
   | arrow _ _ _ _ => exact fun _ h => h
+  | some _ _ _ => exact fun _ h => h
   | maybe_none hv => exact fun t hm => absurd hv (miss_absent hm)
   | maybe_some _ ih => exact ih
 
@@ -564,6 +737,7 @@ theorem absent_not_lostPair : ∀ {v : Val D}, v.absent → ¬ v.lostPair
   | .clo _ _ _, h, _ => h
   | .cast _ _, h, _ => h
   | .arrow _ _, h, _ => h
+  | .some _, h, _ => h
 
 theorem absent_not_lostBox : ∀ {v : Val D}, v.absent → ¬ v.lostBox
   | .data _ _, h, hl => hl h
@@ -575,6 +749,7 @@ theorem absent_not_lostBox : ∀ {v : Val D}, v.absent → ¬ v.lostBox
   | .clo _ _ _, h, _ => h
   | .cast _ _, h, _ => h
   | .arrow _ _, h, _ => h
+  | .some _, h, _ => h
 
 theorem absent_not_lostData : ∀ {v : Val D}, v.absent → ¬ v.lostData
   | .data _ _, _, hl => hl
@@ -586,6 +761,7 @@ theorem absent_not_lostData : ∀ {v : Val D}, v.absent → ¬ v.lostData
   | .clo _ _ _, h, _ => h
   | .cast _ _, h, _ => h
   | .arrow _ _, h, _ => h
+  | .some _, h, _ => h
 
 theorem absent_not_lostFun : ∀ {v : Val D}, v.absent → ¬ v.lostFun
   | .data _ _, h, hl => hl h
@@ -597,6 +773,7 @@ theorem absent_not_lostFun : ∀ {v : Val D}, v.absent → ¬ v.lostFun
   | .clo _ _ _, h, _ => h
   | .cast _ _, h, _ => h
   | .arrow _ _, h, _ => h
+  | .some _, h, _ => h
 
 theorem lostPair_below {v V : Val D} (h : Below v V) : v.lostPair → V.lostPair := by
   induction h with
@@ -608,6 +785,7 @@ theorem lostPair_below {v V : Val D} (h : Below v V) : v.lostPair → V.lostPair
   | clo _ _ _ _ => exact fun h => h
   | cast _ _ _ _ _ => exact fun h => h
   | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
   | maybe_none hv => exact fun hl => absurd hl (absent_not_lostPair hv)
   | maybe_some _ ih => exact ih
 
@@ -621,6 +799,7 @@ theorem lostBox_below {v V : Val D} (h : Below v V) : v.lostBox → V.lostBox :=
   | clo _ _ _ _ => exact fun h => h
   | cast _ _ _ _ _ => exact fun h => h
   | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
   | maybe_none hv => exact fun hl => absurd hl (absent_not_lostBox hv)
   | maybe_some _ ih => exact ih
 
@@ -634,6 +813,7 @@ theorem lostData_below {v V : Val D} (h : Below v V) : v.lostData → V.lostData
   | clo _ _ _ _ => exact fun h => h
   | cast _ _ _ _ _ => exact fun h => h
   | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
   | maybe_none hv => exact fun hl => absurd hl (absent_not_lostData hv)
   | maybe_some _ ih => exact ih
 
@@ -647,6 +827,7 @@ theorem lostFun_below {v V : Val D} (h : Below v V) : v.lostFun → V.lostFun :=
   | clo _ _ _ _ => exact fun h => h
   | cast _ _ _ _ _ => exact fun h => h
   | arrow _ _ _ _ => exact fun h => h
+  | some _ _ _ => exact fun h => h
   | maybe_none hv => exact fun hl => absurd hl (absent_not_lostFun hv)
   | maybe_some _ ih => exact ih
 
@@ -672,6 +853,7 @@ theorem below_fun {f F : Val D} (h : Below f F) : f.isFun = true →
   | clo hd hρ _ _ => exact fun _ => ⟨_, rfl, Below.clo hd hρ, Wraps.here _⟩
   | cast hg ht hT _ _ => exact fun _ => ⟨_, rfl, Below.cast hg ht hT, Wraps.here _⟩
   | arrow ha hb _ _ => exact fun _ => ⟨_, rfl, Below.arrow ha hb, Wraps.here _⟩
+  | some ht hT _ => exact fun _ => ⟨_, rfl, Below.some ht hT, Wraps.here _⟩
   | maybe_none hv => exact fun hf => (absent_not_fun hv hf).elim
   | maybe_some _ ih =>
     intro hf
@@ -700,7 +882,7 @@ theorem below_maybe_inv {u : Val D} : ∀ {F : Val D}, Below (.maybe u) F →
 theorem below_data_inv {d : D} {k : Bool} : ∀ {F : Val D}, Below (.data d k) F →
     ((Val.data d k).absent ∧ ∃ A, F = .maybe A) ∨
       ∃ B kB, (kB = true → k = true) ∧ Wraps F (.data B kB)
-  | _, .data _ h₂ => Or.inr ⟨_, _, fun hk => (h₂ hk).2, Wraps.here _⟩
+  | _, .data _ h₂ _ => Or.inr ⟨_, _, fun hk => (h₂ hk).2, Wraps.here _⟩
   | _, .maybe_none hv => Or.inl ⟨hv, _, rfl⟩
   | _, .maybe_some h =>
     match below_data_inv h with
@@ -767,44 +949,135 @@ theorem apply_absent : ∀ (f : Val D) {a r : Val D}, f.absent → Apply f a r �
   | .clo _ _ _, _, _, hf, _ => hf.elim
   | .cast _ _, _, _, hf, _ => hf.elim
   | .arrow _ _, _, _, hf, _ => hf.elim
+  | .some _, _, _, hf, _ => hf.elim
 
 theorem shiftV_below (k : Int) {v V : Val D} (h : Below v V) :
     Below (shiftV k v) (shiftV k V) := by
   induction h with
-  | data h₁ h₂ =>
+  | data h₁ h₂ h₃ =>
     exact Below.data (sh_mono k h₁) (fun hk => by
       obtain ⟨e₁, e₂⟩ := h₂ hk
-      exact ⟨by rw [e₁], e₂⟩)
+      exact ⟨by rw [e₁], e₂⟩) (fun e => by rw [h₃ ((sh_eq_bot k).mp e), sh_bot])
   | pair _ _ iha ihb => exact Below.pair iha ihb
   | box _ ih => exact Below.box ih
   | alt _ _ iha ihb => exact Below.alt iha ihb
   | maybe _ ih => exact Below.maybe ih
   | clo _ _ ihd ihρ => exact Below.clo ihd ihρ
-  | cast _ _ hT ihg iht => exact Below.cast ihg iht (by rw [isFun_shiftV]; exact hT)
+  | cast _ _ hT ihg iht => exact Below.cast ihg iht (by simpa using hT)
   | arrow _ _ iha ihb => exact Below.arrow iha ihb
+  | some _ hT ih => exact Below.some ih (by simpa using hT)
   | maybe_none hv => exact Below.maybe_none ((absent_shiftV k _).mpr hv)
   | maybe_some _ ih => exact Below.maybe_some ih
 
 theorem below_known (x : D) : Below (.data x true : Val D) (.data x true) :=
-  Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩)
+  Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩) (fun h => h)
 
-theorem foldV_below {av Av : Val D} {r R : D → Val D} (ha : Below av Av)
-    (hr : ∀ x, Below (r x) (R x)) : Below (foldV av r) (foldV Av R) := by
-  refine Below.data (foldD_mono (fun x => (hr x).dpart.1) ha.dpart.1) (fun hk => ?_)
-  simp at hk
-  obtain ⟨e₁, k₁⟩ := ha.dpart.2 hk.1
-  have hall := (allKnown_iff R).mp hk.2
-  have e₂ : (fun x => (r x).dpart) = fun x => (R x).dpart :=
-    funext fun x => ((hr x).dpart.2 (hall x)).1
-  have k₂ : allKnown r = true :=
-    (allKnown_iff r).mpr fun x => ((hr x).dpart.2 (hall x)).2
-  rw [e₁, e₂, k₁, k₂]
-  exact ⟨rfl, rfl⟩
+/-- The fold in a check bounds the fold in the run. Where the check says the fold is
+something, the run's fold is: the run hands the function pieces within those of the check. -/
+theorem foldV_below {av Av : Val D} {r R s S : D → Val D} (ha : Below av Av)
+    (hr : ∀ x, Below (r x) (R x))
+    (hrS : ∀ x X, le x X → x ≠ bot → Below (r x) (S X))
+    (hsS : ∀ x X, le x X → x ≠ bot → Below (s x) (S X)) :
+    Below (foldV av r s) (foldV Av R S) := by
+  have hmono : ∀ x, le (r x).dpart (R x).dpart := fun x => (hr x).dpart.1
+  have hle := foldD_mono hmono ha.dpart.1
+  by_cases hK : (Av.dknown && allKnown R) = true
+  · have hk := hK
+    simp at hk
+    obtain ⟨e₁, k₁⟩ := ha.dpart.2 hk.1
+    have hall := (allKnown_iff R).mp hk.2
+    have e₂ : (fun x => (r x).dpart) = fun x => (R x).dpart :=
+      funext fun x => ((hr x).dpart.2 (hall x)).1
+    have k₂ : allKnown r = true :=
+      (allKnown_iff r).mpr fun x => ((hr x).dpart.2 (hall x)).2
+    rw [foldV_known hK, foldV_known (by rw [k₁, k₂]; rfl), e₁, e₂]
+    exact below_refl' _
+  · by_cases hS : foldSome Av R S
+    · rw [foldV_some hK hS]
+      have hav : av.dsome := ha.dsome hS.1
+      have given : ∀ x, foldGiven (fun x => (r x).dpart) av.dpart x → x ≠ bot →
+          ∃ X, le x X ∧ (S X).dsome := fun x hx hn => by
+        obtain ⟨X, hX, hxX⟩ := foldGiven_mono hmono ha.dpart.1 hx
+        exact ⟨X, hxX, hS.2 X hX (fun e => hn (le_bot_eq (e ▸ hxX)))⟩
+      have hsome : foldSome av r s := ⟨hav, fun x hx hn => by
+        obtain ⟨X, hxX, hd⟩ := given x hx hn
+        exact (hsS x X hxX hn).dsome hd⟩
+      have hne : foldD (fun x => (r x).dpart) av.dpart ≠ bot :=
+        foldD_some (dsome_dpart hav) fun x hx hn => by
+          obtain ⟨X, hxX, hd⟩ := given x hx hn
+          exact dsome_dpart ((hrS x X hxX hn).dsome hd)
+      rcases foldV_forms av r s with e | e | e
+      · rw [e]; exact Below.data hle (fun h => Bool.noConfusion h) (fun e => absurd e hne)
+      · rw [e]; exact Below.data hle (fun h => Bool.noConfusion h) (fun e => absurd e hne)
+      · by_cases hk : (av.dknown && allKnown r) = true
+        · rw [foldV_known hk]
+          exact Below.data hle (fun h => Bool.noConfusion h) (fun e => absurd e hne)
+        · rw [foldV_some hk hsome]
+          exact Below.data hle (fun h => Bool.noConfusion h) (fun e => absurd e hne)
+    · rw [foldV_maybe hK hS]
+      rcases foldV_forms av r s with e | e | e <;> rw [e]
+      · exact below_data_maybe hle _
+      · exact below_data_maybe hle _
+      · exact below_maybe_maybe hle
 
 theorem needsV_below {av Av : Val D} {r R : D → Val D} (ha : Below av Av)
     (hr : ∀ x, Below (r x) (R x)) : Below (needsV av r) (needsV Av R) :=
-  Below.data (foldNeeds_mono (fun x => (hr x).dpart.1) ha.dpart.1)
-    (fun hk => Bool.noConfusion hk)
+  below_maybe_maybe (foldNeeds_mono (fun x => (hr x).dpart.1) ha.dpart.1)
+
+theorem absent_someOf : ∀ {v : Val D}, v.absent → (someOf v).absent
+  | .data _ _, h => h
+  | .alt _ _, h => ⟨absent_someOf h.1, absent_someOf h.2⟩
+  | .maybe _, h => (absent_opt _).mpr (absent_someOf h)
+  | .pair _ _, h => h.elim
+  | .box _, h => h.elim
+  | .clo _ _ _, h => h.elim
+  | .cast _ _, h => h.elim
+  | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
+
+/-- Something of a bounded type is bounded by something of the bound. -/
+theorem someOf_below {s S : Val D} (h : Below s S) : Below (someOf s) (someOf S) := by
+  induction h with
+  | data h₁ _ h₃ => exact Below.data h₁ (fun hk => Bool.noConfusion hk) h₃
+  | pair _ _ iha ihb => exact mkPair_below iha ihb
+  | box _ ih => exact mkBox_below ih
+  | alt _ _ iha ihb => exact Below.alt iha ihb
+  | maybe _ ih => exact below_opt_opt ih
+  | clo hd hρ _ _ => exact Below.some (Below.clo hd hρ) (fun _ => rfl)
+  | cast hg ht hT _ _ => exact Below.some (Below.cast hg ht hT) (fun _ => rfl)
+  | arrow ha hb _ _ => exact Below.some (Below.arrow ha hb) (fun _ => rfl)
+  | some ht hT _ => exact Below.some (Below.some ht hT) (fun _ => rfl)
+  | maybe_none hv => exact below_absent_opt (absent_someOf hv) _
+  | maybe_some _ ih => exact below_opt ih
+
+/-- The result type of what is not a function is nothing. -/
+theorem res_nothing {t p s : Val D} (hf : t.isFun = false) (h : Res t p s) : s = .nothing := by
+  cases h with
+  | arrow => simp [Val.isFun] at hf
+  | other _ hrun => cases hrun <;> first | rfl | simp [Val.isFun] at hf
+
+theorem res_fun_cases {t T p P s S : Val D} (hT : t.isFun = true → T.isFun = true)
+    (h : Res t p s) (h' : Res T P S) : T.isFun = true ∨ (s = .nothing ∧ S = .nothing) := by
+  cases hfun : T.isFun with
+  | true => exact Or.inl rfl
+  | false =>
+    have ht : t.isFun = false := by
+      cases ht : t.isFun with
+      | false => rfl
+      | true => rw [hT ht] at hfun; exact Bool.noConfusion hfun
+    exact Or.inr ⟨res_nothing ht h, res_nothing hfun h'⟩
+
+/-- Every value bounds itself. -/
+theorem below_refl : ∀ v : Val D, Below v v
+  | .data _ _ => Below.data (Data.le_refl _) (fun hk => ⟨rfl, hk⟩) (fun h => h)
+  | .pair a b => Below.pair (below_refl a) (below_refl b)
+  | .box a => Below.box (below_refl a)
+  | .alt a b => Below.alt (below_refl a) (below_refl b)
+  | .maybe a => Below.maybe (below_refl a)
+  | .clo d _ ρ => Below.clo (below_refl d) (below_refl ρ)
+  | .cast g t => Below.cast (below_refl g) (below_refl t) id
+  | .arrow a b => Below.arrow (below_refl a) (below_refl b)
+  | .some t => Below.some (below_refl t) id
 
 /-! ## Bounded inputs give bounded results -/
 
@@ -815,7 +1088,7 @@ mutual
     match e, ρ, Γ, r, R, hρ, h, h' with
     | _, _, _, _, _, hρ, .var i _, .var _ _ => lookup_below hρ i
     | _, _, _, _, _, _, .const _ _, .const _ _ =>
-      Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩)
+      Below.data (Data.le_refl _) (fun _ => ⟨rfl, rfl⟩) (fun h => h)
     | _, _, _, _, _, hρ, .pair h₁ h₂, .pair h₁' h₂' =>
       mkPair_below (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂')
     | _, _, _, _, _, hρ, .fst h₁, .fst h₁' => fst_below (Eval.bounded hρ h₁ h₁')
@@ -835,9 +1108,13 @@ mutual
       Below.arrow (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂')
     | _, _, _, _, _, hρ, .app h₁ h₂ h₃, .app h₁' h₂' h₃' =>
       Apply.bounded (Eval.bounded hρ h₁ h₁') (Eval.bounded hρ h₂ h₂') h₃ h₃'
-    | _, _, _, _, _, hρ, .fold h₁ h₂ h₃, .fold h₁' h₂' h₃' =>
-      foldV_below (Eval.bounded hρ h₂ h₂') fun x =>
-        Apply.bounded (Eval.bounded hρ h₁ h₁') (below_known x) (h₃ x) (h₃' x)
+    | _, _, _, _, _, hρ, .fold h₁ h₂ h₃ h₄, .fold h₁' h₂' h₃' h₄' =>
+      foldV_below (Eval.bounded hρ h₂ h₂')
+        (fun x => Apply.bounded (Eval.bounded hρ h₁ h₁') (below_known x) (h₃ x) (h₃' x))
+        (fun x X hx hn => Apply.bounded (Eval.bounded hρ h₁ h₁')
+          (below_type hx hn true) (h₃ x) (h₄' X))
+        (fun x X hx hn => Apply.bounded (Eval.bounded hρ h₁ h₁')
+          (below_type hx hn false) (h₄ x) (h₄' X))
     | _, _, _, _, _, hρ, .moved h₁, .moved h₁' => shiftV_below _ (Eval.bounded hρ h₁ h₁')
   termination_by structural h
   theorem Apply.bounded {f F a A r R : Val D} (hf : Below f F) (ha : Below a A)
@@ -873,7 +1150,7 @@ mutual
       · obtain ⟨x, hx, hR⟩ := apply_wraps hw h'
         cases hx with
         | data =>
-          exact below_of_wrap (Below.data (Data.le_refl _) (fun hkk => ⟨rfl, hk hkk⟩)) hR
+          exact below_of_wrap (Below.data (Data.le_refl _) (fun hkk => ⟨rfl, hk hkk⟩) (fun h => h)) hR
         | fn hfun _ => simp [Val.isFun] at hfun
     | _, _, _, .pair, hf, _ => by
       obtain ⟨U, V, hw⟩ := below_pair_inv hf
@@ -907,7 +1184,10 @@ mutual
         cases h' with
         | clo_none hn' => exact absurd hpres (not_present_of_absent (hp.absent hn'))
         | clo _ hbody' => exact Eval.bounded (Below.pair hp hρ) hbody hbody'
-        | clo_maybe _ _ hbody' => exact below_opt (Eval.bounded (Below.pair hp hρ) hbody hbody')
+        | clo_maybe _ _ hbody' =>
+          have hps : Below _ _ := below_sure hp (fun hn => not_present_of_absent hn hpres)
+          rw [sure_of_present hpres] at hps
+          exact below_opt (Eval.bounded (Below.pair hps hρ) hbody hbody')
         | other hnf => simp [Val.isFun] at hnf
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
@@ -918,7 +1198,7 @@ mutual
         | clo_none hn' => exact absurd (hp.absent hn') hn
         | clo hpres' _ => exact absurd (hp.present hpres') hnp
         | clo_maybe _ _ hbody' =>
-          exact below_opt_opt (Eval.bounded (Below.pair hp hρ) hbody hbody')
+          exact below_opt_opt (Eval.bounded (Below.pair (below_sure hp hn) hρ) hbody hbody')
         | other hnf => simp [Val.isFun] at hnf
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
@@ -957,7 +1237,32 @@ mutual
       | cast hg ht hT =>
         cases h' with
         | cast h₁' h₂' =>
-          exact fit_below (Apply.bounded hg hp h₁ h₁') (Res.bounded ht hT hp h₂ h₂')
+          refine fit_below (Apply.bounded hg hp h₁ h₁') ?_
+          rcases res_fun_cases hT h₂ h₂' with hfun | ⟨e₁, e₂⟩
+          · exact Res.bounded ht hfun hp h₂ h₂'
+          · rw [e₁, e₂]; exact below_nothing
+        | other hnf => simp [Val.isFun] at hnf
+      | maybe_none hv => exact hv.elim
+      | maybe_some _ => simp [Val.isFun] at hF
+    | _, _, _, .some_none hn, hf, hp => by
+      cases hf with
+      | some ht hT' =>
+        cases h' with
+        | some_none _ => exact below_nothing
+        | some _ _ => exact below_absent_opt absent_nothing _
+        | other hnf => simp [Val.isFun] at hnf
+      | maybe_none hv => exact hv.elim
+      | maybe_some _ => simp [Val.isFun] at hF
+    | _, _, _, .some hn hres, hf, hp => by
+      cases hf with
+      | some ht hT' =>
+        cases h' with
+        | some_none hn' => exact absurd (hp.absent hn') hn
+        | some _ hres' =>
+          refine below_opt_opt (someOf_below ?_)
+          rcases res_fun_cases hT' hres hres' with hfun | ⟨e₁, e₂⟩
+          · exact Res.bounded ht hfun hp hres hres'
+          · rw [e₁, e₂]; exact below_nothing
         | other hnf => simp [Val.isFun] at hnf
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
@@ -986,16 +1291,24 @@ mutual
   termination_by structural h
 end
 
+theorem Res.bounded' {t T p P s S : Val D} (ht : Below t T)
+    (hT : t.isFun = true → T.isFun = true) (hp : Below p P) (h : Res t p s) (h' : Res T P S) :
+    Below s S := by
+  rcases res_fun_cases hT h h' with hfun | ⟨e₁, e₂⟩
+  · exact Res.bounded ht hfun hp h h'
+  · rw [e₁, e₂]; exact below_nothing
+
 /-! ## Every function runs on every parameter -/
 
 theorem run_any : ∀ (f p : Val D), ∃ r, Run f p r
   | .clo d e ρ, p => by
     rcases Classical.em p.absent with hn | hn
     · exact ⟨_, Run.clo_none hn⟩
-    · obtain ⟨r, hr⟩ := terminates e (.pair p ρ)
-      rcases Classical.em p.present with hp | hp
-      · exact ⟨_, Run.clo hp hr⟩
-      · exact ⟨_, Run.clo_maybe hn hp hr⟩
+    · rcases Classical.em p.present with hp | hp
+      · obtain ⟨r, hr⟩ := terminates e (.pair p ρ)
+        exact ⟨_, Run.clo hp hr⟩
+      · obtain ⟨r, hr⟩ := terminates e (.pair p.sure ρ)
+        exact ⟨_, Run.clo_maybe hn hp hr⟩
   | .arrow a b, p => by
     rcases Classical.em p.absent with hn | hn
     · exact ⟨_, Run.arrow_none hn⟩
@@ -1011,6 +1324,7 @@ theorem run_any : ∀ (f p : Val D), ∃ r, Run f p r
     | true =>
       cases t with
       | arrow a b => exact ⟨_, Run.cast hr Res.arrow⟩
+      | some _ => simp [Val.isArrow] at ht
       | data _ _ => simp [Val.isArrow] at ht
       | pair _ _ => simp [Val.isArrow] at ht
       | box _ => simp [Val.isArrow] at ht
@@ -1018,6 +1332,24 @@ theorem run_any : ∀ (f p : Val D), ∃ r, Run f p r
       | maybe _ => simp [Val.isArrow] at ht
       | clo _ _ _ => simp [Val.isArrow] at ht
       | cast _ _ => simp [Val.isArrow] at ht
+  | .some t, p => by
+    rcases Classical.em p.absent with hn | hn
+    · exact ⟨_, Run.some_none hn⟩
+    · cases ht : t.isArrow with
+      | false =>
+        obtain ⟨s, hs⟩ := run_any t p
+        exact ⟨_, Run.some hn (Res.other ht hs)⟩
+      | true =>
+        cases t with
+        | arrow a b => exact ⟨_, Run.some hn Res.arrow⟩
+        | some _ => simp [Val.isArrow] at ht
+        | data _ _ => simp [Val.isArrow] at ht
+        | pair _ _ => simp [Val.isArrow] at ht
+        | box _ => simp [Val.isArrow] at ht
+        | alt _ _ => simp [Val.isArrow] at ht
+        | maybe _ => simp [Val.isArrow] at ht
+        | clo _ _ _ => simp [Val.isArrow] at ht
+        | cast _ _ => simp [Val.isArrow] at ht
   | .data _ _, _ => ⟨_, Run.other rfl⟩
   | .pair _ _, _ => ⟨_, Run.other rfl⟩
   | .box _, _ => ⟨_, Run.other rfl⟩
@@ -1032,6 +1364,7 @@ theorem res_any (t p : Val D) : ∃ s, Res t p s := by
   | true =>
     cases t with
     | arrow a b => exact ⟨_, Res.arrow⟩
+    | some _ => simp [Val.isArrow] at ht
     | data _ _ => simp [Val.isArrow] at ht
     | pair _ _ => simp [Val.isArrow] at ht
     | box _ => simp [Val.isArrow] at ht
@@ -1067,9 +1400,123 @@ theorem dropsApply_not_absent : ∀ (f : Val D) {a : Val D}, f.absent → ¬ Dro
   | .clo _ _ _, _, hf, _ => hf
   | .cast _ _, _, hf, _ => hf
   | .arrow _ _, _, hf, _ => hf
+  | .some _, _, hf, _ => hf
 
 theorem below_isArrow {t T : Val D} (h : Below t T) : T.isArrow = true → t.isArrow = true := by
   cases h <;> first | exact fun h => h | (intro hf; simp [Val.isArrow] at hf)
+
+theorem dropsRun_isFun {f p : Val D} (h : DropsRun f p) : f.isFun = true := by
+  cases h <;> rfl
+
+theorem absent_fns : ∀ {v : Val D}, v.absent → v.fns = []
+  | .data _ _, _ => rfl
+  | .alt a b, h => by simp [Val.fns, absent_fns (v := a) h.1, absent_fns (v := b) h.2]
+  | .maybe a, h => absent_fns (v := a) h
+  | .pair _ _, h => h.elim
+  | .box _, h => h.elim
+  | .clo _ _ _, h => h.elim
+  | .cast _ _, h => h.elim
+  | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
+
+theorem absent_pairs : ∀ {v : Val D}, v.absent → v.pairs = []
+  | .data _ _, _ => rfl
+  | .alt a b, h => by simp [Val.pairs, absent_pairs (v := a) h.1, absent_pairs (v := b) h.2]
+  | .maybe a, h => absent_pairs (v := a) h
+  | .pair _ _, h => h.elim
+  | .box _, h => h.elim
+  | .clo _ _ _, h => h.elim
+  | .cast _ _, h => h.elim
+  | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
+
+theorem absent_boxes : ∀ {v : Val D}, v.absent → v.boxes = []
+  | .data _ _, _ => rfl
+  | .alt a b, h => by simp [Val.boxes, absent_boxes (v := a) h.1, absent_boxes (v := b) h.2]
+  | .maybe a, h => absent_boxes (v := a) h
+  | .pair _ _, h => h.elim
+  | .box _, h => h.elim
+  | .clo _ _ _, h => h.elim
+  | .cast _ _, h => h.elim
+  | .arrow _ _, h => h.elim
+  | .some _, h => h.elim
+
+/-- The functions in a value are bounded by functions in what bounds it. -/
+theorem fns_below {v V : Val D} (h : Below v V) :
+    ∀ g, g ∈ v.fns → ∃ G, G ∈ V.fns ∧ Below g G := by
+  induction h with
+  | data _ _ => intro g hg; simp [Val.fns] at hg
+  | pair _ _ _ _ => intro g hg; simp [Val.fns] at hg
+  | box _ _ => intro g hg; simp [Val.fns] at hg
+  | alt _ _ iha ihb =>
+    intro g hg
+    simp only [Val.fns, List.mem_append] at hg ⊢
+    rcases hg with hg | hg
+    · obtain ⟨G, hG, hb⟩ := iha g hg; exact ⟨G, Or.inl hG, hb⟩
+    · obtain ⟨G, hG, hb⟩ := ihb g hg; exact ⟨G, Or.inr hG, hb⟩
+  | maybe _ ih => exact ih
+  | clo hd hρ _ _ =>
+    intro g hg; simp only [Val.fns, List.mem_singleton] at hg ⊢
+    exact ⟨_, rfl, hg ▸ Below.clo hd hρ⟩
+  | cast hg' ht hT _ _ =>
+    intro g hg; simp only [Val.fns, List.mem_singleton] at hg ⊢
+    exact ⟨_, rfl, hg ▸ Below.cast hg' ht hT⟩
+  | arrow ha hb _ _ =>
+    intro g hg; simp only [Val.fns, List.mem_singleton] at hg ⊢
+    exact ⟨_, rfl, hg ▸ Below.arrow ha hb⟩
+  | some ht hT _ =>
+    intro g hg; simp only [Val.fns, List.mem_singleton] at hg ⊢
+    exact ⟨_, rfl, hg ▸ Below.some ht hT⟩
+  | maybe_none hv => intro g hg; rw [absent_fns hv] at hg; simp at hg
+  | maybe_some _ ih => exact ih
+
+/-- The pairs in a value are bounded by pairs in what bounds it. -/
+theorem pairs_below {v V : Val D} (h : Below v V) :
+    ∀ a b, .pair a b ∈ v.pairs → ∃ A B, .pair A B ∈ V.pairs ∧ Below a A ∧ Below b B := by
+  induction h with
+  | data _ _ => intro a b hm; simp [Val.pairs] at hm
+  | pair ha hb _ _ =>
+    intro a b hm; simp only [Val.pairs, List.mem_singleton, Val.pair.injEq] at hm ⊢
+    obtain ⟨rfl, rfl⟩ := hm
+    exact ⟨_, _, ⟨rfl, rfl⟩, ha, hb⟩
+  | box _ _ => intro a b hm; simp [Val.pairs] at hm
+  | alt _ _ iha ihb =>
+    intro a b hm
+    simp only [Val.pairs, List.mem_append] at hm ⊢
+    rcases hm with hm | hm
+    · obtain ⟨A, B, hM, h₁, h₂⟩ := iha a b hm; exact ⟨A, B, Or.inl hM, h₁, h₂⟩
+    · obtain ⟨A, B, hM, h₁, h₂⟩ := ihb a b hm; exact ⟨A, B, Or.inr hM, h₁, h₂⟩
+  | maybe _ ih => exact ih
+  | clo _ _ _ _ => intro a b hm; simp [Val.pairs] at hm
+  | cast _ _ _ _ _ => intro a b hm; simp [Val.pairs] at hm
+  | arrow _ _ _ _ => intro a b hm; simp [Val.pairs] at hm
+  | some _ _ _ => intro a b hm; simp [Val.pairs] at hm
+  | maybe_none hv => intro a b hm; rw [absent_pairs hv] at hm; simp at hm
+  | maybe_some _ ih => exact ih
+
+/-- The boxes in a value are bounded by boxes in what bounds it. -/
+theorem boxes_below {v V : Val D} (h : Below v V) :
+    ∀ a, .box a ∈ v.boxes → ∃ A, .box A ∈ V.boxes ∧ Below a A := by
+  induction h with
+  | data _ _ => intro a hm; simp [Val.boxes] at hm
+  | pair _ _ _ _ => intro a hm; simp [Val.boxes] at hm
+  | box ha _ =>
+    intro a hm; simp only [Val.boxes, List.mem_singleton, Val.box.injEq] at hm ⊢
+    subst hm
+    exact ⟨_, rfl, ha⟩
+  | alt _ _ iha ihb =>
+    intro a hm
+    simp only [Val.boxes, List.mem_append] at hm ⊢
+    rcases hm with hm | hm
+    · obtain ⟨A, hM, h₁⟩ := iha a hm; exact ⟨A, Or.inl hM, h₁⟩
+    · obtain ⟨A, hM, h₁⟩ := ihb a hm; exact ⟨A, Or.inr hM, h₁⟩
+  | maybe _ ih => exact ih
+  | clo _ _ _ _ => intro a hm; simp [Val.boxes] at hm
+  | cast _ _ _ _ _ => intro a hm; simp [Val.boxes] at hm
+  | arrow _ _ _ _ => intro a hm; simp [Val.boxes] at hm
+  | some _ _ _ => intro a hm; simp [Val.boxes] at hm
+  | maybe_none hv => intro a hm; rw [absent_boxes hv] at hm; simp at hm
+  | maybe_some _ ih => exact ih
 
 mutual
   /-- What is dropped in an environment is dropped in every environment that bounds it. -/
@@ -1096,7 +1543,7 @@ mutual
       obtain ⟨V, hV⟩ := terminates e' Γ
       obtain ⟨T, hT⟩ := terminates T' Γ
       exact Drops.ascribe hV hT
-        (lost_below (Eval.bounded hρ h₂ hT) (Eval.bounded hρ h₁ hV) hl)
+        (Unfit.bounded (Eval.bounded hρ h₂ hT) (Eval.bounded hρ h₁ hV) hl)
     | _, _, .define (v := v') h₁ h₂, hρ => by
       obtain ⟨X, hX⟩ := terminates v' Γ
       exact Drops.define hX (Drops.bounded (Below.pair (Eval.bounded hρ h₁ hX) hρ) h₂)
@@ -1110,7 +1557,7 @@ mutual
       obtain ⟨A, hA⟩ := terminates a' Γ
       have hf := Eval.bounded hρ h₁ hF
       exact Drops.app_arg hF hA (fun hFabs => hn (hf.absent hFabs))
-        (lost_below (dom_below (below_sure hf hn)) (Eval.bounded hρ h₂ hA) hl)
+        (Unfit.bounded (dom_below (below_sure hf hn)) (Eval.bounded hρ h₂ hA) hl)
     | _, _, .app_run (f := f') (a := a') h₁ h₂ h₃, hρ => by
       obtain ⟨F, hF⟩ := terminates f' Γ
       obtain ⟨A, hA⟩ := terminates a' Γ
@@ -1174,14 +1621,14 @@ mutual
       cases hf with
       | clo hd hρ =>
         exact DropsRun.clo (fun hP => hn (hp.absent hP))
-          (Drops.bounded (Below.pair hp hρ) hbody)
+          (Drops.bounded (Below.pair (below_sure hp hn) hρ) hbody)
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
     | _, _, .cast_arg hn hl, hf, hp => by
       cases hf with
       | cast hg ht hT =>
         exact DropsRun.cast_arg (fun hG => hn (hg.absent hG))
-          (lost_below (dom_below (below_sure hg hn)) hp hl)
+          (Unfit.bounded (dom_below (below_sure hg hn)) hp hl)
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
     | _, _, .cast_fun h₁, hf, hp => by
@@ -1199,7 +1646,7 @@ mutual
             have h₂ := below_isArrow ht hk
             rw [hna] at h₂
             exact Bool.noConfusion h₂
-        exact DropsRun.cast_type hna' (DropsRun.bounded ht hT hp h₁)
+        exact DropsRun.cast_type hna' (DropsRun.bounded ht (hT (dropsRun_isFun h₁)) hp h₁)
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
     | _, _, .cast_result hr hs hl, hf, hp => by
@@ -1208,9 +1655,86 @@ mutual
         obtain ⟨R, hR⟩ := (apply_total G (all_good G) P (all_good P)).1
         obtain ⟨S, hS⟩ := res_any T P
         exact DropsRun.cast_result hR hS
-          (lost_below (Res.bounded ht hT hp hs hS) (Apply.bounded hg hp hr hR) hl)
+          (Unfit.bounded (Res.bounded' ht hT hp hs hS) (Apply.bounded hg hp hr hR) hl)
       | maybe_none hv => exact hv.elim
       | maybe_some _ => simp [Val.isFun] at hF
+    | _, _, .some_type hna h₁, hf, hp => by
+      cases hf with
+      | @some t T ht hT =>
+        have hna' : T.isArrow = false := by
+          cases hk : T.isArrow with
+          | false => rfl
+          | true =>
+            have h₂ := below_isArrow ht hk
+            rw [hna] at h₂
+            exact Bool.noConfusion h₂
+        exact DropsRun.some_type hna' (DropsRun.bounded ht (hT (dropsRun_isFun h₁)) hp h₁)
+      | maybe_none hv => exact hv.elim
+      | maybe_some _ => simp [Val.isFun] at hF
+  termination_by structural h
+  /-- What does not fit in a run does not fit in the check. -/
+  theorem Unfit.bounded {t T v V : Val D} (ht : Below t T) (hv : Below v V) (h : Unfit t v) :
+      Unfit T V :=
+    match t, v, h, ht, hv with
+    | _, _, .lost hl, ht, hv => Unfit.lost (lost_below ht hv hl)
+    | _, _, .pair hm hs, ht, hv => by
+      have hn : ¬ V.absent := fun hV => by
+        rw [absent_pairs (hv.absent hV)] at hm; simp at hm
+      cases hk : T.known with
+      | false => exact Unfit.lost (Or.inr ⟨hn, hk⟩)
+      | true =>
+        have e := ht.eq_of_known hk
+        obtain ⟨A, B, hM, ha, hb⟩ := pairs_below hv _ _ hm
+        exact Unfit.pair hM (fun s hs' => UnfitPair.bounded ha hb (hs s (e ▸ hs')))
+    | _, _, .box hm hs, ht, hv => by
+      have hn : ¬ V.absent := fun hV => by
+        rw [absent_boxes (hv.absent hV)] at hm; simp at hm
+      cases hk : T.known with
+      | false => exact Unfit.lost (Or.inr ⟨hn, hk⟩)
+      | true =>
+        have e := ht.eq_of_known hk
+        obtain ⟨A, hM, ha⟩ := boxes_below hv _ hm
+        exact Unfit.box hM (fun s hs' => UnfitBox.bounded ha (hs s (e ▸ hs')))
+    | t, v, .fn hne hf, ht, hv => by
+      have hnv : ¬ v.absent := fun h => hne (absent_fns h)
+      have hn : ¬ V.absent := fun hV => hnv (hv.absent hV)
+      cases hk : T.known with
+      | false => exact Unfit.lost (Or.inr ⟨hn, hk⟩)
+      | true =>
+        have e := ht.eq_of_known hk
+        have hne' : V.fns ≠ [] := by
+          cases hl : v.fns with
+          | nil => exact absurd hl hne
+          | cons g _ =>
+            obtain ⟨G, hG, _⟩ := fns_below hv g (by rw [hl]; exact List.mem_cons_self ..)
+            intro h; rw [h] at hG; simp at hG
+        exact Unfit.fn hne' (fun f hf' => UnfitFn.bounded hv hnv (hf f (e ▸ hf')))
+  termination_by structural h
+  theorem UnfitPair.bounded {s a A b B : Val D} (ha : Below a A) (hb : Below b B)
+      (h : UnfitPair s a b) : UnfitPair s A B :=
+    match s, a, b, h, ha, hb with
+    | _, _, _, .fst h₁, ha, _ => UnfitPair.fst (Unfit.bounded (below_refl _) ha h₁)
+    | _, _, _, .snd h₁, _, hb => UnfitPair.snd (Unfit.bounded (below_refl _) hb h₁)
+  termination_by structural h
+  theorem UnfitBox.bounded {s a A : Val D} (ha : Below a A) (h : UnfitBox s a) :
+      UnfitBox s A :=
+    match s, a, h, ha with
+    | _, _, .box h₁, ha => UnfitBox.box (Unfit.bounded (below_refl _) ha h₁)
+  termination_by structural h
+  theorem UnfitFn.bounded {f v V : Val D} (hv : Below v V) (hn : ¬ v.absent)
+      (h : UnfitFn f v) : UnfitFn f V :=
+    match f, v, h, hv, hn with
+    | _, _, .takes h₁, hv, hn =>
+      UnfitFn.takes (Unfit.bounded (dom_below (below_sure hv hn)) (below_refl _) h₁)
+    | _, _, .inside hg h₁, hv, _ => by
+      obtain ⟨G, hG, hgG⟩ := fns_below hv _ hg
+      exact UnfitFn.inside hG (DropsApply.bounded hgG (below_refl _) h₁)
+    | _, _, .type hf h₁, _, _ => UnfitFn.type hf h₁
+    | f, _, .gives hg ha hr hk hu, hv, _ => by
+      obtain ⟨G, hG, hgG⟩ := fns_below hv _ hg
+      obtain ⟨R, hR⟩ := (apply_total G (all_good G) (someOf f.dom) (all_good _)).1
+      exact UnfitFn.gives hG hR hr hk
+        (Unfit.bounded (below_refl _) (Apply.bounded hgG (below_refl _) ha hR) hu)
   termination_by structural h
 end
 
@@ -1231,6 +1755,213 @@ theorem check_result {e : Term D} {ρ Γ r R : Val D} (hρ : Below ρ Γ) (h : E
 theorem check_result_within {e : Term D} {ρ Γ r R : Val D} (hρ : Below ρ Γ) (h : Eval e ρ r)
     (h' : Eval e Γ R) : le r.dpart R.dpart :=
   (Eval.bounded hρ h h').dpart.1
+
+/-- A result that is certainly something in the check is something in the run: with inputs
+that are "something within `T`", a check whose result is not "or nothing" shows that the
+result exists [28.8]. -/
+theorem check_present {e : Term D} {ρ Γ r R : Val D} (hρ : Below ρ Γ) (h : Eval e ρ r)
+    (h' : Eval e Γ R) (hR : R.present) : r.present :=
+  (Eval.bounded hρ h h').present hR
+
+/-! ## Settled where the function is fitted -/
+
+theorem known_dknown : ∀ {v : Val D}, v.known = true → v.dknown = true
+  | .data _ _, h => h
+  | .alt a b, h => by
+    simp only [Val.known, Bool.and_eq_true] at h
+    simp [Val.dknown, known_dknown h.1, known_dknown h.2]
+  | .maybe _, h => by simp [Val.known] at h
+  | .pair _ _, _ => rfl
+  | .box _, _ => rfl
+  | .clo _ _ _, _ => rfl
+  | .cast _ _, _ => rfl
+  | .arrow _ _, _ => rfl
+  | .some _, _ => rfl
+
+/-- Functions that fit a function type whose domain is data take every argument within that
+domain: the argument of a call is settled where the functions were fitted [28.9]. -/
+theorem fit_settles_argument {f v : Val D} {T d : D} (hdom : f.dom = .data T true)
+    (hfit : ¬ UnfitFn f v) (hd : le d T) (hne : d ≠ bot) :
+    ¬ Unfit v.sure.dom (.data d true) := by
+  intro h
+  refine hfit (UnfitFn.takes ?_)
+  rw [hdom]
+  exact Unfit.bounded (below_refl _) (below_type hd hne true) h
+
+/-- A function that fits a function type whose domain is data, restricted to that type, drops
+nothing on any argument within the domain, and its result fits the type of the result, when
+that type is known where the function is fitted: every call is settled there [28.9]. -/
+theorem fit_settles {f g : Val D} {T d : D} (hg : g.isFun = true)
+    (hdom : f.dom = .data T true) (hfit : ¬ UnfitFn f g)
+    (hknown : ∀ S, Res f (someOf f.dom) S → S.known = true)
+    (hd : le d T) (hne : d ≠ bot) : ¬ DropsApply (.cast g f) (.data d true) := by
+  have hT : T ≠ bot := fun e => hne (le_bot_eq (e ▸ hd))
+  have hsure : g.sure = g := by
+    cases g <;> first | rfl | simp [Val.isFun] at hg
+  have hfns : g ∈ g.fns := by
+    cases g <;> first | exact List.mem_singleton.mpr rfl | simp [Val.isFun] at hg
+  have hp : Below (.data d true : Val D) (someOf f.dom) := by
+    rw [hdom]; exact below_type hd hne true
+  have htakes : ¬ Lost g.dom (.data T false : Val D) := fun hl =>
+    hfit (UnfitFn.takes (by rw [hsure, hdom]; exact Unfit.lost hl))
+  have hle : le T g.dom.dpart := Classical.byContradiction fun h => htakes (Or.inl h)
+  have hk : g.dom.known = true := by
+    cases hk : g.dom.known with
+    | true => rfl
+    | false => exact absurd (Or.inr ⟨hT, hk⟩) htakes
+  have hcd : (Val.cast g f).dom = .data T true := by
+    show narrow g.dom f.dom = _
+    rw [hdom]
+    show fitData g.dom T true = _
+    rw [fitData_known (by simp [known_dknown hk]), inf_eq_left hle]
+  have hfitp : fit (Val.cast g f).dom (.data d true : Val D) = .data d true := by
+    rw [hcd]
+    show fitData (.data T true) d true = _
+    rw [fitData_known rfl]
+    show Val.data (inf d T) true = _
+    rw [inf_eq_left hd]
+  intro h
+  cases h with
+  | fn _ hrun =>
+    rw [hfitp] at hrun
+    cases hrun with
+    | cast_arg hn hl =>
+      exact hfit (UnfitFn.takes (Unfit.bounded (below_refl _) hp hl))
+    | cast_fun h₁ => exact hfit (UnfitFn.inside hfns (DropsApply.bounded (below_refl g) hp h₁))
+    | cast_type hna h₁ =>
+      exact hfit (UnfitFn.type hna (DropsRun.bounded (below_refl f) (dropsRun_isFun h₁) hp h₁))
+    | cast_result hr hs hl =>
+      obtain ⟨R, hR⟩ := (apply_total g (all_good g) (someOf f.dom) (all_good _)).1
+      obtain ⟨S, hS⟩ := res_any f (someOf f.dom)
+      exact hfit (UnfitFn.gives hfns hR hS (hknown S hS)
+        (Unfit.bounded (Res.bounded' (below_refl f) id hp hs hS)
+          (Apply.bounded (below_refl g) hp hr hR) hl))
+
+/-! ## A result type that depends on the argument -/
+
+theorem known_opt (v : Val D) : (opt v).known = false := by
+  cases v <;> rfl
+
+/-- An operation on data that is not all known gives a result that is not known. -/
+theorem primV_unknown {o : Op D} {x y : Val D} (h : ¬ (x.dknown && y.dknown) = true) :
+    (primV o x y).known = false := by
+  by_cases hs : o.total ∧ x.dsome ∧ y.dsome
+  · rw [primV_some h hs]; rfl
+  · rw [primV_maybe h hs]; rfl
+
+/-- The function type `(x :: A) -> R x`, for an operation `R` on data: a relation between the
+argument and the result, as a type. -/
+def relType (A : D) (R : Op D) (ρ : Val D) : Val D :=
+  .clo (.data A true) (.prim R (.var 0) (.var 0)) ρ
+
+theorem not_drops_rel (R : Op D) (d : D) (k : Bool) (ρ : Val D) :
+    ¬ Drops (.prim R (.var 0) (.var 0)) (.pair (.data d k) ρ) := by
+  intro h
+  cases h with
+  | part hm h₁ =>
+    simp only [Term.parts, List.mem_cons, List.mem_nil_iff, or_false, or_self] at hm
+    subst hm
+    exact not_drops_var _ _ h₁
+  | prim_left hx hl => cases hx; exact hl
+  | prim_right hy hl => cases hy; exact hl
+
+/-- What the type `(x :: A) -> R x` gives for something within `A` is not known where a
+function is fitted, so the result is settled at the call: any function on `A` that drops
+nothing fits it there [28.10]. -/
+theorem relation_fits {A c : D} (hA : A ≠ bot) (R : Op D) (ρ ρ' : Val D) :
+    ¬ UnfitFn (relType A R ρ') (.clo (.data A true) (.const c) ρ) := by
+  have hfit : fit (.data A true) (.data A false : Val D) = .data (inf A A) false :=
+    fitData_some (by simp) ⟨rfl, Data.le_refl A⟩
+  intro h
+  cases h with
+  | takes h₁ =>
+    rcases unfit_data (t := .data A true) (d := A) (k := false) h₁ with hl | ⟨_, hl⟩
+    · exact hl (Data.le_refl A)
+    · simp [Val.known] at hl
+  | inside hg h₁ =>
+    simp only [Val.fns, List.mem_singleton] at hg
+    subst hg
+    cases h₁ with
+    | fn _ hrun =>
+      cases hrun with
+      | clo _ hb => exact not_drops_const _ _ hb
+  | type _ h₁ =>
+    cases h₁ with
+    | clo _ hb => exact not_drops_rel R _ _ _ hb
+  | gives _ _ hr hk _ =>
+    cases hr with
+    | other _ hrun =>
+      cases hrun with
+      | clo_none hn => exact hA hn
+      | clo _ hbody =>
+        cases hbody with
+        | prim hx hy =>
+          cases hx; cases hy
+          have e : primV R (.data A false) (.data A false : Val D) =
+              primV R (lookup (.pair (someOf (relType A R ρ').dom) ρ') 0)
+                (lookup (.pair (someOf (relType A R ρ').dom) ρ') 0) := rfl
+          rw [← e, primV_unknown (by simp [Val.dknown])] at hk
+          exact Bool.noConfusion hk
+      | clo_maybe _ _ _ =>
+        rw [known_opt] at hk
+        exact Bool.noConfusion hk
+      | other hnf => simp [relType, Val.isFun] at hnf
+
+/-- At the call the argument is known, and so is the type of the result: given `d`, a function
+whose result is `c`, restricted to `(x :: A) -> R x`, drops something exactly when `c` is not
+within `R d`. A relation between values is checked as a type [28.10]. -/
+theorem relation_at_call {A d c : D} (hd : le d A) (hne : d ≠ bot) (R : Op D) (ρ ρ' : Val D) :
+    DropsApply (.cast (.clo (.data A true) (.const c) ρ) (relType A R ρ')) (.data d true) ↔
+      ¬ le c (R.run d d) := by
+  have hdom : (Val.cast (.clo (.data A true) (.const c) ρ) (relType A R ρ')).dom
+      = .data A true := by
+    show fitData (.data A true) A true = _
+    rw [fitData_known rfl]
+    show Val.data (inf A A) true = _
+    rw [inf_self]
+  have hp : fit (.data A true) (.data d true : Val D) = .data d true := by
+    show fitData (.data A true) d true = _
+    rw [fitData_known rfl]
+    show Val.data (inf d A) true = _
+    rw [inf_eq_left hd]
+  have happly : Apply (.clo (.data A true) (.const c) ρ) (.data d true) (.data c true) :=
+    Apply.fn rfl (by
+      show Run _ (fit (.data A true) (.data d true)) _
+      rw [hp]; exact Run.clo hne (Eval.const c _))
+  have hres : Res (relType A R ρ') (.data d true) (.data (R.run d d) true) :=
+    Res.other rfl (Run.clo hne (by
+      have h := Eval.prim (o := R) (Eval.var 0 (.pair (.data d true) ρ'))
+        (Eval.var 0 (.pair (.data d true) ρ'))
+      have e : primV R (lookup (.pair (.data d true) ρ') 0) (lookup (.pair (.data d true) ρ') 0)
+          = .data (R.run d d) true := primV_known rfl
+      rwa [e] at h))
+  constructor
+  · intro h
+    cases h with
+    | fn _ hrun =>
+      rw [hdom, hp] at hrun
+      cases hrun with
+      | cast_arg _ hl =>
+        rcases unfit_data (t := .data A true) (d := d) (k := true) hl with hl | ⟨_, hl⟩
+        · exact absurd hd hl
+        · simp [Val.known] at hl
+      | cast_fun h₁ =>
+        cases h₁ with
+        | fn _ hr =>
+          cases hr with
+          | clo _ hb => exact absurd hb (not_drops_const _ _)
+      | cast_type _ h₁ =>
+        cases h₁ with
+        | clo _ hb => exact absurd hb (not_drops_rel R _ _ _)
+      | cast_result hr hs hl =>
+        rw [Apply.det hr happly, Res.det hs hres] at hl
+        rcases unfit_data hl with hl | ⟨_, hl⟩
+        · exact hl
+        · simp [Val.known] at hl
+  · intro h
+    refine DropsApply.fn rfl ?_
+    rw [hdom, hp]
+    exact DropsRun.cast_result happly hres (Unfit.lost (Or.inl h))
 
 /-- Checking one level up: the program one level up, in an environment that bounds the values
 one level up. If that drops nothing, the program drops nothing [28.6]. -/
@@ -1267,7 +1998,7 @@ theorem identity_checks (T : D) (ρ : Val D) :
     | lam hd =>
       cases hd
       cases ha
-      rcases hl with hl | ⟨_, hl⟩
+      rcases unfit_data (d := T) (k := false) hl with hl | ⟨_, hl⟩
       · exact hl (Data.le_refl T)
       · simp [Val.sure, Val.dom, Val.known] at hl
   | app_run hf ha h₃ =>
@@ -1281,8 +2012,8 @@ theorem identity_checks (T : D) (ρ : Val D) :
         | clo _ hb => exact not_drops_var _ _ hb
 
 /-- So it drops nothing on any value within `T`: checked once, true for every input [28.7]. -/
-theorem identity_runs {d T : D} (h : le d T) :
+theorem identity_runs {d T : D} (h : le d T) (hd : d ≠ bot) :
     ¬ Drops (.app (.lam (.const T) (.var 0)) (.var 0)) (.pair (.data d true) (.nothing : Val D)) :=
-  check_sound (Below.pair (below_type h true) below_nothing) (identity_checks T .nothing)
+  check_sound (Below.pair (below_type h hd true) below_nothing) (identity_checks T .nothing)
 
 end Nagelfluh.Evaluator

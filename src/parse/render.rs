@@ -1,5 +1,5 @@
 //! Errors and findings as text for a terminal, rendered with ariadne at their spans. A finding
-//! of the core is a drop [25]; this file says each in words.
+//! of the core is a drop [25] or a value that may be nothing; this file says each in words.
 
 use ariadne::{Label, Report, ReportKind, Source};
 use nagelfluh_core::findings::{Finding, FindingKind, Misfit};
@@ -12,22 +12,20 @@ const MAX_SHOWN: usize = 80;
 /// How much a finding matters to whoever reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Severity {
-    /// Something is dropped: a type error.
+    /// Something is dropped, or may be nothing: a type error.
     Error,
-    /// Nothing is dropped, and the result is known less well than it could be.
-    Warning,
 }
 
-/// A drop is an error; a fold that did not settle is a warning.
+/// Every kind of finding is an error.
 pub fn severity(kind: FindingKind) -> Severity {
     match kind {
-        FindingKind::FoldNotSettled => Severity::Warning,
         FindingKind::ArgumentDropped
         | FindingKind::ResultDropped
         | FindingKind::DoesNotFit
         | FindingKind::NotAFunction
         | FindingKind::NotData
         | FindingKind::NoSuchBox
+        | FindingKind::Nothing
         | FindingKind::PastTheEnd => Severity::Error,
     }
 }
@@ -77,7 +75,7 @@ fn words(kind: FindingKind) -> &'static str {
         FindingKind::NotData => "not data",
         FindingKind::NoSuchBox => "no such box",
         FindingKind::PastTheEnd => "past the end",
-        FindingKind::FoldNotSettled => "fold not settled",
+        FindingKind::Nothing => "may be nothing",
     }
 }
 
@@ -94,7 +92,6 @@ pub fn render_findings(source: &str, parsed: &Parsed, findings: &[Finding], ran:
     let reports = findings.iter().map(|finding| {
         let kind = match severity(finding.kind) {
             Severity::Error => ReportKind::Error,
-            Severity::Warning => ReportKind::Warning,
         };
         let span = finding
             .place
