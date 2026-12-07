@@ -1,8 +1,8 @@
 //! Running a program [24], [25]: `run` on the values of its givens, `check` one level up on
 //! their types. Both are one evaluator; a check differs only in that its givens are bounded.
-//! Here: the entry points and the rule of each former. Application is `apply.rs`, `fold` is
-//! `fold.rs`, the places where a value can be dropped `sites.rs`. Over 300 lines: the four
-//! entry points and one arm per former.
+//! A run can be stopped from another thread through a `Stop`. Here: the entry points and the
+//! rule of each former. Application is `apply.rs`, `fold` is `fold.rs`, the places where a
+//! value can be dropped `sites.rs`. Over 300 lines: the entry points and one arm per former.
 
 mod apply;
 mod contract;
@@ -11,7 +11,10 @@ mod sites;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::{
@@ -34,7 +37,33 @@ pub enum EvalError {
     Unbound { index: usize },
     #[error("more than {limit} steps")]
     TooManySteps { limit: usize },
+    #[error("stopped")]
+    Stopped,
 }
+
+/// What stops a run from outside it: shared with the run, set from anywhere. A run that sees
+/// it set ends with `EvalError::Stopped` within `STOP_EVERY` steps.
+#[derive(Clone, Default, Debug)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn new() -> Stop {
+        Stop::default()
+    }
+
+    /// Asks every run sharing this to stop.
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// How many steps a run takes between two looks at its `Stop`: often enough to stop at once
+/// for a person, rarely enough to cost nothing.
+const STOP_EVERY: usize = 4096;
 
 /// The result of a run or a check: the value, and what was dropped on the way.
 #[derive(PartialEq, Clone, Debug)]
@@ -70,6 +99,26 @@ pub fn run_seen(program: &Program, givens: &[Value]) -> Result<(Outcome, Seen), 
 /// the lift of every such run's [28.6].
 pub fn check(program: &Program, givens: &[Given]) -> Result<Outcome, EvalError> {
     Ok(Runner::checking(Runner::default())
+        .whole(&program.shifted(1), &one_level_up(givens)?)?
+        .0)
+}
+
+/// `run`, ended by `stop`.
+pub fn run_until(program: &Program, givens: &[Value], stop: &Stop) -> Result<Outcome, EvalError> {
+    let runner = Runner {
+        stop: Some(stop.clone()),
+        ..Runner::default()
+    };
+    Ok(runner.whole(program, givens)?.0)
+}
+
+/// `check`, ended by `stop`.
+pub fn check_until(program: &Program, givens: &[Given], stop: &Stop) -> Result<Outcome, EvalError> {
+    let runner = Runner {
+        stop: Some(stop.clone()),
+        ..Runner::default()
+    };
+    Ok(Runner::checking(runner)
         .whole(&program.shifted(1), &one_level_up(givens)?)?
         .0)
 }
@@ -112,6 +161,8 @@ pub(crate) struct Runner {
     settled: Vec<contract::Settled>,
     /// Whether this is a check: a function is then checked where it is written.
     checking: bool,
+    /// What stops the run from outside, when anything can.
+    stop: Option<Stop>,
 }
 
 impl Runner {
@@ -163,6 +214,10 @@ impl Runner {
         self.steps += 1;
         if self.steps > MAX_STEPS {
             return Err(EvalError::TooManySteps { limit: MAX_STEPS });
+        }
+        let looks = self.steps.is_multiple_of(STOP_EVERY);
+        if looks && self.stop.as_ref().is_some_and(Stop::is_stopped) {
+            return Err(EvalError::Stopped);
         }
         let before = self.drops;
         let value = deep(|| self.former(program, environment))?;

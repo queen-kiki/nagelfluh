@@ -151,9 +151,9 @@ of a type, applied to something, gives something of the type of the result.
 function where it is made, on some value of its domain, so that the places in a body that is
 never applied are seen too; what that look finds is not kept.
 
-Every run ends [27.1]. `MAX_STEPS` bounds how long a host waits. Deeply nested data and long
-programs are walked through `deep` and dropped part by part, so they do not overflow the
-stack.
+Every run ends [27.1]. `MAX_STEPS` bounds how long a host waits. `run_until` and `check_until` take
+a `Stop`, which another thread sets to end the run with `EvalError::Stopped`. Deeply nested data and
+long programs are walked through `deep` and dropped part by part, so they do not overflow the stack.
 
 ## Where the crate goes beyond the Lean rules
 

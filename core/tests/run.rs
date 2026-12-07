@@ -9,7 +9,9 @@ use nagelfluh_core::{
     data::Data,
     findings::FindingKind,
     program::{Place, Program, Written},
-    run::{Given, Outcome, check, check_seen, run, run_seen},
+    run::{
+        EvalError, Given, Outcome, Stop, check, check_seen, check_until, run, run_seen, run_until,
+    },
     value::Value,
 };
 use support::{label, name, num, number, programs::*, sum_of, tuple_of};
@@ -458,4 +460,29 @@ fn a_function_fits_a_function_type_when_it_takes_all_the_type_takes() {
     let called = run(&apply(together, constant(name("a"))), &[]).unwrap();
     assert_eq!(kinds(&called), []);
     same(&data(&called), &name("a"));
+}
+
+/// `count` definitions of a name, each a step or two: a program that takes a while.
+fn long_program(count: usize) -> Program {
+    (0..count).fold(Program::Variable(0), |body, _| Program::Define {
+        name: Written("x".into()),
+        value: Arc::new(Program::Constant(name("a"))),
+        body: Arc::new(body),
+    })
+}
+
+#[test]
+fn a_stopped_run_ends_with_stopped() {
+    let stop = Stop::new();
+    stop.stop();
+    let program = long_program(10_000);
+    assert_eq!(run_until(&program, &[], &stop), Err(EvalError::Stopped));
+    assert_eq!(check_until(&program, &[], &stop), Err(EvalError::Stopped));
+}
+
+#[test]
+fn a_run_nobody_stops_ends_as_it_would() {
+    let program = long_program(10_000);
+    let stopped = run_until(&program, &[], &Stop::new()).unwrap();
+    assert_eq!(stopped, run(&program, &[]).unwrap());
 }
