@@ -228,16 +228,20 @@ impl<'a, 's> Resolver<'a> {
         }
     }
 
-    /// The value of a `def` or a `let`, tested against its type when it has one, at its place.
+    /// The value of a `def` or a `let`, at its place; with a type, tested against it, what does not
+    /// fit dropped and found, and then restricted to it: a function is the function on the
+    /// domain its type gives [14.12], data stays as it is. `e :: T` in a term only tests.
     fn defined(&mut self, statement: &'a Statement<'s>) -> Program {
         let Some(type_of) = &statement.type_of else {
             return self.placed(&statement.value, &statement.value_span);
         };
+        let to = Arc::new(moved(-1, self.resolve(type_of)));
         let fit = Program::Fit {
             value: self.arc(&statement.value),
-            to: Arc::new(moved(-1, self.resolve(type_of))),
+            to: to.clone(),
         };
-        self.at(&statement.value_span, fit)
+        let restricted = Program::Meet(Arc::new(fit), to);
+        self.at(&statement.value_span, restricted)
     }
 
     /// `use e.*` in front of `body`: every label every value of `e` has, bound to what `e` holds

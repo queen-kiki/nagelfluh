@@ -22,7 +22,7 @@ use crate::{
     deep::deep,
     findings::{Finding, FindingKind, Misfit},
     program::{Place, Program, Written},
-    value::{Closure, Environment, Value, fit},
+    value::{Closure, Environment, Value, fit, met},
 };
 
 /// The most formers one run works through. Every run ends; this bounds how long a host waits.
@@ -261,7 +261,7 @@ impl Runner {
             }
             Program::Meet(first, second) => {
                 let first = self.eval(first, environment)?;
-                Ok(fit(&self.eval(second, environment)?, &first)?)
+                Ok(met(&self.eval(second, environment)?, &first)?)
             }
             Program::Fit { value, to } => {
                 let (value, to) = (self.eval(value, environment)?, self.eval(to, environment)?);

@@ -71,7 +71,9 @@ use             := "use" path | "use" e "." "*"
 A file is the record of its declarations in order, each `def` and each `mod` that is not
 `private`, each entry its name. A `given x :: T` makes the rest of the file a function of `x`,
 `(x :: T) => ‹the record of the rest›`, an element of the record with no label. The type of a
-`def` is required and is tested against its value. `mod m` binds `m` to the file `m`; files
+`def` is required: its value is tested against it, `e :: T`, and then met with it, `e & T`, so
+that a function is the function on the domain its type gives [14.12]. A `let` with a type is
+the same. `mod m` binds `m` to the file `m`; files
 form a DAG. The entry `main` holds a file's result by convention. Unless a file says
 `#![no_std]`, it starts with `private mod std; use std.prelude.*;`.
 

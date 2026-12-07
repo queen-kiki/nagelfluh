@@ -190,7 +190,7 @@ eighty lines and shows what to do with them.
 | `f a` | application. A tuple applied gives each part the argument: `(f, g) x` is `(f x, g x)`; data and boxes give themselves |
 | `fold f a` | every box in `a`, innermost first, replaced by what `f` makes of it |
 | `let x = e; body` | a definition inside a term |
-| `def x :: T = e;` | a definition of a file, with its type; `private def` keeps it out of the file's record |
+| `def x :: T = e;` | a definition of a file, with its type: `e` is tested against it and then restricted to it, so `def f :: Int -> Text` takes `Int` only; `private def` keeps it out of the file's record |
 | `given x :: T;` | the rest of the file is a function of `x` |
 | `mod m;`, `native mod m;` | the file `m` beside this one, or of the standard library; its native side |
 | `use a.b;`, `use e.*;` | `b` in scope as `a.b`; every label of the record `e` in scope |

@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub use environment::Environment;
-pub use fit::{fit, lost};
+pub use fit::{fit, lost, met};
 
 /// A value.
 #[derive(PartialEq, Clone, Debug)]
