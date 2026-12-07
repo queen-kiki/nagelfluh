@@ -50,6 +50,10 @@ name = "session"
 path = "tests/session.rs"
 
 [[test]]
+name = "watch"
+path = "tests/watch.rs"
+
+[[test]]
 name = "benchmark"
 path = "tests/benchmark.rs"
 
@@ -66,6 +70,7 @@ serde_json = "1"
 thiserror = "2"
 rustyline = "19.0.0"
 stacker = "0.1"
+notify-debouncer-mini = "0.6"
 
 [dev-dependencies]
 proptest = "1"
