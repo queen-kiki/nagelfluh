@@ -371,17 +371,10 @@ impl<'a, 's> Resolver<'a, 's> {
     }
 
     /// The environment's `name`: plain data as a constant, anything else read from around the
-    /// program. `key`, unless the environment has one, is the key of the scope; the type of a
-    /// given has none.
+    /// program. `key`, unless the environment has one, is the key of the scope.
     fn environment_value(&mut self, name: &str, span: &Span) -> Program {
         if name == KEY && self.environment.get(name).is_none() {
-            return match self.in_given_type {
-                true => self.error(SyntaxError::GivenTypeUsesParameter {
-                    name: name.into(),
-                    span: span.clone(),
-                }),
-                false => key::pair(&key::pending()),
-            };
+            return key::pair(&key::pending());
         }
         let takes = match name {
             UNBOX => Some("unbox a"),
@@ -560,7 +553,8 @@ impl<'a, 's> Resolver<'a, 's> {
     }
 
     /// The type of a given: `type_of` run in the definitions in scope that use no parameter
-    /// and no given, each resolved again around it, the rest hidden. `!` when it has errors.
+    /// and no given, each resolved again around it, the rest hidden; a scope of its own, so
+    /// its keys are those of that term. `!` when it has errors.
     fn given_type(&mut self, type_of: &'a Ast<'s>, span: &Span) -> Value {
         let errors = self.errors.len();
         let outer = std::mem::take(&mut self.scope);
@@ -600,7 +594,7 @@ impl<'a, 's> Resolver<'a, 's> {
             .rev()
             .map(|(_, value)| value.clone())
             .collect();
-        match run(&program.without_places(), &around) {
+        match run(&key::sealed(program).without_places(), &around) {
             Ok(ran) => ran.value,
             Err(error) => {
                 self.errors.push(SyntaxError::GivenType {
