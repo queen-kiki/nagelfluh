@@ -2,7 +2,8 @@
 //! numbers by index and in order; a layout past the buffer's end is refused; rows, columns, a
 //! transpose and a slice are views of the same buffer; an array has the type of its layout and
 //! no other; a buffer cannot be made in a program; elements of every kind and byte order are
-//! read; an array of boxed records is the record of the arrays of their fields.
+//! read; an array of boxed records is the record of the arrays of their fields; sizes are exact
+//! past where f32 is not.
 
 use nagelfluh::{
     host::Host,
@@ -120,4 +121,27 @@ fn an_array_of_boxed_records_is_the_record_of_the_arrays_of_their_fields() {
          provide data.values flow.rest.w"
     );
     assert_eq!(value(&inner), "2, 12");
+}
+
+#[test]
+fn sizes_are_exact_past_where_f32_is_not() {
+    let far = 1_u64 << 24;
+    let mut bytes = vec![0_u8; far as usize + 8];
+    bytes[far as usize + 1] = 42;
+    let host = Host::new().with_std().with_native(NativeModule {
+        name: "large".into(),
+        members: vec![("bytes".into(), Member::Value(buffer(bytes)))],
+    });
+    let source = format!(
+        "use data;\nuse large;\n\
+         all = data.view large.bytes (element: data.u8, shape: {}, strides: 1, offset: 0);\n\
+         provide data.values (data.slice all {} {})",
+        far + 8,
+        far + 1,
+        far + 2
+    );
+    let parsed = parse_file(&source, &core_environment(), &host).unwrap();
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
+    assert!(ran.findings.is_empty(), "{:?}", ran.findings);
+    assert_eq!(print(&ran.value), "42");
 }

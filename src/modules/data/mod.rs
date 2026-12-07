@@ -4,13 +4,15 @@
 //! element that is a boxed record, the record of the arrays of its fields (`records.rs`). Both are
 //! sealed with the module's key (`sealed.rs`), whose `open` is a member; the bytes stay in the
 //! store (`store.rs`) and never become data of the core. Members of the native module `data`:
-//! `Buffer`, the type of buffers; `view`; `open`; `get` and `values` (`read.rs`). Its types and
+//! `Buffer`, the type of buffers; `view`; `open`; `get` and `values` (`read.rs`); `size_add`,
+//! `size_sub` and `size_mul`, exact arithmetic on sizes (`size.rs`). Its types and
 //! the views made by layout arithmetic are `modules/data.nf`.
 
 mod layout;
 mod read;
 mod records;
 mod sealed;
+mod size;
 mod store;
 mod view;
 
@@ -52,6 +54,9 @@ pub fn data_module() -> NativeModule {
         ("open", open),
         ("get", function(Arc::new(read::Get), 2)),
         ("values", function(Arc::new(read::Values), 1)),
+        ("size_add", function(Arc::new(size::SizeOperation::Add), 2)),
+        ("size_sub", function(Arc::new(size::SizeOperation::Sub), 2)),
+        ("size_mul", function(Arc::new(size::SizeOperation::Mul), 2)),
     ];
     let members = members.into_iter();
     NativeModule {
