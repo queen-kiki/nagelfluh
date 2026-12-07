@@ -45,9 +45,6 @@ path = "tests/session.rs"
 name = "watch"
 path = "tests/watch.rs"
 
-[[test]]
-name = "data"
-path = "tests/data.rs"
 
 [[test]]
 name = "benchmark"

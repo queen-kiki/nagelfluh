@@ -144,10 +144,9 @@ impl Host {
         self
     }
 
-    /// The host also serving the standard library (`std`, `data` and its native side).
+    /// The host also serving the standard library (`std` and its `prelude`).
     pub fn with_std(self) -> Host {
-        self.with_native(crate::modules::data::data_module())
-            .with_directory(crate::modules::DIRECTORY)
+        self.with_directory(crate::modules::DIRECTORY)
     }
 
     /// Serves the directory of the open file at `file` too, but not the file itself, in place

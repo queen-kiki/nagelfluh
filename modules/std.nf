@@ -2,4 +2,3 @@
 #![no_std]
 
 mod prelude;
-mod data;

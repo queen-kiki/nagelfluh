@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn a_module_s_members_are_completed() {
-        let completions = assisted(&asking("std.da", true)).completions.unwrap();
-        assert!(completions.iter().any(|c| c.label == "data"));
+        let completions = assisted(&asking("std.pre", true)).completions.unwrap();
+        assert!(completions.iter().any(|c| c.label == "prelude"));
     }
 }

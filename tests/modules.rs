@@ -384,27 +384,23 @@ fn files() -> Host {
 }
 
 #[test]
-fn std_names_the_types_of_data() {
-    let source = "given p :: std.data.Layout1;
-private def first :: std.data.Layout1 -> Any = (l :: std.data.Layout1) => l.shape;
+fn std_names_the_types_of_its_prelude() {
+    let source = "given p :: std.prelude.Type;
+private def first :: std.prelude.Type -> Any = (t :: std.prelude.Type) => t;
 def main :: Any = first p;";
     assert_eq!(check_errors(&files(), source), vec![]);
 }
 
 #[test]
-fn a_module_inside_another_holds_types_and_values() {
-    let source = "given p :: std.data.Scalar;
-def main :: Any = (p.kind, std.data.f32.bits);";
-    assert_eq!(check_errors(&files(), source), vec![]);
-    let (value, errors) = run(&files(), "def main :: Any = std.data.f32;").unwrap();
-    assert_eq!(value, "kind: #float, bits: 32, order: #little");
+fn a_module_inside_another_holds_its_definitions() {
+    let (value, errors) = run(&files(), "def main :: Any = std.prelude.Type;").unwrap();
+    assert_eq!(value, "Univ 1");
     assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]
-fn a_value_that_is_no_layout_does_not_fit_the_name() {
-    let source = "given p :: std.data.Scalar;
-def main :: Any = p :: std.data.Layout1;";
+fn a_value_that_is_no_type_does_not_fit_the_name() {
+    let source = "def main :: std.prelude.Type = 1;";
     assert!(!check_errors(&files(), source).is_empty());
 }
 
@@ -415,8 +411,8 @@ fn a_file_using_a_module_that_uses_another_checks_again_with_the_same_host() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/open.nf"
     )));
-    let source = "given p :: std.data.Layout1;
-def main :: Any = p.shape;";
+    let source = "given p :: std.prelude.Type;
+def main :: Any = p;";
     for round in 0..3 {
         assert_eq!(check_errors(&host, source), vec![], "round {round}");
         nagelfluh::editor::editor_graph(source, &host).unwrap();

@@ -250,7 +250,7 @@ cd model && lake build                          # the Lean proofs
 model/         the Lean core and SPEC.md, written from it
 core/          the core in Rust, nagelfluh-core: data, values, programs, running, checking
 src/parse/     text to programs and back; the formatter
-src/modules/   arithmetic, counting and universes, as operations the core is given; arrays (`data`)
+src/modules/   counting and universes, as operations the core is given
 src/native.rs  a module written in Rust, and its key
 src/host.rs    where a `mod` finds its module, and the cache
 src/editor/    a checked file as the language server wants it
@@ -259,7 +259,7 @@ src/session/   a host, a loaded file and the items typed after it, as one file; 
 src/watch.rs   which of some files changed on disk
 src/repl/      the prompt in a terminal, on a session
 src/bin/       nf, nf-lsp
-modules/       the standard library, in nagelfluh: std.nf, prelude.nf, data.nf
+modules/       the standard library, in nagelfluh: std.nf, prelude.nf
 editors/nvim/  the Neovim side
 tests/         one target per file
 ```
@@ -272,16 +272,6 @@ nagelfluh; `repl` puts a session, a watch and the language server's document tog
 
 There are two ways to add to the language without touching the core: an `Operation`, which is a
 function on data written in Rust, and a module, in Rust or as a `.nf` file, handed to a `Host`.
-
-Arrays are the standard module `data`: a buffer of bytes seen through a layout, `(element: data.f64,
-shape: (2, 3), strides: (24, 8), offset: 0)`, which is a type like any other, so the check sees
-shapes. Only Rust makes a buffer, `nagelfluh::modules::data::buffer(bytes)`, in a module that reads
-one or in a host that gives one; `data.view buffer layout` makes an array when the layout fits the
-buffer, and rows, columns and slices are views of the same bytes. Sizes, `data.Size`, are computed
-exactly with `data.size.add`, `sub` and `mul`, not in f32. An element may be a boxed record, `{u:
-data.f64, v: data.f64}`, its fields side by side; the view of such an array is the record of the
-arrays of its fields, `flow.u`, `flow.v`. The bytes stay outside the language; `data.get` and
-`data.values` read numbers out of them.
 
 Every source file opens with what it is for and what it must not know, so start there. The
 house style is [.claude/rules/style-rust.md](.claude/rules/style-rust.md).
