@@ -146,10 +146,11 @@ impl Host {
         self
     }
 
-    /// The host also serving the standard library (`std`, `math` and `math`'s native
-    /// intrinsics).
+    /// The host also serving the standard library (`std`, `math`, `data` and their native
+    /// sides).
     pub fn with_std(self) -> Host {
         self.with_native(crate::modules::arithmetic::math_module())
+            .with_native(crate::modules::data::data_module())
             .with_directory(crate::modules::DIRECTORY)
     }
 

@@ -3,7 +3,8 @@
 //! recursive type. A base type prints by its name, with its level when that is not 1; a leaf
 //! with its level when that is not 0; `Any`, `Atom` and `Atom@n` by their names. Given
 //! `Names`, a piece that is the same as a named one is written by its name, and the leaves of a
-//! set by the named sets that cover them, the largest first, then the rest. Over 300 lines: the
+//! set by the named sets that cover them, the largest first, then the rest; a name only where
+//! it is shorter than what it stands for. Over 300 lines: the
 //! writer, one method per part of data, and the names it writes by.
 
 use std::fmt::{self, Display, Formatter};
@@ -60,6 +61,14 @@ impl Names {
         Names { named }
     }
 
+    /// These names but `label` and those ending in `.label`.
+    pub fn except_names(&self, label: &str) -> Names {
+        let qualified = format!(".{label}");
+        let other = |(name, _): &&(String, Data)| name != label && !name.ends_with(&qualified);
+        let named = self.named.iter().filter(other).cloned().collect();
+        Names { named }
+    }
+
     /// The shortest name of a piece that is the same as `data`.
     fn of(&self, data: &Data) -> Option<&str> {
         let same = |(_, named): &&(String, Data)| named.same(data).unwrap_or(false);
@@ -77,6 +86,11 @@ impl Names {
         sets.sort_by_key(|(_, set)| std::cmp::Reverse(size(set)));
         sets
     }
+}
+
+/// `data` written out, without names.
+fn plain(data: &Data) -> String {
+    data.written_with(&Names::default())
 }
 
 /// The leaves of `data` when it is one place of leaves and nothing else.
@@ -102,8 +116,8 @@ struct Writer<'n> {
 
 impl Writer<'_> {
     fn data(&mut self, data: &Data) -> String {
-        if let Some(name) = self.names.of(data) {
-            return name.to_owned();
+        if let Some(name) = self.shorter_name(data) {
+            return name;
         }
         match data.known_as() {
             Name::Anything => return "Any".to_owned(),
@@ -176,8 +190,8 @@ impl Writer<'_> {
     /// The parts of a set of atoms joined by `|`, in brackets when there are several and
     /// `tight`.
     fn atoms(&mut self, atoms: &Atoms, tight: bool) -> String {
-        if let Some(name) = self.names.of(&Data::atoms(atoms.clone())) {
-            return name.to_owned();
+        if let Some(name) = self.shorter_name(&Data::atoms(atoms.clone())) {
+            return name;
         }
         let (leaves, boxes) = atoms.leaves_and_boxes();
         let (mut parts, leaves) = self.covered(leaves);
@@ -194,7 +208,11 @@ impl Writer<'_> {
         });
         for (label, content) in boxes {
             parts.push(match label {
-                Some(Some(label)) => format!("{label}: {}", self.in_brackets(&content)),
+                Some(Some(label)) => {
+                    let content =
+                        self.not_named(&label.to_string(), |writer| writer.in_brackets(&content));
+                    format!("{label}: {content}")
+                }
                 Some(None) => format!("{{{}}}", self.data(&content)),
                 None => format!("{{_: {}}}", self.data(&content)),
             });
@@ -212,12 +230,32 @@ impl Writer<'_> {
         let mut names = Vec::new();
         let mut left = leaves;
         for (name, set) in self.names.leaf_sets() {
-            if !set.is_nothing() && set.within(&left) {
+            let shorter = name.len() < plain(&Data::atoms(Atoms::leaves(set.clone()))).len();
+            if shorter && !set.is_nothing() && set.within(&left) {
                 left = left.meet(&set.complement());
                 names.push(name.to_owned());
             }
         }
         (names, left)
+    }
+
+    /// What `write` writes without the names that are `label` or end in `.label`: a field is
+    /// not written by its own name.
+    fn not_named(&mut self, label: &str, write: impl FnOnce(&mut Writer) -> String) -> String {
+        let names = self.names.except_names(label);
+        let mut writer = Writer {
+            met: std::mem::take(&mut self.met),
+            names: &names,
+        };
+        let written = write(&mut writer);
+        self.met = writer.met;
+        written
+    }
+
+    /// The name of a piece the same as `data`, when it is shorter than `data` written out.
+    fn shorter_name(&self, data: &Data) -> Option<String> {
+        let name = self.names.of(data)?;
+        (name.len() < plain(data).len()).then(|| name.to_owned())
     }
 
     /// What a labelled box holds, in brackets unless it is `()`, a type known by a name, one

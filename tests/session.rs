@@ -237,7 +237,8 @@ fn a_type_is_written_with_the_names_in_scope() {
         )
     };
     assert_eq!(typed("smoothie: (#banana | #apple)").0, "smoothie: Fruit");
-    assert_eq!(typed("(1, 2)"), ("math.Vec2".into(), "Num, Num".into()));
+    assert_eq!(typed("(1, 2, 3)"), ("math.Vec3".into(), "Num, Num, Num".into()));
+    assert_eq!(typed("(1, 2)").0, "Num, Num");
 }
 
 #[test]

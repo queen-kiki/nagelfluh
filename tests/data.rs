@@ -1,0 +1,101 @@
+//! Arrays: a buffer handed out by a module, seen through a layout that fits it, gives its
+//! numbers by index and in order; a layout past the buffer's end is refused; rows, columns, a
+//! transpose and a slice are views of the same buffer; an array has the type of its layout and
+//! no other; a buffer cannot be made in a program; elements of every kind and byte order are
+//! read.
+
+use nagelfluh::{
+    host::Host,
+    modules::data::buffer,
+    native::{Member, NativeModule},
+    parse::{Severity, Supply, core_environment, evaluate_parsed, parse_file, print, severity},
+};
+use nagelfluh_core::findings::FindingKind;
+
+/// A host serving the standard library and `fixtures`: `six`, the numbers 0 to 5 as f64, and
+/// `big`, the numbers -1 and 258 as big-endian i32.
+fn host() -> Host {
+    let six: Vec<u8> = (0..6).flat_map(|n| f64::from(n).to_le_bytes()).collect();
+    let big: Vec<u8> = [-1_i32, 258].iter().flat_map(|n| n.to_be_bytes()).collect();
+    let fixtures = NativeModule {
+        name: "fixtures".into(),
+        members: vec![
+            ("six".into(), Member::Value(buffer(six))),
+            ("big".into(), Member::Value(buffer(big))),
+        ],
+    };
+    Host::new().with_std().with_native(fixtures)
+}
+
+/// `source` run after `use data; use fixtures;` and a 2 × 3 array `grid` of `six`: its value
+/// and the kinds of its error findings, of the check and then of the run.
+fn run(source: &str) -> (String, Vec<FindingKind>) {
+    let head = "use data;\nuse fixtures;\n\
+        grid = data.view fixtures.six (element: data.f64, shape: (2, 3), strides: (24, 8), offset: 0);\n";
+    let parsed = parse_file(&format!("{head}{source}"), &core_environment(), &host()).unwrap();
+    let errors = |findings: &[nagelfluh_core::findings::Finding]| -> Vec<FindingKind> {
+        let errors = findings
+            .iter()
+            .filter(|f| severity(f.kind) == Severity::Error);
+        errors.map(|f| f.kind).collect()
+    };
+    let checked = evaluate_parsed(&parsed, Supply::Types).unwrap();
+    if !checked.findings.is_empty() {
+        return (String::new(), errors(&checked.findings));
+    }
+    let ran = evaluate_parsed(&parsed, Supply::Values(&[])).unwrap();
+    (print(&ran.value), errors(&ran.findings))
+}
+
+fn value(source: &str) -> String {
+    let (value, errors) = run(source);
+    assert!(errors.is_empty(), "{source}: {errors:?}");
+    value
+}
+
+#[test]
+fn an_array_gives_its_numbers_by_index_and_in_order() {
+    assert_eq!(value("provide data.get grid (1, 2)"), "5");
+    assert_eq!(value("provide data.values grid"), "0, 1, 2, 3, 4, 5");
+    assert_eq!(value("provide (data.open grid).array.layout.shape"), "2, 3");
+}
+
+#[test]
+fn a_layout_past_the_end_of_its_buffer_is_refused() {
+    let past =
+        "provide data.view fixtures.six (element: data.f64, shape: 7, strides: 8, offset: 0)";
+    assert_eq!(run(past).1, [FindingKind::ArgumentDropped]);
+}
+
+#[test]
+fn rows_columns_transposes_and_slices_are_views() {
+    assert_eq!(value("provide data.values (data.row grid 1)"), "3, 4, 5");
+    assert_eq!(value("provide data.values (data.column grid 2)"), "2, 5");
+    assert_eq!(
+        value("provide data.values (data.transpose grid)"),
+        "0, 3, 1, 4, 2, 5"
+    );
+    let slice = "provide data.values (data.slice (data.row grid 0) 1 3)";
+    assert_eq!(value(slice), "1, 2");
+}
+
+#[test]
+fn an_array_has_the_type_of_its_layout_and_no_other() {
+    let layout = "(element: data.f64, shape: (2, 3), strides: (24, 8), offset: 0)";
+    let fits = format!("provide grid :: data.Array {layout}");
+    assert!(run(&fits).1.is_empty(), "{:?}", run(&fits).1);
+    let other = "provide grid :: data.Array (element: data.f32, shape: (2, 3), strides: (24, 8), offset: 0)";
+    assert_eq!(run(other).1, [FindingKind::DoesNotFit]);
+}
+
+#[test]
+fn a_buffer_cannot_be_made_in_a_program() {
+    let forged = "provide data.view (key.seal (buffer: (id: \"x\", bytes: 8))) (element: data.f64, shape: 1, strides: 8, offset: 0)";
+    assert_eq!(run(forged).1, [FindingKind::ArgumentDropped]);
+}
+
+#[test]
+fn elements_of_every_kind_and_order_are_read() {
+    let big = "provide data.values (data.view fixtures.big (element: (kind: #int, bits: 32, order: #big), shape: 2, strides: 4, offset: 0))";
+    assert_eq!(value(big), "-1, 258");
+}

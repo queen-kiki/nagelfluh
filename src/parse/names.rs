@@ -78,15 +78,14 @@ impl Scopes {
 
 /// `value` named `name` when it is data, and each field of a record as `name.field`.
 fn pieces(name: &str, value: &Value) -> Vec<(String, Data)> {
-    if let Some(fields) = record::fields(value) {
-        let fields = fields.iter().filter_map(|(field, value)| match value {
-            Value::Data { data, .. } => Some((format!("{name}.{field}"), data.clone())),
-            _ => None,
-        });
-        return fields.collect();
-    }
-    match value {
-        Value::Data { data, .. } => vec![(name.to_owned(), data.clone())],
-        _ => Vec::new(),
-    }
+    let whole = match value {
+        Value::Data { data, .. } => Some((name.to_owned(), data.clone())),
+        _ => None,
+    };
+    let fields = record::fields(value).unwrap_or_default();
+    let fields = fields.into_iter().filter_map(|(field, value)| match value {
+        Value::Data { data, .. } => Some((format!("{name}.{field}"), data)),
+        _ => None,
+    });
+    whole.into_iter().chain(fields).collect()
 }

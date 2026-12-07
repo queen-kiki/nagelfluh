@@ -22,7 +22,7 @@ pub enum LabelName {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Seal(pub Arc<str>);
 
-/// How many characters of a seal's identity are printed.
+/// How many characters of a seal's identity are printed when it is a digest.
 const SHOWN_IDENTITY: usize = 8;
 
 impl LabelName {
@@ -41,14 +41,18 @@ impl<T: Into<Arc<str>>> From<T> for LabelName {
     }
 }
 
-/// A written name as it is written; a seal as `‹` and the start of its identity, which does not
-/// read back.
+/// A written name as it is written; a seal as `‹` and its identity, of a digest its start,
+/// which does not read back.
 impl Display for LabelName {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             LabelName::Written(name) => f.write_str(name),
             LabelName::Sealed(Seal(identity)) => {
-                let shown: String = identity.chars().take(SHOWN_IDENTITY).collect();
+                let digest = identity.chars().all(|c| c.is_ascii_hexdigit());
+                let shown: String = match digest {
+                    true => identity.chars().take(SHOWN_IDENTITY).collect(),
+                    false => identity.to_string(),
+                };
                 write!(f, "‹{shown}›")
             }
         }
