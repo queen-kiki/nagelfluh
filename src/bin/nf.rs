@@ -12,8 +12,8 @@ use nagelfluh::{
     host::Host,
     parse::{
         MAIN, Parsed, Ran, Severity, Supply, core_environment, evaluate_parsed, evaluate_seen,
-        format_file, main_of, parse_file, print_type_with, print_with, record, render_errors,
-        render_findings_with, render_warnings, result_type, severity, warnings,
+        format_file, listing, main_of, parse_file, print_with, render_errors, render_findings_with,
+        render_warnings, severity, warnings,
     },
     repl,
 };
@@ -91,41 +91,10 @@ fn check_file(path: &Path) -> Result<(), Box<dyn Error>> {
         return Err(format!("{} does not check", path.display()).into());
     };
     let names = parsed.result_names(&seen);
-    for given in &parsed.givens {
-        let type_of = print_type_with(&given.type_of, &names);
-        println!("given {} :: {type_of}", given.label);
-    }
-    for (name, type_of) in entries(&checked) {
-        println!("{name} :: {}", print_type_with(&type_of, &names));
+    for line in listing(&parsed, &checked, &names) {
+        println!("{line}");
     }
     Ok(())
-}
-
-/// The entries of a file's checked root, those after each given too: each record's labels
-/// every value of it has, the next record being the function at its end on something of its
-/// domain.
-fn entries(root: &Value) -> Vec<(String, Value)> {
-    let mut found = Vec::new();
-    let mut record = Some(root.clone());
-    while let Some(current) = record {
-        let (labels, _) = record::labels_every_value_has(&current);
-        for label in labels {
-            if let Ok(value) = current.got(&Some(label.as_str().into())) {
-                found.push((label, value));
-            }
-        }
-        record = function_at_end(&current).as_ref().and_then(result_type);
-    }
-    found
-}
-
-/// The function at the end of a record, or the record when it is one.
-fn function_at_end(record: &Value) -> Option<Value> {
-    match record {
-        Value::Pair(_, last) => function_at_end(last),
-        function if function.is_function() => Some(function.clone()),
-        _ => None,
-    }
 }
 
 /// Checks the file at `path`, and runs it when the check finds nothing: prints its `main`, and

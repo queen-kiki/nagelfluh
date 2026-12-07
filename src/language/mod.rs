@@ -339,7 +339,13 @@ impl Document {
     /// Completions at byte `offset`: module members after `m.`, otherwise in-scope names,
     /// builtins, modules, base types, and keywords.
     pub fn completions(&self, offset: usize) -> Vec<Completion> {
-        if let Some(module) = dot_prefix(&self.text, offset) {
+        self.completions_in(&self.text, offset)
+    }
+
+    /// Completions at byte `offset` of `text`, written at the end of the document: what a
+    /// prompt typing after it is offered.
+    pub fn completions_in(&self, text: &str, offset: usize) -> Vec<Completion> {
+        if let Some(module) = dot_prefix(text, offset) {
             return self.module_completions(module);
         }
         let mut out = Vec::new();
@@ -429,7 +435,13 @@ impl Document {
 
     /// Semantic tokens across the document, in the order written.
     pub fn tokens(&self) -> Vec<Highlight> {
-        highlights(&self.text, |name| {
+        self.tokens_of(&self.text)
+    }
+
+    /// Semantic tokens of `text`, written at the end of the document, its names as the
+    /// document has them: what a prompt typing after it shows.
+    pub fn tokens_of(&self, text: &str) -> Vec<Highlight> {
+        highlights(text, |name| {
             if self.givens.contains(name) {
                 Some(TokenKind::Given)
             } else if self.parameters.contains(name) {

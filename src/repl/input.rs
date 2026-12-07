@@ -1,6 +1,8 @@
 //! What is being typed: text over one or more lines, the cursor in it, and the history of what
 //! was entered, walked with up and down. When Enter sends it and when it opens a new line is
-//! `complete`. Knows text; nothing of a terminal or of nagelfluh's grammar beyond brackets.
+//! `complete`. Knows text and the words an item of a file starts with; nothing of a terminal.
+
+use crate::parse::{Token, with_comments};
 
 /// The text, and the cursor as a byte offset in it, always on a character boundary.
 #[derive(Default, Debug)]
@@ -189,7 +191,7 @@ impl Input {
     }
 }
 
-/// Whether `text` is whole, to be entered: its brackets close, and a definition ends with `;`.
+/// Whether `text` is whole, to be entered: its brackets close, and an item ends with `;`.
 pub fn complete(text: &str) -> bool {
     let mut depth: isize = 0;
     let mut in_text = false;
@@ -209,28 +211,17 @@ pub fn complete(text: &str) -> bool {
     depth <= 0 && !in_text && (!defines(trimmed) || trimmed.ends_with(';'))
 }
 
-/// Whether `text` starts as a statement that ends in `;`: `let name =`, `mod`, `use`.
+/// Whether `text` starts as an item of a file, which ends with its `;`: its first word is
+/// one an item starts with.
 fn defines(text: &str) -> bool {
-    let rest = text.trim_start();
-    let keyword = |word: &str| {
-        rest.strip_prefix(word)
-            .is_some_and(|after| after.starts_with(' '))
-    };
-    if keyword("mod") || keyword("use") || keyword("native") {
-        return true;
-    }
-    let Some(rest) = rest.strip_prefix("let ") else {
-        return false;
-    };
-    let rest = rest.trim_start();
-    let name_end = rest
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    let after = rest[name_end..].trim_start();
-    let after = after
-        .strip_prefix("::")
-        .map_or(after, |typed| typed.find('=').map_or("", |at| &typed[at..]));
-    name_end > 0 && after.starts_with('=') && !after.starts_with("=>") && !after.starts_with("==")
+    let first = with_comments(text).find(|(token, _)| !matches!(token, Token::Comment(_)));
+    matches!(
+        first,
+        Some((
+            Token::Def | Token::Given | Token::Mod | Token::Use | Token::Private | Token::Native,
+            _
+        ))
+    )
 }
 
 #[cfg(test)]
@@ -238,11 +229,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_definition_is_complete_with_its_semicolon() {
-        assert!(!complete("let a = 1"));
-        assert!(complete("let a = 1;"));
+    fn an_item_is_complete_with_its_semicolon() {
+        assert!(!complete("def a :: Num = 1"));
+        assert!(complete("def a :: Num = 1;"));
+        assert!(!complete("mod m"));
         assert!(complete("f 2"));
-        assert!(complete("let f = x => x;"));
+        assert!(complete("let f = x => x; f 1"));
     }
 
     #[test]

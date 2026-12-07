@@ -25,6 +25,9 @@ pub enum Job {
     Remove(String),
     Browse,
     Show,
+    Save(PathBuf),
+    Check,
+    Run,
     Errors,
     Stale,
 }
@@ -38,6 +41,10 @@ pub enum Done {
     /// The modules used, and the check of the record of the names defined.
     Browsed(Vec<String>, Result<Answer, SessionError>),
     Shown(String),
+    /// The session written to a file, or why not.
+    Saved(Result<PathBuf, String>),
+    Checked(Result<Answer, SessionError>),
+    Ran(Result<Answer, SessionError>),
     Errors(Option<Box<Answer>>),
     Stale(Vec<Line>),
 }
@@ -51,7 +58,7 @@ pub struct Standing {
     pub broken: Option<Box<Answer>>,
     /// The files to watch.
     pub files: Vec<PathBuf>,
-    /// The session's statements, for completion and highlighting.
+    /// The session as a file, for completion and highlighting.
     pub statements: String,
 }
 
@@ -91,7 +98,14 @@ pub fn work(host: Host, jobs: Receiver<(Job, Stop)>, reply: impl Fn(Reply)) {
             }
             Job::Remove(name) => Done::Changed(session.remove(&name, &stop)),
             Job::Browse => Done::Browsed(session.modules(), session.browse(&stop)),
-            Job::Show => Done::Shown(show(&session)),
+            Job::Show => Done::Shown(session.shown()),
+            Job::Save(path) => Done::Saved(
+                std::fs::write(&path, session.shown())
+                    .map(|()| path.clone())
+                    .map_err(|error| format!("cannot write {}: {error}", path.display())),
+            ),
+            Job::Check => Done::Checked(session.check(&stop)),
+            Job::Run => Done::Ran(session.run(&stop)),
             Job::Errors => Done::Errors(broken.clone()),
             Job::Stale => Done::Stale(stale(&session)),
         };
@@ -108,24 +122,8 @@ fn standing(session: &Session, broken: &Option<Box<Answer>>) -> Standing {
         stale: session.stale(),
         broken: broken.clone(),
         files: session.files(),
-        statements: session.statements_text(),
+        statements: session.source(),
     }
-}
-
-/// The session as a file: the loaded file's name, then every line typed, stale ones marked.
-fn show(session: &Session) -> String {
-    let mut text = String::new();
-    if let Some(path) = session.loaded() {
-        text.push_str(&format!("// {}\n", path.display()));
-    }
-    for line in session.lines() {
-        let mark = match line.status {
-            Status::Checks(_) => "",
-            Status::Stale(_) => "// stale: ",
-        };
-        text.push_str(&format!("{mark}{}\n", line.statement.text));
-    }
-    text
 }
 
 fn stale(session: &Session) -> Vec<Line> {

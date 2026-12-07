@@ -24,7 +24,8 @@ use nagelfluh_core::data::Names;
 use crate::{
     language::{Completion, TokenKind},
     parse::{
-        Ran, print_type, print_type_with, print_with, record, render_errors, render_findings_with,
+        MAIN, Ran, listing, main_of, print_type, print_type_with, print_with, record,
+        render_errors, render_findings_with, render_warnings,
     },
     session::{Answer, Change, Entered, Line as SessionLine, SessionError, StatementKind, Status},
 };
@@ -200,13 +201,19 @@ pub fn done(done: &Done) -> Text<'static> {
         Done::Changed(Ok(changes)) => changes_text(changes),
         Done::Browsed(modules, Ok(answer)) => browsed(modules, answer),
         Done::Shown(text) => Text::from(text.clone()),
+        Done::Saved(Ok(path)) => note(&format!("wrote {}", path.display())),
+        Done::Saved(Err(error)) => Text::styled(error.clone(), Style::new().red()),
+        Done::Checked(Ok(answer)) => checked(answer),
+        Done::Ran(Ok(answer)) => ran(answer),
         Done::Errors(Some(answer)) => answer_problems(answer),
         Done::Errors(None) => Text::styled("no errors", quiet()),
         Done::Stale(lines) => stale(lines),
         Done::Entered(Err(error))
         | Done::Typed(Err(error), _)
         | Done::Changed(Err(error))
-        | Done::Browsed(_, Err(error)) => session_error(error),
+        | Done::Browsed(_, Err(error))
+        | Done::Checked(Err(error))
+        | Done::Ran(Err(error)) => session_error(error),
     }
 }
 
@@ -233,7 +240,6 @@ fn entered_text(entered: &Entered) -> Text<'static> {
             name,
             kind,
             answer,
-            replaced,
             changes,
         } => {
             let mut text = match kind {
@@ -243,10 +249,6 @@ fn entered_text(entered: &Entered) -> Text<'static> {
                 ])),
                 StatementKind::Definition => answered(Some(name), answer),
             };
-            if *replaced {
-                text.lines
-                    .push(Line::styled(format!("replaces {name}"), quiet()));
-            }
             text.lines.extend(changes_text(changes).lines);
             text
         }
@@ -254,11 +256,55 @@ fn entered_text(entered: &Entered) -> Text<'static> {
     }
 }
 
-/// `value :: Type`, after `name =` for a definition; the problems when it does not check.
+/// `value :: Type`, after `name =` for a definition, then its warnings; the problems when it
+/// does not check.
 fn answered(name: Option<&str>, answer: &Answer) -> Text<'static> {
     if !answer.checks() {
         return answer_problems(answer);
     }
+    let mut text = Text::from(value_line(name, answer));
+    text.lines.extend(warned(answer).lines);
+    text
+}
+
+/// The warnings of an answer, as the renderer writes them.
+fn warned(answer: &Answer) -> Text<'static> {
+    let rendered = render_warnings(&answer.source, &answer.warnings);
+    rendered.into_text().unwrap_or_else(|_| Text::raw(rendered))
+}
+
+/// What `nf check` prints of the session: each given and each entry with its type.
+fn checked(answer: &Answer) -> Text<'static> {
+    let (Some(parsed), Some(root), true) = (&answer.parsed, &answer.type_of, answer.checks())
+    else {
+        return answer_problems(answer);
+    };
+    let lines = listing(parsed, root, &answer.names());
+    let mut text = Text::from(lines.into_iter().map(Line::raw).collect::<Vec<_>>());
+    text.lines.extend(warned(answer).lines);
+    text
+}
+
+/// What `nf run` prints of the session: its `main`, or why there is none.
+fn ran(answer: &Answer) -> Text<'static> {
+    if !answer.checks() {
+        return answer_problems(answer);
+    }
+    let givens = answer
+        .parsed
+        .as_ref()
+        .map_or(0, |parsed| parsed.givens.len());
+    if givens > 0 {
+        return note(&format!("{givens} argument(s) not supplied"));
+    }
+    match answer.value.as_ref().and_then(main_of) {
+        Some(main) => Text::raw(print_with(&main, &answer.names())),
+        None => note(&format!("no {MAIN}")),
+    }
+}
+
+/// `value :: Type`, after `name =` for a definition.
+fn value_line(name: Option<&str>, answer: &Answer) -> Line<'static> {
     let mut spans = Vec::new();
     if let Some(name) = name {
         spans.push(Span::styled(format!("{name} = "), Style::new().blue()));
@@ -270,7 +316,7 @@ fn answered(name: Option<&str>, answer: &Answer) -> Text<'static> {
         let type_text = print_type_with(type_of, &answer.names());
         spans.push(Span::styled(format!(" :: {type_text}"), quiet()));
     }
-    Text::from(Line::from(spans))
+    Line::from(spans)
 }
 
 /// `:: Type`, with the names in scope unless `spelled` out.
@@ -324,7 +370,6 @@ fn stale(lines: &[SessionLine]) -> Text<'static> {
 fn changes_text(changes: &[Change]) -> Text<'static> {
     let line = |change: &Change| match change {
         Change::FileBroken(_) => "file has errors".to_owned(),
-        Change::Dropped(name) => format!("{name} is now the file's"),
         Change::Stale { name, .. } => format!("{name} stale"),
         Change::ChecksAgain { name, type_of } => format!("{name} :: {}", print_type(type_of)),
         Change::Retyped { name, type_of } => format!("{name} :: {}", print_type(type_of)),

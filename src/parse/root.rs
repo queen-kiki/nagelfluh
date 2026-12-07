@@ -4,7 +4,8 @@
 //! label, so that the root applied to an argument is the record of the rest after it: each part
 //! of a tuple applied is given the whole argument, and a box gives itself.
 //! An entry is its name: every definition of it in scope at the end of its record (`scope.rs`).
-//! Knows the syntax tree; nothing of programs.
+//! A file with a term after it, as a prompt asks it, ends in that term in place of its last
+//! record. Knows the syntax tree; nothing of programs.
 
 use super::grammar::{Ast, Qualifier, Span, Statement, StatementKind, definitions};
 
@@ -15,16 +16,25 @@ pub struct Given<'s> {
     pub span: Span,
 }
 
-/// The root of a file of `statements`, and its givens in order.
-pub fn root<'s>(statements: Vec<Statement<'s>>) -> (Ast<'s>, Vec<Given<'s>>) {
+/// The root of a file of `statements`, ending in `result` in place of its last record when
+/// there is one, and its givens in order.
+pub fn root<'s>(
+    statements: Vec<Statement<'s>>,
+    result: Option<Ast<'s>>,
+) -> (Ast<'s>, Vec<Given<'s>>) {
     let mut givens = Vec::new();
-    let root = level(statements.into_iter(), &mut givens);
+    let root = level(statements.into_iter(), result, &mut givens);
     (root, givens)
 }
 
 /// The statements up to the first given, around the record of their declarations, which ends
-/// in the function the given makes of the rest.
-fn level<'s>(mut rest: std::vec::IntoIter<Statement<'s>>, givens: &mut Vec<Given<'s>>) -> Ast<'s> {
+/// in the function the given makes of the rest; after the last given, around `result` when
+/// there is one.
+fn level<'s>(
+    mut rest: std::vec::IntoIter<Statement<'s>>,
+    result: Option<Ast<'s>>,
+    givens: &mut Vec<Given<'s>>,
+) -> Ast<'s> {
     let mut statements = Vec::new();
     let mut entries: Vec<(&'s str, Span)> = Vec::new();
     while let Some(statement) = rest.next() {
@@ -37,7 +47,7 @@ fn level<'s>(mut rest: std::vec::IntoIter<Statement<'s>>, givens: &mut Vec<Given
             let function = Ast::Lambda {
                 parameter: statement.name,
                 domain: Some(Box::new(type_of)),
-                body: Box::new(level(rest, givens)),
+                body: Box::new(level(rest, result, givens)),
                 span: statement.whole.clone(),
                 arrow: false,
                 domain_span: Some(statement.value_span.clone()),
@@ -51,7 +61,8 @@ fn level<'s>(mut rest: std::vec::IntoIter<Statement<'s>>, givens: &mut Vec<Given
         }
         statements.push(statement);
     }
-    definitions(statements, record(entries, None))
+    let last = result.unwrap_or_else(|| record(entries, None));
+    definitions(statements, last)
 }
 
 /// The record of `entries`, each its name, and then `function` when there is one.

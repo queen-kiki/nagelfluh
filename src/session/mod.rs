@@ -1,9 +1,8 @@
-//! A session: a host, a loaded file and ephemeral lines written after it, read as one term that
-//! ends in what is asked about (`text.rs`). The loaded file's statements are committed;
-//! the lines are ephemeral: a line replaces the earlier one of its name, never one of the
-//! file's, and when the file comes to define a name a line has, the file's stays. A line that
-//! no longer checks after a change before it is stale: it is kept, left out of the file, and
-//! checks again by itself once what it reads does. Reloading reads the loaded file again; a
+//! A session: a host, a loaded file and the items typed at the prompt after it, read as one file
+//! (`text.rs`); a term asked about is read at its end. An item typed is what it would be in the
+//! file: a second definition of a name joins the first, with the warnings a file gets, and only
+//! `remove` takes a line back. A line that a reload breaks is stale: it is left out of the file
+//! and checks again by itself once what it reads does. Reloading reads the loaded file again; a
 //! version that does not check is reported and the last one that did stays. Every change comes
 //! back as data (`Change`). The session reads the loaded file and, through the host, the
 //! modules; it never watches, prints or waits. Over 300 lines: one type and its operations.
@@ -24,8 +23,12 @@ pub use text::{Statement, StatementKind, Typed, typed};
 
 use crate::{
     host::Host,
-    parse::{Environment, Ran, SupplyError, core_environment, message},
+    parse::{
+        Environment, Ran, StatementKind as Kind, SupplyError, core_environment, message, outline,
+    },
 };
+
+use answer::Written;
 
 /// See the module comment.
 pub struct Session {
@@ -41,13 +44,13 @@ pub struct Session {
 /// The reasons of the stale lines, by name.
 type Stale = Arc<Mutex<BTreeMap<String, String>>>;
 
-/// The loaded file: its path and the statements of the last version that checked.
+/// The loaded file: its path and the source of the last version that checked.
 struct Loaded {
     path: PathBuf,
-    statements: Vec<Statement>,
+    source: String,
 }
 
-/// An ephemeral line and how it stands.
+/// A line typed at the prompt and how it stands.
 #[derive(Clone, Debug)]
 pub struct Line {
     pub statement: Statement,
@@ -61,13 +64,11 @@ pub enum Status {
     Stale(Box<Answer>),
 }
 
-/// What changed in a session. Closed: the ways a reload or a new line can change it.
+/// What changed in a session. Closed: the ways a reload or a line can change it.
 #[derive(Clone, Debug)]
 pub enum Change {
     /// The loaded file does not check; the last version that did stays.
     FileBroken(Box<Answer>),
-    /// The loaded file now defines the name of this line, which is gone.
-    Dropped(String),
     /// The line no longer checks.
     Stale { name: String, answer: Box<Answer> },
     /// The stale line checks again, with this type.
@@ -81,16 +82,14 @@ pub enum Change {
 pub enum Entered {
     /// A term, answered.
     Term(Box<Answer>),
-    /// A statement kept: its answer, whether it replaced a line of its name, and what that
-    /// changed in the lines after it.
+    /// An item kept: the answer for the name it binds, and what that changed in the lines.
     Kept {
         name: String,
         kind: StatementKind,
         answer: Box<Answer>,
-        replaced: bool,
         changes: Vec<Change>,
     },
-    /// A statement that does not check, not kept; a line it would replace stays.
+    /// An item that does not check, not kept.
     Refused(Box<Answer>),
 }
 
@@ -101,12 +100,6 @@ pub enum SessionError {
     Unreadable { path: PathBuf, message: String },
     #[error("{} does not check", .path.display())]
     Broken { path: PathBuf, answer: Box<Answer> },
-    #[error("{} has givens", .path.display())]
-    HasGivens { path: PathBuf },
-    #[error("{name} is defined in the loaded file")]
-    Committed { name: String },
-    #[error("given at the prompt")]
-    GivenAtPrompt,
     #[error("no line {name}")]
     NoLine { name: String },
     #[error(transparent)]
@@ -158,23 +151,33 @@ impl Session {
         loaded.into_iter().chain(self.host.files()).collect()
     }
 
-    /// The session as a file that provides `term`: what is committed and the lines that check.
-    pub fn text(&self, term: &str) -> String {
-        text::file(self.statements(None), term)
+    /// The session as a file: the loaded file and the lines that check.
+    pub fn source(&self) -> String {
+        self.source_before(None)
     }
 
-    /// The statements of `text`, without a `provide`: what a term typed next is read after.
-    pub fn statements_text(&self) -> String {
-        text::written(self.statements(None))
+    /// The session as a file with every line, a stale one as a comment: what `:show` prints and
+    /// `:save` writes.
+    pub fn shown(&self) -> String {
+        let loaded = self.file.as_ref().map_or("", |file| file.source.as_str());
+        let mut text = text::file(loaded, []);
+        for line in &self.lines {
+            let mark = match line.status {
+                Status::Checks(_) => "",
+                Status::Stale(_) => "// stale: ",
+            };
+            text.push_str(&format!("{mark}{}\n", line.statement.text));
+        }
+        text
     }
 
     /// Loads the file at `path` in place of the one loaded; the lines are checked again.
     pub fn load(&mut self, path: &Path, stop: &Stop) -> Result<Vec<Change>, SessionError> {
         self.host.serve_beside(path);
-        let statements = self.checked_file(path, stop)?;
+        let source = self.checked_file(path, stop)?;
         self.file = Some(Loaded {
             path: path.to_path_buf(),
-            statements,
+            source,
         });
         self.refresh(stop)
     }
@@ -185,9 +188,7 @@ impl Session {
         let mut changes = Vec::new();
         if let Some(path) = self.loaded().map(Path::to_path_buf) {
             match self.checked_file(&path, stop) {
-                Ok(statements) => {
-                    self.file = Some(Loaded { path, statements });
-                }
+                Ok(source) => self.file = Some(Loaded { path, source }),
                 Err(SessionError::Broken { answer, .. }) => {
                     changes.push(Change::FileBroken(answer))
                 }
@@ -198,12 +199,16 @@ impl Session {
         Ok(changes)
     }
 
-    /// A line typed at the prompt: a term is answered with its value; a statement is kept
-    /// when it checks, in place of the line of its name if there is one.
+    /// A line typed at the prompt: a term is answered with its value; an item is kept when it
+    /// checks.
     pub fn enter(&mut self, line: &str, stop: &Stop) -> Result<Entered, SessionError> {
         match typed(line) {
             Typed::Term(term) => {
-                let answer = self.answer(&self.text(&term), Asked::Value, stop)?;
+                let start = self.source().len();
+                let mut answer = self.asked(&term, Asked::Value, stop)?;
+                answer
+                    .warnings
+                    .retain(|warning| warning.span.start >= start);
                 Ok(Entered::Term(Box::new(answer)))
             }
             Typed::Statement(statement) => self.keep(statement, stop),
@@ -212,105 +217,98 @@ impl Session {
 
     /// The type of `term`, checked and not run.
     pub fn type_of(&self, term: &str, stop: &Stop) -> Result<Answer, SessionError> {
-        self.answer(&self.text(term), Asked::Type, stop)
+        self.asked(term, Asked::Type, stop)
     }
 
-    /// Removes the line `name`; the lines after it are checked again.
+    /// The session as a file checked: its root's type and its givens, what `nf check` prints.
+    pub fn check(&self, stop: &Stop) -> Result<Answer, SessionError> {
+        self.whole(Asked::Type, stop)
+    }
+
+    /// The session as a file run: its record, whose `main` is what `nf run` prints.
+    pub fn run(&self, stop: &Stop) -> Result<Answer, SessionError> {
+        self.whole(Asked::Value, stop)
+    }
+
+    /// Removes every line typed that binds `name`; the lines after are checked again.
     pub fn remove(&mut self, name: &str, stop: &Stop) -> Result<Vec<Change>, SessionError> {
-        let Some(position) = self.position(name) else {
+        let before = self.lines.len();
+        self.lines.retain(|line| line.statement.name != name);
+        if self.lines.len() == before {
             return Err(SessionError::NoLine { name: name.into() });
-        };
-        self.lines.remove(position);
+        }
         self.refresh(stop)
     }
 
     /// The modules the session uses, by the names they are used under.
     pub fn modules(&self) -> Vec<String> {
-        let used = self
-            .statements(None)
-            .filter(|s| s.kind == StatementKind::Use);
-        used.map(|statement| statement.name.clone()).collect()
+        let found = outline(&self.source());
+        let modules = found.uses.into_iter().filter(|used| used.kind == Kind::Mod);
+        modules.map(|used| used.name).collect()
     }
 
     /// Every name the session defines with its type: the check of the record of them.
     pub fn browse(&self, stop: &Stop) -> Result<Answer, SessionError> {
-        let defined = self
-            .statements(None)
-            .filter(|statement| statement.kind == StatementKind::Definition);
-        let names: Vec<String> = defined
-            .map(|statement| format!("{0}: {0}", statement.name))
-            .collect();
-        let record = match names.is_empty() {
+        let found = outline(&self.source());
+        let mut names: Vec<String> = Vec::new();
+        for definition in found.definitions {
+            if !names.contains(&definition.name) {
+                names.push(definition.name);
+            }
+        }
+        let fields: Vec<String> = names.iter().map(|name| format!("{name}: {name}")).collect();
+        let record = match fields.is_empty() {
             true => "()".to_owned(),
-            false => format!("({})", names.join(", ")),
+            false => format!("({})", fields.join(", ")),
         };
         self.type_of(&record, stop)
     }
 
-    /// `statement` kept in place of the line of its name, or after the last; refused, and the
-    /// line before it back, when it does not check.
+    /// `statement` kept after the lines; refused when it does not check, with the lines as they
+    /// were. Its answer is the value of the name it binds, with the warnings the item has.
     fn keep(&mut self, statement: Statement, stop: &Stop) -> Result<Entered, SessionError> {
         let name = statement.name.clone();
         let kind = statement.kind;
-        if self.committed(&name) {
-            return Err(SessionError::Committed { name });
-        }
-        let line = Line {
+        let start = self.source().len();
+        self.lines.push(Line {
             statement,
             status: Status::Checks(Value::nothing()),
-        };
-        let before = self.lines.clone();
-        let replaced = match self.position(&name) {
-            Some(position) => {
-                self.lines[position] = line;
-                true
-            }
-            None => {
-                self.lines.push(line);
-                false
-            }
-        };
+        });
         let changes = self.refresh(stop)?;
-        let position = self.position(&name).expect("the line was kept above");
-        if let Status::Stale(answer) = &self.lines[position].status {
+        let last = self.lines.len() - 1;
+        if let Status::Stale(answer) = &self.lines[last].status {
             let answer = answer.clone();
-            self.lines = before;
+            self.lines.pop();
             self.tell_stale();
-            if answer.parsed.as_ref().is_some_and(|p| !p.givens.is_empty()) {
-                return Err(SessionError::GivenAtPrompt);
-            }
             return Ok(Entered::Refused(answer));
         }
-        let statements = self.statements(Some(position + 1));
-        let answer = self.answer(&text::file(statements, &name), Asked::Value, stop)?;
+        let term = match name.is_empty() {
+            true => "()",
+            false => name.as_str(),
+        };
+        let mut answer = self.asked(term, Asked::Value, stop)?;
+        answer
+            .warnings
+            .retain(|warning| warning.span.start >= start);
         let changes = changes.into_iter();
         let changes = changes.filter(|change| !names(change, &name)).collect();
         Ok(Entered::Kept {
             name,
             kind,
             answer: Box::new(answer),
-            replaced,
             changes,
         })
     }
 
-    /// Drops the lines whose name the file defines, then checks every line in order, each
-    /// against what is committed and the lines before it that check.
+    /// Checks every line in order, each against the loaded file and the lines before it that
+    /// check.
     fn refresh(&mut self, stop: &Stop) -> Result<Vec<Change>, SessionError> {
         let mut changes = Vec::new();
-        let names = self.lines.iter().map(|line| line.statement.name.clone());
-        let committed: Vec<String> = names.filter(|name| self.committed(name)).collect();
-        for name in committed {
-            self.lines.retain(|line| line.statement.name != name);
-            changes.push(Change::Dropped(name));
-        }
         for position in 0..self.lines.len() {
             let name = self.lines[position].statement.name.clone();
-            let statements = self
-                .statements(Some(position))
-                .chain([&self.lines[position].statement]);
-            let source = text::file(statements, &name);
-            let answer = self.answer(&source, Asked::Checks, stop)?;
+            let before = self.source_before(Some(position));
+            let file = text::file(&before, [&self.lines[position].statement]);
+            let answer = self.answer(format!("{file}()"), Written::Session, Asked::Checks, stop)?;
             let status = match (answer.checks(), &answer.type_of) {
                 (true, Some(type_of)) => Status::Checks(type_of.clone()),
                 _ => Status::Stale(Box::new(answer)),
@@ -334,68 +332,63 @@ impl Session {
             .expect("no thread panics holding the reasons") = reasons.collect();
     }
 
-    /// The file at `path` read and checked: its statements, or why not.
-    fn checked_file(&self, path: &Path, stop: &Stop) -> Result<Vec<Statement>, SessionError> {
+    /// The source of the file at `path` when it checks, or why not.
+    fn checked_file(&self, path: &Path, stop: &Stop) -> Result<String, SessionError> {
         let source = std::fs::read_to_string(path).map_err(|error| SessionError::Unreadable {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
-        let answer = answer::answer(
-            source,
-            answer::Written::File,
-            &self.environment,
-            &self.host,
-            Asked::Checks,
-            stop,
-        )?;
-        if answer.parsed.as_ref().is_some_and(|p| !p.givens.is_empty()) {
-            return Err(SessionError::HasGivens {
-                path: path.to_path_buf(),
-            });
-        }
+        let answer = self.answer(source, Written::File, Asked::Checks, stop)?;
         if !answer.checks() {
             return Err(SessionError::Broken {
                 path: path.to_path_buf(),
                 answer: Box::new(answer),
             });
         }
-        Ok(text::statements(&answer.source))
+        Ok(answer.source)
     }
 
-    fn answer(&self, source: &str, asked: Asked, stop: &Stop) -> Result<Answer, SessionError> {
-        let source = source.to_owned();
+    /// `term` read at the end of the session, asked `asked`.
+    fn asked(&self, term: &str, asked: Asked, stop: &Stop) -> Result<Answer, SessionError> {
+        self.answer(
+            format!("{}{term}", self.source()),
+            Written::Session,
+            asked,
+            stop,
+        )
+    }
+
+    /// The session as a file, asked `asked`.
+    fn whole(&self, asked: Asked, stop: &Stop) -> Result<Answer, SessionError> {
+        self.answer(self.source(), Written::File, asked, stop)
+    }
+
+    fn answer(
+        &self,
+        source: String,
+        written: Written,
+        asked: Asked,
+        stop: &Stop,
+    ) -> Result<Answer, SessionError> {
+        let environment = &self.environment;
         Ok(answer::answer(
             source,
-            answer::Written::Term,
-            &self.environment,
+            written,
+            environment,
             &self.host,
             asked,
             stop,
         )?)
     }
 
-    /// What is committed, then the lines that check, those before `before` when it is given.
-    fn statements(&self, before: Option<usize>) -> impl Iterator<Item = &Statement> {
-        let committed = self.file.iter().flat_map(|file| &file.statements);
+    /// The loaded file, then the lines that check, those before `before` when it is given.
+    fn source_before(&self, before: Option<usize>) -> String {
+        let loaded = self.file.as_ref().map_or("", |file| file.source.as_str());
         let lines = &self.lines[..before.unwrap_or(self.lines.len())];
         let checking = lines
             .iter()
             .filter(|line| matches!(line.status, Status::Checks(_)));
-        committed.chain(checking.map(|line| &line.statement))
-    }
-
-    /// Whether the loaded file binds `name`.
-    fn committed(&self, name: &str) -> bool {
-        let statements = self.file.iter().flat_map(|file| &file.statements);
-        statements
-            .into_iter()
-            .any(|statement| statement.name == name)
-    }
-
-    fn position(&self, name: &str) -> Option<usize> {
-        self.lines
-            .iter()
-            .position(|line| line.statement.name == name)
+        text::file(loaded, checking.map(|line| &line.statement))
     }
 }
 
@@ -433,7 +426,6 @@ fn why(answer: &Answer) -> String {
 /// Whether `change` is about the line `name`.
 fn names(change: &Change, name: &str) -> bool {
     match change {
-        Change::Dropped(dropped) => dropped == name,
         Change::Stale { name: of, .. }
         | Change::ChecksAgain { name: of, .. }
         | Change::Retyped { name: of, .. } => of == name,

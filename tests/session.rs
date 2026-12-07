@@ -1,15 +1,16 @@
-//! Sessions: a term is answered with its value and type; a line is kept and read by the lines after
-//! it, replaces the line of its name, and is refused when it does not check; a line that a change
-//! before it breaks is stale, says so where it is read, and checks again; the loaded file's names
-//! are committed, and win over a line's on reload; a file that no longer checks keeps the last
-//! version that did; a file with givens is not loaded; `mod` works at the prompt; a session can be
-//! stopped; a type and the parts of a value are written with the names in scope.
+//! Sessions: the loaded file and the items typed after it are one file, and a term is answered
+//! at its end with its value and type. An item is kept and read by the lines after it; a second
+//! definition of a name joins the first, with the warning a file gets, and only `remove` takes
+//! lines back; an item that does not check is refused. A line a reload breaks is stale and checks
+//! again; a file that no longer checks keeps the last version that did; a file with givens is
+//! loaded, its terms checked; `mod` works at the prompt; a session can be stopped; a type and the
+//! parts of a value are written with the names in scope.
 
 use std::path::{Path, PathBuf};
 
 use nagelfluh::{
     host::Host,
-    parse::{SupplyError, print, print_type, print_type_with, print_with},
+    parse::{SupplyError, Warning, print, print_type, print_type_with, print_with},
     session::{Change, Entered, Session, SessionError, Status},
 };
 use nagelfluh_core::run::{EvalError, Stop};
@@ -61,12 +62,15 @@ fn term(session: &mut Session, line: &str) -> (String, String) {
     }
 }
 
-/// Keeps the statement `line`; whether it replaced one, and the names of what it changed.
-fn keep(session: &mut Session, line: &str) -> (bool, Vec<String>) {
+/// Keeps the item `line`; its warnings, and what it changed.
+fn keep(session: &mut Session, line: &str) -> (Vec<String>, Vec<String>) {
     match session.enter(line, &Stop::new()).unwrap() {
         Entered::Kept {
-            replaced, changes, ..
-        } => (replaced, changes.iter().map(described).collect()),
+            answer, changes, ..
+        } => (
+            answer.warnings.iter().map(Warning::message).collect(),
+            changes.iter().map(described).collect(),
+        ),
         other => panic!("{line}: {other:?}"),
     }
 }
@@ -74,7 +78,6 @@ fn keep(session: &mut Session, line: &str) -> (bool, Vec<String>) {
 fn described(change: &Change) -> String {
     match change {
         Change::FileBroken(_) => "file broken".into(),
-        Change::Dropped(name) => format!("{name} dropped"),
         Change::Stale { name, .. } => format!("{name} stale"),
         Change::ChecksAgain { name, .. } => format!("{name} checks"),
         Change::Retyped { name, type_of } => format!("{name} :: {}", print_type(type_of)),
@@ -103,56 +106,64 @@ fn a_term_is_answered_with_its_value_and_type() {
 }
 
 #[test]
-fn a_line_is_kept_and_read_by_the_lines_after_it() {
+fn an_item_is_kept_and_read_by_the_lines_after_it() {
     let mut session = session();
-    assert_eq!(keep(&mut session, "let a = 2;"), (false, vec![]));
+    assert_eq!(keep(&mut session, "def a :: Num = 2;"), (vec![], vec![]));
     assert_eq!(term(&mut session, "(a, 3)").0, "2, 3");
 }
 
+/// As in a file: a second definition of a name joins the first and is warned about.
 #[test]
-fn a_line_replaces_the_line_of_its_name_and_the_lines_after_it_follow() {
+fn a_second_definition_joins_the_first_and_remove_takes_lines_back() {
     let mut session = session();
-    keep(&mut session, "let a = 2;");
-    keep(&mut session, "let b = (a, 1);");
-    assert_eq!(
-        keep(&mut session, "let a = 10;"),
-        (true, vec!["b :: Num, Num".into()])
-    );
-    assert_eq!(term(&mut session, "b").0, "10, 1");
+    keep(&mut session, "def a :: Num = 2;");
+    let (warnings, _) = keep(&mut session, "def a :: Num = 10;");
+    assert_eq!(warnings, ["multiple definitions of constant"]);
+    assert_eq!(term(&mut session, "a").0, "2 | 10");
+    session.remove("a", &Stop::new()).unwrap();
+    keep(&mut session, "def a :: Num = 10;");
+    assert_eq!(term(&mut session, "a").0, "10");
 }
 
 #[test]
-fn a_line_that_does_not_check_is_refused_and_the_old_one_stays() {
+fn an_item_that_does_not_check_is_refused() {
     let mut session = session();
-    keep(&mut session, "let a = 2;");
+    keep(&mut session, "def a :: Num = 2;");
     let refused = session
-        .enter("let a = ((x :: Num) => x) \"x\";", &Stop::new())
+        .enter("def a :: Num = \"x\";", &Stop::new())
         .unwrap();
     assert!(matches!(refused, Entered::Refused(_)), "{refused:?}");
     assert_eq!(term(&mut session, "a").0, "2");
 }
 
 #[test]
-fn a_line_broken_by_a_change_before_it_is_stale_and_checks_again() {
+fn a_line_whose_name_is_removed_is_stale_until_it_reads_a_definition_before_it() {
     let mut session = session();
-    keep(&mut session, "let a = 2;");
-    keep(&mut session, "let b = ((x :: Num) => (x, 1)) a;");
+    keep(&mut session, "def a :: Num = 2;");
+    keep(&mut session, "def b :: Any = ((x :: Num) => (x, 1)) a;");
+    let changes = session.remove("a", &Stop::new()).unwrap();
     assert_eq!(
-        keep(&mut session, "let a = \"two\";"),
-        (true, vec!["b stale".into()])
+        changes.iter().map(described).collect::<Vec<_>>(),
+        ["b stale"]
     );
     assert_eq!(session.stale(), 1);
-    assert!(matches!(session.lines()[1].status, Status::Stale(_)));
+    assert!(matches!(session.lines()[0].status, Status::Stale(_)));
+    // A definition is in scope after it, as in a file: `b` comes first, so it stays stale.
     assert_eq!(
-        keep(&mut session, "let a = 3;"),
-        (true, vec!["b checks".into()])
+        keep(&mut session, "def a :: Num = 3;").1,
+        Vec::<String>::new()
     );
+    assert_eq!(session.stale(), 1);
+    session.remove("b", &Stop::new()).unwrap();
+    keep(&mut session, "def b :: Any = ((x :: Num) => (x, 1)) a;");
     assert_eq!(term(&mut session, "b").0, "3, 1");
 }
 
+/// The loaded file and the lines are one file: its private definitions are in scope, and a line
+/// defining one of its names joins it.
 #[test]
-fn the_loaded_file_s_definitions_are_in_scope_and_committed() {
-    let directory = Directory::new("committed");
+fn the_loaded_file_s_definitions_are_in_scope_and_a_line_joins_them() {
+    let directory = Directory::new("joins");
     let path = directory.file(
         "shapes.nf",
         "private def side :: Num = 2;\ndef area :: Any = (side, side);",
@@ -160,21 +171,24 @@ fn the_loaded_file_s_definitions_are_in_scope_and_committed() {
     let mut session = session();
     load(&mut session, &path);
     assert_eq!(term(&mut session, "(area, side)").0, "2, 2, 2");
-    let redefined = session.enter("let side = 3;", &Stop::new());
-    assert!(matches!(redefined, Err(SessionError::Committed { name }) if name == "side"));
+    let (warnings, _) = keep(&mut session, "def side :: Num = 3;");
+    assert_eq!(warnings, ["multiple definitions of constant"]);
+    assert_eq!(term(&mut session, "side").0, "2 | 3");
 }
 
 #[test]
-fn a_reload_follows_the_file_and_the_file_wins_over_a_line() {
+fn a_line_a_reload_breaks_is_stale_and_checks_again() {
     let directory = Directory::new("reload");
     let path = directory.file("f.nf", "def a :: Any = 1;");
     let mut session = session();
     load(&mut session, &path);
-    keep(&mut session, "let b = ((x :: Num) => (x, 1)) a;");
-    keep(&mut session, "let c = 5;");
-    directory.file("f.nf", "def a :: Any = \"one\";\ndef c :: Num = 7;");
-    assert_eq!(reload(&mut session), ["c dropped", "b stale"]);
-    assert_eq!(term(&mut session, "c").0, "7");
+    keep(&mut session, "def b :: Any = ((x :: Num) => (x, 1)) a;");
+    directory.file("f.nf", "def a :: Any = \"one\";");
+    assert_eq!(reload(&mut session), ["b stale"]);
+    assert_eq!(session.stale(), 1);
+    directory.file("f.nf", "def a :: Any = 3;");
+    assert_eq!(reload(&mut session), ["b checks"]);
+    assert_eq!(term(&mut session, "b").0, "3, 1");
 }
 
 #[test]
@@ -188,15 +202,36 @@ fn a_file_that_no_longer_checks_keeps_the_last_version_that_did() {
     assert_eq!(term(&mut session, "a").0, "1");
 }
 
+/// A term after a given is inside the function the given makes: it is checked, not run.
 #[test]
-fn a_file_with_givens_is_not_loaded() {
+fn a_file_with_givens_is_loaded_and_its_terms_are_checked() {
     let directory = Directory::new("givens");
     let path = directory.file("f.nf", "given x :: Num;\ndef main :: Num = x;");
-    let loaded = session().load(&path, &Stop::new());
-    assert!(
-        matches!(loaded, Err(SessionError::HasGivens { .. })),
-        "{loaded:?}"
-    );
+    let mut session = session();
+    load(&mut session, &path);
+    let answer = session.type_of("(main, x)", &Stop::new()).unwrap();
+    assert!(answer.checks());
+    assert_eq!(print_type(answer.type_of.as_ref().unwrap()), "Num, Num");
+    match session.enter("main", &Stop::new()).unwrap() {
+        Entered::Term(answer) => assert!(answer.checks() && answer.value.is_none()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The session is a file: `nf check` and `nf run` print of it what they print of one.
+#[test]
+fn the_session_is_checked_and_run_as_a_file() {
+    let mut session = session();
+    keep(&mut session, "def main :: Num = 2;");
+    let checked = session.check(&Stop::new()).unwrap();
+    let names = checked.names();
+    let parsed = checked.parsed.as_ref().unwrap();
+    let listed = nagelfluh::parse::listing(parsed, checked.type_of.as_ref().unwrap(), &names);
+    assert_eq!(listed, ["main :: Num"]);
+    let ran = session.run(&Stop::new()).unwrap();
+    let main = nagelfluh::parse::main_of(ran.value.as_ref().unwrap()).unwrap();
+    assert_eq!(print(&main), "2");
+    assert_eq!(session.shown(), "def main :: Num = 2;\n");
 }
 
 #[test]
@@ -232,7 +267,7 @@ fn a_session_can_be_stopped() {
 #[test]
 fn a_type_is_written_with_the_names_in_scope() {
     let mut session = session();
-    keep(&mut session, "let Treat = lift (#banana | #apple);");
+    keep(&mut session, "def Treat :: Type = lift (#banana | #apple);");
     let typed = |term: &str| {
         let answer = session.type_of(term, &Stop::new()).unwrap();
         let type_of = answer.type_of.clone().unwrap();
@@ -248,7 +283,7 @@ fn a_type_is_written_with_the_names_in_scope() {
 #[test]
 fn a_value_is_written_with_the_names_in_scope_but_not_as_one() {
     let mut session = session();
-    keep(&mut session, "let tau = 6.25;");
+    keep(&mut session, "def tau :: Num = 6.25;");
     let value = |session: &mut Session, term: &str| match session.enter(term, &Stop::new()) {
         Ok(Entered::Term(answer)) => print_with(answer.value.as_ref().unwrap(), &answer.names()),
         other => panic!("{term}: {other:?}"),

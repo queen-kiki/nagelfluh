@@ -250,34 +250,16 @@ pub fn parse_native_term(
     }
 }
 
-/// A term, which may start with statements, whose modules `host` gives; with every error.
-pub fn parse_term_hosted(
-    source: &str,
-    environment: &Environment,
-    host: &Host,
-) -> (Option<Parsed>, Vec<SyntaxError>) {
-    let (ast, errors) = grammar::term_grammar()
-        .parse(input(source))
-        .into_output_errors();
-    let mut errors = syntax_errors(errors);
-    let Some(ast) = ast else {
-        return (None, errors);
-    };
-    let (parsed, more) = parsed(Vec::new(), ast, environment, Some(host));
-    errors.extend(more);
-    (Some(parsed), errors)
-}
-
-/// The name a line binds and what kind of statement it is, when it is one statement of a
-/// term, `let`, `mod` or `use`.
-pub fn statement_of_line(source: &str) -> Option<(String, StatementKind)> {
-    let line = grammar::line_grammar()
+/// The name a line binds and what kind of item it is, when it is one item of a file and
+/// nothing else.
+pub fn item_of_line(source: &str) -> Option<(String, StatementKind)> {
+    let file = grammar::file_grammar()
         .parse(input(source))
         .into_result()
         .ok()?;
-    match line {
-        grammar::Line::Statement(statement) => Some((statement.name.to_owned(), statement.kind)),
-        grammar::Line::Term => None,
+    match (file.attributes.as_slice(), file.statements.as_slice()) {
+        ([], [statement]) => Some((statement.name.to_owned(), statement.kind)),
+        _ => None,
     }
 }
 
@@ -291,7 +273,7 @@ pub fn parse_file(
         .parse(input(source))
         .into_result()
         .map_err(syntax_errors)?;
-    let (parsed, errors) = file_parsed(file, environment, host);
+    let (parsed, errors) = file_parsed(file, None, environment, host);
     match errors.is_empty() {
         true => Ok(parsed),
         false => Err(errors),
@@ -313,7 +295,27 @@ pub fn parse_file_recovering(
     let Some(file) = file else {
         return (None, errors);
     };
-    let (parsed, more) = file_parsed(file, environment, host);
+    let (parsed, more) = file_parsed(file, None, environment, host);
+    errors.extend(more);
+    (Some(parsed), errors)
+}
+
+/// A file followed by a term, as a prompt asks it: the term read at the end of the file, where
+/// the file's definitions are in scope, and inside the function of its last given when it has
+/// one; with every error. Every other way it is read as a file is.
+pub fn parse_session(
+    source: &str,
+    environment: &Environment,
+    host: &Host,
+) -> (Option<Parsed>, Vec<SyntaxError>) {
+    let (session, errors) = grammar::session_grammar()
+        .parse(input(source))
+        .into_output_errors();
+    let mut errors = syntax_errors(errors);
+    let Some((file, term)) = session else {
+        return (None, errors);
+    };
+    let (parsed, more) = file_parsed(file, Some(term), environment, host);
     errors.extend(more);
     (Some(parsed), errors)
 }
@@ -327,10 +329,11 @@ const STD: &str = "std";
 const PRELUDE: &str = "prelude";
 
 /// A file parsed: `private mod std; use std.prelude.*;` first unless it says `#![no_std]` or
-/// the host has no standard library, then its items, as its root; the givens' types read off
-/// it. With every error.
-fn file_parsed(
-    file: grammar::File<'_>,
+/// the host has no standard library, then its items, as its root, ending in `result` when there
+/// is one; the givens' types read off it. With every error.
+fn file_parsed<'s>(
+    file: grammar::File<'s>,
+    result: Option<grammar::Ast<'s>>,
     environment: &Environment,
     host: &Host,
 ) -> (Parsed, Vec<SyntaxError>) {
@@ -349,7 +352,7 @@ fn file_parsed(
         statements.extend(prelude());
     }
     statements.extend(file.statements);
-    let (root, givens) = root::root(statements);
+    let (root, givens) = root::root(statements, result);
     let (mut parsed, more) = parsed(Vec::new(), root, environment, Some(host));
     errors.extend(more);
     parsed.givens = given_types(&parsed, &givens);
@@ -461,6 +464,48 @@ fn function_of(record: &Value) -> Option<Value> {
         function if function.is_function() => Some(function.clone()),
         _ => None,
     }
+}
+
+/// What `nf check` prints of a file checked: each given with its type, then each entry of its
+/// record, those after its givens too, with its type; types written with `names`.
+pub fn listing(parsed: &Parsed, root: &Value, names: &Names) -> Vec<String> {
+    let givens = parsed.givens.iter().map(|given| {
+        let type_of = print_type_with(&given.type_of, names);
+        format!("given {} :: {type_of}", given.label)
+    });
+    let entries = entries(root).into_iter();
+    let entries =
+        entries.map(|(name, type_of)| format!("{name} :: {}", print_type_with(&type_of, names)));
+    givens.chain(entries).collect()
+}
+
+/// The entries of a file's checked root, those after each given too: each record's labels
+/// every value of it has, the next record being the function at its end on something of its
+/// domain.
+fn entries(root: &Value) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    let mut current = Some(root.clone());
+    while let Some(record) = current {
+        let (labels, _) = record::labels_every_value_has(&record);
+        for label in labels {
+            if let Ok(value) = record.got(&Some(label.as_str().into())) {
+                found.push((label, value));
+            }
+        }
+        current = function_of(&record).as_ref().and_then(result_type);
+    }
+    found
+}
+
+/// What the checked root of a file with `givens` givens is after them: the function at the end
+/// of each record on something of its domain, in turn. What a term at the end of such a file
+/// is, the term being inside the function of the last given.
+pub fn after_givens(root: &Value, givens: usize) -> Option<Value> {
+    let mut current = root.clone();
+    for _ in 0..givens {
+        current = result_type(&function_of(&current)?)?;
+    }
+    Some(current)
 }
 
 /// The name of the entry that holds a file's result, by convention.

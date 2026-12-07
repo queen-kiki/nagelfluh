@@ -180,7 +180,6 @@ enum Step<'s> {
 /// their recursion.
 pub struct Parsers<'t, 's, I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>> {
     term: Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
-    local: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
     item: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
 }
 
@@ -192,25 +191,6 @@ where
     parsers().term.then_ignore(end())
 }
 
-/// What a line at a prompt is: a statement that stays, or a term.
-#[derive(Debug, Clone)]
-pub enum Line<'s> {
-    Statement(Statement<'s>),
-    Term,
-}
-
-/// A line: one statement of a term, `let`, `mod` or `use`, or a term, to the end of the input.
-pub fn line_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Line<'s>, Extra<'t, 's>>
-where
-    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
-{
-    let Parsers { term, local, .. } = parsers();
-    choice((
-        local.then_ignore(end()).map(Line::Statement),
-        term.then_ignore(end()).to(Line::Term),
-    ))
-}
-
 /// A whole file, to the end of the input. It recovers from an error in an item by skipping to
 /// its semicolon, an error and no item; the items around it are parsed as usual (what an
 /// editor needs of a file being edited).
@@ -219,20 +199,6 @@ where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
     let Parsers { item, .. } = parsers();
-    let name = select! { Token::Name(n) => n }.labelled("attribute");
-    let attribute = |inner: bool| {
-        let opening = match inner {
-            true => just(Token::Hash).then(just(Token::Bang)).ignored().boxed(),
-            false => just(Token::Hash).ignored().boxed(),
-        };
-        opening
-            .ignore_then(name.delimited_by(just(Token::OpenBracket), just(Token::CloseBracket)))
-            .map_with(move |name, e| Attribute {
-                name,
-                span: span(e),
-                inner,
-            })
-    };
     let skipped = any().and_is(just(Token::Semicolon).not()).ignored();
     let junk = skipped
         .clone()
@@ -248,17 +214,47 @@ where
         just(Token::Semicolon).ignored(),
         || None,
     ));
+    items(choice((statement, junk))).then_ignore(end())
+}
+
+/// A file, then a term at its end, to the end of the input: what a prompt is asked, the term
+/// read where the file's definitions are in scope. An item that does not parse is an error;
+/// none is skipped, since what follows the items is no item.
+pub fn session_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, (File<'s>, Ast<'s>), Extra<'t, 's>>
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let Parsers { item, term, .. } = parsers();
+    items(item.map(Some)).then(term).then_ignore(end())
+}
+
+/// The attributes of a file, then its items, each `statement` with the attributes before it;
+/// a statement that is `None` was skipped.
+fn items<'t, 's: 't, I>(
+    statement: impl Parser<'t, I, Option<Statement<'s>>, Extra<'t, 's>> + Clone,
+) -> impl Parser<'t, I, File<'s>, Extra<'t, 's>> + Clone
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let name = select! { Token::Name(n) => n }.labelled("attribute");
+    let attribute = move |inner: bool| {
+        let opening = match inner {
+            true => just(Token::Hash).then(just(Token::Bang)).ignored().boxed(),
+            false => just(Token::Hash).ignored().boxed(),
+        };
+        opening
+            .ignore_then(name.delimited_by(just(Token::OpenBracket), just(Token::CloseBracket)))
+            .map_with(move |name, e| Attribute {
+                name,
+                span: span(e),
+                inner,
+            })
+    };
     let outer = attribute(false).repeated().collect::<Vec<_>>();
     attribute(true)
         .repeated()
         .collect::<Vec<_>>()
-        .then(
-            outer
-                .then(choice((statement, junk)))
-                .repeated()
-                .collect::<Vec<_>>(),
-        )
-        .then_ignore(end())
+        .then(outer.then(statement).repeated().collect::<Vec<_>>())
         .map(|(mut attributes, items)| {
             let mut statements = Vec::new();
             for (outer, statement) in items {
@@ -648,7 +644,6 @@ where
     );
     Parsers {
         term: term.boxed(),
-        local,
         item,
     }
 }

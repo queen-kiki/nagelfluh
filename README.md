@@ -95,26 +95,30 @@ That puts two programs in `~/.cargo/bin`: `nf` and `nf-lsp`, the language server
 | `nf` | a prompt |
 | `nf -i file.nf` | a prompt inside the file: its definitions are in scope |
 
-At the prompt a line is a term, answered with its value and type, or a statement (`let name =
-term;`, `mod name;`, `use a.b;`) kept for later lines. With `shapes.nf` holding
-`def side :: Int = 2; def area :: Any = (side, side);`:
+The prompt is a file being written: what it loads and every item typed after it (`def`,
+`given`, `mod`, `use`) are one file, and a term typed is read at its end, answered with its
+value and type. An item means what it would in the file: a second `def` of a name joins the
+first, with the warning a file gets. With `shapes.nf` holding
+`def side :: Num = 2; def area :: Any = (side, side);`:
 
 ```text
 › (area, 1)
 2, 2, 1 :: Num, Num, Num
-› let big = (area, 10);
+› def big :: Any = (area, 10);
 big = 2, 2, 10 :: Num, Num, Num
-› let side = 3;
-side is defined in the loaded file
+› def side :: Num = 3;
+side = 2 | 3 :: Num
+Warning: multiple definitions of constant
 ```
 
-The file's definitions are committed; the lines typed are not, and a line replaces the one of its
-name. When the file, or a module it uses, is saved, the prompt reads it again and checks the lines
-again. A line that no longer checks is stale: kept, and back as soon as it checks. A save that does
-not check leaves the last version that did, and the line under the input says so; `:errors` shows
-why. Types, and the parts of values, are written with the names in scope where they are (`Fruit ->
-Fruit`); `:t! term` spells a type out. Ctrl-C stops what runs, Tab completes, `:help` lists the
-commands. History is kept in the user's state directory.
+`:rm name` takes back the lines typed that define a name. When the file, or a module it uses, is
+saved, the prompt reads it again and checks the lines again. A line that no longer checks is
+stale: left out, and back as soon as it checks. A save that does not check leaves the last version
+that did, and the line under the input says so; `:errors` shows why. `:show` prints the session
+as the file it is and `:save file` writes it; `:check` and `:run` print what `nf check` and
+`nf run` print of it. Types, and the parts of values, are written with the names in scope where
+they are (`Fruit -> Fruit`); `:t! term` spells a type out. Ctrl-C stops what runs, Tab completes,
+`:help` lists the commands. History is kept in the user's state directory.
 
 ## Neovim
 
@@ -251,7 +255,7 @@ src/native.rs  a module written in Rust, and its key
 src/host.rs    where a `mod` finds its module, and the cache
 src/editor/    a checked file as the language server wants it
 src/language/  the language server
-src/session/   a host, a loaded file and lines typed after it, as one term; what changes
+src/session/   a host, a loaded file and the items typed after it, as one file; what changes
 src/watch.rs   which of some files changed on disk
 src/repl/      the prompt in a terminal, on a session
 src/bin/       nf, nf-lsp
