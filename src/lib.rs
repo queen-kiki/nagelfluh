@@ -6,5 +6,6 @@ pub mod language;
 pub mod modules;
 pub mod native;
 pub mod parse;
+pub mod repl;
 pub mod session;
 pub mod watch;

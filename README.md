@@ -87,23 +87,29 @@ That puts two programs in `~/.cargo/bin`: `nf` and `nf-lsp`, the language server
 | `nf file.nf` | checks the file, then runs it and prints what it provides; a file that does not check is not run |
 | `nf fmt a.nf b.nf` | formats files in place |
 | `nf` | a prompt |
+| `nf -i file.nf` | a prompt inside the file: its definitions are in scope |
 
-At the prompt a line is a term, `name = term;` keeps a name for later lines, and `:t term` asks
-for the type instead of the value:
+At the prompt a line is a term, answered with its value and type, or a statement (`use name;`,
+`name = term;`) kept for later lines. With `shapes.nf` holding `use math; side = 2; area =
+side * side;`:
 
 ```text
-> (#tea | #coffee), (#milk | #oat)
-(#coffee | #tea), (#milk | #oat)
-> half = (x :: Num) => x / 2;
-(x :: Num) => x / 2
-> half (10 | 20)
-5 | 10
-> :t half
-Num -> Num
-> half "ten"
-!
-Error: argument dropped: "ten" does not fit Num
+› area + 1
+5 :: Num
+› big = area * 10;
+big = 40 :: Num
+› side = 3;
+side is defined in the loaded file
+› math.sqrt 16
+4 :: Num
 ```
+
+The file's definitions are committed; the lines typed are not, and a line replaces the one of
+its name. When the file, or a module it uses, is saved, the prompt reads it again and checks
+the lines again. A line that no longer checks is stale: kept, and back as soon as it checks.
+A save that does not check leaves the last version that did, and the line under the input says
+so; `:errors` shows why. Ctrl-C stops what runs, Tab completes, `:help` lists the commands.
+History is kept in the user's state directory.
 
 ## Neovim
 
@@ -232,6 +238,9 @@ src/native.rs  a module written in Rust, and its key
 src/host.rs    where a `use` finds its module, and the cache
 src/editor/    a checked file as the language server wants it
 src/language/  the language server
+src/session/   a host, a loaded file and lines typed after it, as one file; what changes
+src/watch.rs   which of some files changed on disk
+src/repl/      the prompt in a terminal, on a session
 src/bin/       nf, nf-lsp
 modules/       the standard library, in nagelfluh: std.nf, math.nf
 editors/nvim/  the Neovim side
@@ -241,7 +250,8 @@ tests/         one target per file
 The core depends on nothing else here and has [its own README](core/README.md). `modules` and
 `native` know the core's values. `parse` and `host` call each other, because a file's `use`
 loads through the host and the host parses what it serves. `editor` sits on those two,
-`language` on `editor`.
+`language` on `editor`. `session` holds a host and computes; `watch` knows nothing of
+nagelfluh; `repl` puts a session, a watch and the language server's document together.
 
 There are two ways to add to the language without touching the core: an `Operation`, which is a
 function on data written in Rust, and a module, in Rust or as a `.nf` file, handed to a `Host`.
