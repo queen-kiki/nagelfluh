@@ -162,6 +162,7 @@ eighty lines and shows what to do with them.
 | `{a}`, `l: a` | a box, which is how a tuple gets inside a tuple; a box with a label |
 | `unbox a`, `a.l`, `a.0` | what a box holds; what the boxes labelled `l` hold; the first atom |
 | `lift a`, `lower a` | `a` one level up, where it is a type; one level down |
+| `key` | the key of the function it is written in, or of the file: `key.seal a` puts `a` in a box no name can make or read, `key.open b` reads such boxes |
 | `#tea@1` | `lift #tea`, written short |
 | `Num`, `Int`, `Text`, `Atom`, `Any` | the types that are already there |
 | `T*` | any number of `T` in a row |
@@ -204,6 +205,11 @@ Things that surprise people:
 - A function takes one value. A pair of functions is a record, not a function. A record with
   a part that is `!` is `!`.
 - Numbers are `f32`, computed the way a shader computes them. `1 / 0` is `inf`.
+- A key belongs to the function written around it, by what that function is: the same function
+  gives the same key on every call, and so does one written alike elsewhere. A module that keeps
+  its `key.seal` to itself and provides `key.open`, a type made with `key.seal` and functions
+  making values of it, has values nobody else can make: `key.seal T` is the type of what
+  `key.seal` makes of a `T`.
 
 ## Working on it
 
@@ -219,7 +225,7 @@ model/         the Lean core and SPEC.md, written from it
 core/          the core in Rust, nagelfluh-core: data, values, programs, running, checking
 src/parse/     text to programs and back; the formatter
 src/modules/   arithmetic and counting, as operations the core is given
-src/native.rs  a module written in Rust
+src/native.rs  a module written in Rust, and its key
 src/host.rs    where a `use` finds its module, and the cache
 src/editor/    a checked file as the language server wants it
 src/language/  the language server

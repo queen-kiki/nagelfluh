@@ -4,10 +4,11 @@
 
 use std::{
     fmt::{self, Debug, Formatter},
+    hash::{Hash, Hasher},
     sync::{Arc, LazyLock},
 };
 
-use crate::data::{Data, DataError, Label, Level};
+use crate::data::{Data, DataError, Label, LabelName, Level, Seal};
 
 /// Where in a program a finding is: a number chosen by whoever builds the program. The core
 /// only hands it back.
@@ -23,6 +24,11 @@ impl<T> PartialEq for Written<T> {
     fn eq(&self, _: &Self) -> bool {
         true
     }
+}
+
+/// Nothing: equality ignores how a program was written, so its hash does too.
+impl<T> Hash for Written<T> {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 /// What a part of a program is replaced by while the program is dropped.
@@ -66,6 +72,13 @@ impl PartialEq for Operator {
     }
 }
 
+/// By the operation's name: one instance has one name.
+impl Hash for Operator {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.name().hash(state);
+    }
+}
+
 impl Debug for Operator {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -102,9 +115,9 @@ pub enum Program {
         label: Label,
         of: Arc<Program>,
     },
-    /// `of.label`
+    /// `of.label`, or what the boxes under a seal hold
     Get {
-        label: Arc<str>,
+        label: LabelName,
         of: Arc<Program>,
     },
     /// `of.index`
@@ -352,6 +365,116 @@ impl Program {
         crate::deep::deep(|| match self {
             Program::At(_, inside) => inside.without_places(),
             other => other.rebuilt(&|part| part.without_places()),
+        })
+    }
+
+    /// The program with every box and every reading under the seal `from` under `to` instead.
+    pub fn resealed(&self, from: &Seal, to: &Seal) -> Program {
+        let swapped = |label: &LabelName| match label {
+            LabelName::Sealed(seal) if seal == from => LabelName::Sealed(to.clone()),
+            other => other.clone(),
+        };
+        crate::deep::deep(|| match self {
+            Program::Boxed {
+                label: Some(label),
+                content,
+            } => Program::Boxed {
+                label: Some(swapped(label)),
+                content: Arc::new(content.resealed(from, to)),
+            },
+            Program::Unbox {
+                label: Some(label),
+                of,
+            } => Program::Unbox {
+                label: Some(swapped(label)),
+                of: Arc::new(of.resealed(from, to)),
+            },
+            Program::Get { label, of } => Program::Get {
+                label: swapped(label),
+                of: Arc::new(of.resealed(from, to)),
+            },
+            other => other.rebuilt(&|part| part.resealed(from, to)),
+        })
+    }
+}
+
+/// What equality compares: the formers and what they hold, not how the program was written.
+/// Over 60 lines: one arm per former.
+impl Hash for Program {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        crate::deep::deep(|| {
+            std::mem::discriminant(self).hash(state);
+            match self {
+                Program::Variable(index) => index.hash(state),
+                Program::Constant(data) => data.hash(state),
+                Program::Tuple(first, second)
+                | Program::Sum(first, second)
+                | Program::Meet(first, second)
+                | Program::Fit {
+                    value: first,
+                    to: second,
+                }
+                | Program::Define {
+                    value: first,
+                    body: second,
+                    ..
+                }
+                | Program::Lambda {
+                    domain: first,
+                    body: second,
+                    ..
+                }
+                | Program::Arrow {
+                    from: first,
+                    to: second,
+                }
+                | Program::Apply {
+                    function: first,
+                    argument: second,
+                }
+                | Program::Fold {
+                    function: first,
+                    of: second,
+                } => {
+                    first.hash(state);
+                    second.hash(state);
+                }
+                Program::Boxed { label, content } => {
+                    label.hash(state);
+                    content.hash(state);
+                }
+                Program::Unbox { label, of } => {
+                    label.hash(state);
+                    of.hash(state);
+                }
+                Program::Get { label, of } => {
+                    label.hash(state);
+                    of.hash(state);
+                }
+                Program::Project { index, of } => {
+                    index.hash(state);
+                    of.hash(state);
+                }
+                Program::Moved { by, of } => {
+                    by.hash(state);
+                    of.hash(state);
+                }
+                Program::Operate {
+                    operator,
+                    level,
+                    arguments,
+                } => {
+                    operator.hash(state);
+                    level.hash(state);
+                    arguments.hash(state);
+                }
+                Program::Many(inside)
+                | Program::Recursive {
+                    description: inside,
+                    ..
+                }
+                | Program::At(_, inside) => inside.hash(state),
+            }
         })
     }
 }

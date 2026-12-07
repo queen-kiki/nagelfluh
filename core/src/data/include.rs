@@ -7,9 +7,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use super::{
     DataError,
-    atoms::{Atoms, Label},
+    atoms::Atoms,
     decide::{Asked, Deciding},
     hedge::{Data, Place, Sequence},
+    label::Label,
 };
 
 /// The most states one `within` may walk through, the questions about what boxes hold

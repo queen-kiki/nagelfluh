@@ -79,11 +79,13 @@ holds a tuple. A type is data one level up, written with the same formers.
 | `Atom`, `Atom@n`, `Any` | `Data::atom`, `atom_on`, `anything` | any single atom, any on level n, any tuple |
 | `μ T. d` | `Data::variable`, `Data::recursive` | the least data that is its own description |
 
-Data is written as alternatives, each a sequence of places for one atom of a set or for a run
-of atoms of a set (`hedge.rs`). Sets of leaves are closed under union, meet and complement
+Data is written as alternatives, each a sequence of places for one atom of a set or for a run of
+atoms of a set (`hedge.rs`). Sets of leaves are closed under union, meet and complement
 (`leaf_set.rs`); the numbers in one are runs in the order of numbers (`ranges.rs`), so what is
-larger than a number is data like any other. A recursive type names itself only inside a box,
-and what a box holds is worked out when it is looked at (`recursive.rs`).
+larger than a number is data like any other. A label is written (`LabelName::Written`) or a seal
+(`LabelName::Sealed`), a label no source text can write; the surface makes seals for keys. The rules
+treat both alike. A recursive type names itself only inside a box, and what a box holds is worked
+out when it is looked at (`recursive.rs`).
 
 `within` and `holds_nothing` are exact [18.3]. `within` first looks for what one alternative
 of the wider data covers, which shows most of what is true at once (`decide.rs`). Where that

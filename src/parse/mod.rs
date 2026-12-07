@@ -10,6 +10,7 @@
 
 mod format;
 mod grammar;
+pub mod key;
 mod layout;
 mod lex;
 mod outline;

@@ -28,7 +28,7 @@ pub fn num(level: Level) -> Data {
     Data::kinds(&[Kind::Whole, Kind::Fraction], level)
 }
 
-pub fn label(label: &str) -> Option<std::sync::Arc<str>> {
+pub fn label(label: &str) -> nagelfluh_core::data::Label {
     Some(label.into())
 }
 

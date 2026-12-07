@@ -27,6 +27,7 @@ use super::{
     ANY, Environment, FOLD, Given, REPETITION, SyntaxError, UNBOX, core_type,
     format::ascribed_type,
     grammar::{Ast, Span, written_labels},
+    key::{self, KEY},
     record,
 };
 
@@ -102,7 +103,7 @@ fn resolve_with(
         in_given_type: false,
         errors: Vec::new(),
     };
-    let program = resolver.resolve(ast);
+    let program = key::sealed(resolver.resolve(ast));
     Resolved {
         program,
         givens: resolver.givens,
@@ -269,11 +270,11 @@ impl<'a, 's> Resolver<'a, 's> {
             return self.at(span, arrow);
         }
         let body = self.under(Binder::Parameter(parameter), body);
-        let lambda = Program::Lambda {
+        let lambda = key::sealed(Program::Lambda {
             parameter: Written(Arc::from(*parameter)),
             domain: Arc::new(domain),
             body: Arc::new(body),
-        };
+        });
         self.at(span, lambda)
     }
 
@@ -370,8 +371,18 @@ impl<'a, 's> Resolver<'a, 's> {
     }
 
     /// The environment's `name`: plain data as a constant, anything else read from around the
-    /// program.
+    /// program. `key`, unless the environment has one, is the key of the scope; the type of a
+    /// given has none.
     fn environment_value(&mut self, name: &str, span: &Span) -> Program {
+        if name == KEY && self.environment.get(name).is_none() {
+            return match self.in_given_type {
+                true => self.error(SyntaxError::GivenTypeUsesParameter {
+                    name: name.into(),
+                    span: span.clone(),
+                }),
+                false => key::pair(&key::pending()),
+            };
+        }
         let takes = match name {
             UNBOX => Some("unbox a"),
             FOLD => Some("fold f a"),

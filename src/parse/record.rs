@@ -1,6 +1,7 @@
 //! Records as the surface reads them out of a value: a tuple of labelled boxes, its fields in
-//! order. A module's value is one, and so is the type of a `given` written `(a: A, b: B)`.
-//! Knows the core's values; nothing of syntax.
+//! order. A module's value is one, and so is the type of a `given` written `(a: A, b: B)`. A
+//! box under a seal is a part of the record but no field of it: no name reads it. Knows the
+//! core's values; nothing of syntax.
 
 use nagelfluh_core::{data::Data, value::Value};
 
@@ -48,7 +49,13 @@ fn parts(value: &Value) -> Option<Vec<(String, Value)>> {
         Value::Box {
             label: Some(label),
             content,
-        } => Some(vec![(label.to_string(), content.as_ref().clone())]),
+        } => Some(
+            label
+                .written()
+                .map(|name| (name.to_owned(), content.as_ref().clone()))
+                .into_iter()
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -63,10 +70,14 @@ fn data_fields(data: &Data) -> Option<Vec<(String, Data)>> {
         let (leaves, boxes) = atoms.leaves_and_boxes();
         match boxes.as_slice() {
             [(Some(Some(label)), content)] if !*many && leaves.is_nothing() => {
-                Some((label.to_string(), content.clone()))
+                let named = label
+                    .written()
+                    .map(|name| (name.to_owned(), content.clone()));
+                Some(named)
             }
             _ => None,
         }
     };
-    places.iter().map(field).collect()
+    let fields: Option<Vec<_>> = places.iter().map(field).collect();
+    Some(fields?.into_iter().flatten().collect())
 }

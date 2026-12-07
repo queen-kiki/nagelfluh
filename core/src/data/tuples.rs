@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use super::{
     DataError,
-    atoms::{Atoms, Label},
+    atoms::Atoms,
     hedge::{Data, Place},
+    label::Label,
     leaf::Leaf,
     leaf_set::LeafSet,
 };

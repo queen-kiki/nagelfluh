@@ -8,13 +8,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{DataError, hedge::Data, leaf_set::LeafSet};
+use super::{DataError, hedge::Data, label::Label, leaf_set::LeafSet};
 
 /// The most leaves a set is taken apart into, one by one, to show it within alternatives.
 const MAX_PARTS: usize = 64;
-
-/// The label of a box; `None` for a box without one.
-pub type Label = Option<Arc<str>>;
 
 /// A set of single atoms.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

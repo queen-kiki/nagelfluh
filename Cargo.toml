@@ -42,6 +42,10 @@ name = "command"
 path = "tests/command.rs"
 
 [[test]]
+name = "keys"
+path = "tests/keys.rs"
+
+[[test]]
 name = "benchmark"
 path = "tests/benchmark.rs"
 

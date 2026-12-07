@@ -8,6 +8,7 @@ mod decide;
 mod formers;
 mod hedge;
 mod include;
+mod label;
 mod leaf;
 mod leaf_set;
 mod meet;
@@ -16,8 +17,9 @@ mod ranges;
 mod recursive;
 mod tuples;
 
-pub use atoms::{Atoms, Label};
+pub use atoms::Atoms;
 pub use hedge::{Data, MAX_ALTERNATIVES, Variable};
+pub use label::{Label, LabelName, Seal};
 pub use leaf::{Kind, Leaf, Level, Token};
 pub use leaf_set::{Described, LeafSet};
 pub use tuples::{Atom, Tuple};
