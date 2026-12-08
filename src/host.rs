@@ -7,20 +7,30 @@
 //! content and of the modules it uses (BLAKE3), so an edited module is loaded again and an
 //! unchanged one is not. A file without givens provides its value; a file with givens is a
 //! function from the record of them. A name served as a native module and as a file is the file;
-//! `native use name;` reads the native side, the record of its members. A cycle of `use` is
-//! `ModuleError::Cycle`. Knows the parser and the core's programs; no particular module. Over
+//! `native mod name;` reads the native side, the record of its members. A `native def` in the
+//! file of a module, or in the open file, is the member of that name of the native module of the
+//! same name (`declared`); each function of a native module must be declared so by its file.
+//! Checking natives, their functions fail where they do not keep their declarations. A cycle of
+//! `use` is `ModuleError::Cycle`. Knows the parser and the core's programs; no particular module. Over
 //! 300 lines: one loader, its cache and its errors.
 
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
+    sync::Arc,
 };
 
-use nagelfluh_core::{data::DataError, findings::Finding, run::run, value::Value};
+use nagelfluh_core::{
+    data::DataError,
+    findings::Finding,
+    program::{Operation, Operator},
+    run::run,
+    value::Value,
+};
 
 use crate::{
-    native::{Member, NativeModule},
+    native::{Lifted, Member, NativeModule, Whole},
     parse::{
         Environment, Parsed, Qualifier, Ran, Severity, Supply, SupplyError, SyntaxError,
         core_environment, evaluate_parsed, outline, parse_file, parse_native_term,
@@ -56,6 +66,18 @@ pub enum ModuleError {
     Supply { name: String, error: SupplyError },
     #[error("{name}: {error}")]
     Record { name: String, error: DataError },
+    #[error("{name}: native {member} is not declared")]
+    Undeclared { name: String, member: String },
+}
+
+/// What a `native def` is, by its native module.
+#[derive(Clone)]
+pub enum Declared {
+    /// A value the host made.
+    Value(Value),
+    /// A function on data, as an operation: given the bound of its result, then its `arity`
+    /// arguments.
+    Function { operator: Operator, arity: usize },
 }
 
 /// The first error among `findings`, in words; a module that fails says why.
@@ -100,6 +122,8 @@ struct State {
     /// The files read from directories to load a module.
     paths: BTreeSet<PathBuf>,
     loads: usize,
+    /// The operation of each native function declared so far, by module and member.
+    operators: HashMap<(String, String), Operator>,
 }
 
 /// Where modules come from. See the module comment.
@@ -111,6 +135,8 @@ pub struct Host {
     /// Why a name is not defined, when the host's owner knows (`set_absent`).
     absent: Option<Absent>,
     natives: BTreeMap<String, NativeModule>,
+    /// Whether native functions fail where they do not keep their declarations.
+    checks_natives: bool,
     sources: BTreeMap<String, String>,
     directories: Vec<PathBuf>,
     /// The open file: its directory is served too, the file itself is not a module.
@@ -132,6 +158,14 @@ impl Host {
         self
     }
 
+    /// The host with native functions that fail where they do not keep their declarations: a
+    /// result outside the declared result type, or an argument of the declared domain they
+    /// cannot read.
+    pub fn checking_natives(mut self) -> Host {
+        self.checks_natives = true;
+        self
+    }
+
     /// The host also serving the file `name` with the text `source`.
     pub fn with_source(mut self, name: &str, source: &str) -> Host {
         self.set_source(name, source);
@@ -144,9 +178,11 @@ impl Host {
         self
     }
 
-    /// The host also serving the standard library (`std` and its `prelude`).
+    /// The host also serving the standard library (`std`, its `prelude`, and `tiny_std` with
+    /// its native side).
     pub fn with_std(self) -> Host {
         self.with_directory(crate::modules::DIRECTORY)
+            .with_native(crate::modules::tiny_std::module())
     }
 
     /// Serves the directory of the open file at `file` too, but not the file itself, in place
@@ -232,7 +268,7 @@ impl Host {
     }
 
     /// The value of the native module `name`, whatever file is served under that name: what
-    /// `native use name;` reads, the record of its members. It is the same for as long as the
+    /// `native mod name;` reads, the record of its members. It is the same for as long as the
     /// host lives, so the file being loaded does not record it.
     pub fn native_side(&self, name: &str) -> Result<Value, ModuleError> {
         let Some(module) = self.natives.get(name) else {
@@ -253,13 +289,66 @@ impl Host {
         Ok(value)
     }
 
+    /// What `native def member` is in the file being loaded, or in the open file when none is:
+    /// the member of that name of the native module of the file's name.
+    pub fn declared(&self, member: &str) -> Option<Declared> {
+        let module = self.own_name()?;
+        let found = self.natives.get(&module)?.member(member)?;
+        let name = format!("{module}.{member}");
+        let checked = self.checks_natives;
+        let (operation, arity): (Arc<dyn Operation>, usize) = match found {
+            Member::Value(value) => return Some(Declared::Value(value.clone())),
+            Member::Definition(_) => return None,
+            Member::Function(function) => {
+                let lifted = Lifted::new(name, function.clone(), checked);
+                (Arc::new(lifted), function.arity())
+            }
+            Member::Operation { operation, arity } => (
+                Arc::new(Whole::new(name, operation.clone(), checked)),
+                *arity,
+            ),
+        };
+        // The first operation made for a member stays: one member is one operator.
+        let named = (module, member.to_owned());
+        let mut state = self.state.borrow_mut();
+        let operator = state.operators.entry(named).or_insert(Operator(operation));
+        let operator = operator.clone();
+        Some(Declared::Function { operator, arity })
+    }
+
+    /// The name of the file being loaded, or of the open file when none is.
+    fn own_name(&self) -> Option<String> {
+        if let Some(loading) = self.state.borrow().loading.last() {
+            return Some(loading.clone());
+        }
+        let beside = self.beside.borrow();
+        let stem = beside.as_ref()?.file_stem()?.to_str()?;
+        Some(stem.to_owned())
+    }
+
+    /// The first function of the native module `name` that its file does not declare.
+    fn undeclared(&self, name: &str) -> Result<(), ModuleError> {
+        let Some(module) = self.natives.get(name) else {
+            return Ok(());
+        };
+        let state = self.state.borrow();
+        let declared = |member: &str| state.operators.contains_key(&(name.into(), member.into()));
+        match module.functions().find(|member| !declared(member)) {
+            None => Ok(()),
+            Some(member) => Err(ModuleError::Undeclared {
+                name: name.to_owned(),
+                member: member.to_owned(),
+            }),
+        }
+    }
+
     /// The labels of the module `name`'s value, in order: what `name.label` can read. Loads the
     /// module.
     pub fn members(&self, name: &str) -> Result<Vec<String>, ModuleError> {
         Ok(labels(&self.load(name)?.0))
     }
 
-    /// The member `member` of the native module `name`: what `native use name;` reads as
+    /// The member `member` of the native module `name`: what `native mod name;` reads as
     /// `name.member`.
     pub fn native_member(&self, name: &str, member: &str) -> Option<Value> {
         let value = self.native(self.natives.get(name)?).ok()?;
@@ -350,7 +439,9 @@ impl Host {
                 if let Some(path) = path {
                     self.state.borrow_mut().paths.insert(path);
                 }
-                self.file(name, &source)
+                let loaded = self.file(name, &source)?;
+                self.undeclared(name)?;
+                Ok(loaded)
             }
         }
     }
@@ -419,7 +510,8 @@ impl Host {
 }
 
 /// A native module's value: the record of its members in order, a value of the host as it is,
-/// a definition run with the core and the members before it in scope.
+/// a definition run with the core and the members before it in scope. A function has no value
+/// without its declaration, and is left out.
 fn native_value(module: &NativeModule) -> Result<Value, ModuleError> {
     let mut environment = core_environment();
     let mut members = Vec::new();
@@ -430,6 +522,7 @@ fn native_value(module: &NativeModule) -> Result<Value, ModuleError> {
                 let name = format!("{}.{member}", module.name);
                 definition(&module.name, &name, source, &environment)?
             }
+            Member::Function(_) | Member::Operation { .. } => continue,
         };
         environment.insert(member.clone(), value.clone());
         members.push((member.clone(), value));

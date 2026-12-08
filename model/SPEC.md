@@ -44,7 +44,7 @@ From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, application, and `.l`
 `|` or `::`: `x => a, b` is `(x => a), b`, so `(x :: A) => b | (y :: C) => d` is a sum of two
 functions as `A -> B | C -> D` is one of two function types, and `x => l: x` gives a record. A
 `μ` reaches as far as it can. After `#`, before `:` and after `.` any word may be written, a
-keyword too: atoms and labels are data. A tuple and a box may end with `,`. A keyword is never
+keyword too: atoms and labels are data. After `#` a number is a name too, `#42`, `#-3`, `#1.5`. A tuple and a box may end with `,`. A keyword is never
 a name: `def let given mod use native
 private lift lower μ mu unbox fold key Univ Atom`. A leaf is a name: the kernel has no
 numbers and no texts, and no base type but the names on a level; a base type `P@n` of the Lean
@@ -71,6 +71,7 @@ inner_attribute := "#" "!" "[" name "]"
 attribute       := "#" "[" name "]"
 item            := def | given | module | use
 def             := "private"? "def" name "::" type "=" term
+                 | "private"? "native" "def" name "::" type
 given           := "given" name "::" type
 module          := "private"? "native"? "mod" name
 use             := "use" path | "use" e "." "*"
@@ -81,7 +82,11 @@ A file is the record of its declarations in order, each `def` and each `mod` tha
 `(x :: T) => ‹the record of the rest›`, an element of the record with no label. The type of a
 `def` is required: its value is tested against it, `e :: T`, and then met with it, `e & T`, so
 that a function is the function on the domain its type gives [14.12]. A `let` with a type is
-the same. `mod m` binds `m` to the file `m`; files
+the same. A `native def x :: T` has its value from the host: the member `x` of the native module
+of the file's name. A value is as given; a function is the lambdas over the domains of `T`, in
+order, around an operation of the host [21.2] given the result type of `T` first, as the bound
+of what it gives, and then each argument. A parameter named in `T` is its argument lifted in
+the types after it, as in any function type [14.1]. The check goes by `T`. `mod m` binds `m` to the file `m`; files
 form a DAG. The entry `main` holds a file's result by convention. Unless a file says
 `#![no_std]`, it starts with `private mod std; use std.prelude.*;`. The prelude defines
 `Any`, any data, as `Atom*` [10.8], and `Type` as `Univ@1`; the rules below write `Any` for

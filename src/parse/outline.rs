@@ -156,7 +156,12 @@ impl Writer<'_> {
             None => ("", statement.whole.clone()),
         };
         let written = match &statement.binding {
-            Binding::Given { type_of, .. } => Some(type_of),
+            Binding::Given { type_of, .. }
+            | Binding::Def {
+                type_of,
+                value: None,
+                ..
+            } => Some(type_of),
             _ => statement.value(),
         };
         let value = match written {

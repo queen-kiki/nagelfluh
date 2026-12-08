@@ -203,6 +203,16 @@ pub enum SyntaxError {
     NoLevels { name: String, span: Span },
     #[error("{}", if .name == "Univ" { "Univ has a level: Univ@n".to_owned() } else { format!("{} has no levels", .name) })]
     Level { name: String, span: Span },
+    /// A `native def` whose name the native module of its file does not have.
+    #[error("no native {name}")]
+    NotNative { name: String, span: Span },
+    /// A `native def` of a function whose type has another number of arrows.
+    #[error("native {name} takes {arity} argument(s)")]
+    NativeArity {
+        name: String,
+        arity: usize,
+        span: Span,
+    },
     /// A name that is not defined, and why, as the host's owner says (`Host::set_absent`).
     #[error("{why}")]
     Absent {
@@ -224,6 +234,8 @@ impl SyntaxError {
             | SyntaxError::UnknownAttribute { span, .. }
             | SyntaxError::NoLevels { span, .. }
             | SyntaxError::Level { span, .. }
+            | SyntaxError::NotNative { span, .. }
+            | SyntaxError::NativeArity { span, .. }
             | SyntaxError::Absent { span, .. } => span.clone(),
         }
     }

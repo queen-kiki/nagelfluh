@@ -60,3 +60,11 @@ fn a_type_is_written_by_the_name_the_prelude_gives_it() {
         (true, "f :: Any -> Any".into())
     );
 }
+
+/// `--check-native` runs a file whose native functions keep their declarations as `run` does.
+#[test]
+fn a_file_is_run_checking_its_natives() {
+    let source = "mod tiny_std;\ndef main :: Any = tiny_std.length (tiny_std.text #abc);\n";
+    let (ran, printed) = nf(&["run", "--check-native"], "natives", source);
+    assert!(ran && printed.contains("int: #3"), "{printed}");
+}

@@ -6,23 +6,25 @@
 //! free variables are what it reads from around it: the modules it uses and the values of the
 //! environment that are not plain data; plain data is a constant. A given is the field of the
 //! parameter `givens.rs` makes for it; a given in the type of a given is an error. Knows the AST,
-//! the core's programs and the host. Over 300 lines: one walk over the syntax tree, a case per
-//! construct.
+//! the core's programs and the host. A `native def` is what the host declares under its name: a
+//! value, or a function on data, which is the lambdas over the domains of its type around the
+//! host's operation, given the result type of its type as its bound. Over 300 lines: one walk
+//! over the syntax tree, a case per construct.
 
 use std::sync::Arc;
 
 use nagelfluh_core::{
     data::{Data, Leaf, Seal, Token},
     deep,
-    program::{Place, Program, Written},
+    program::{Operator, Place, Program, Written},
     value::Value,
 };
 
-use crate::host::{Host, ModuleError};
+use crate::host::{Declared, Host, ModuleError};
 
 use super::{
     ANY, Environment, SyntaxError, core_type,
-    grammar::{Ast, Binding, Span, Spanned, Statement},
+    grammar::{Ast, Binding, Named, Span, Spanned, Statement},
     key, record,
     scope::{Known, Scope, Scopes},
     warnings::{Warning, WarningKind},
@@ -207,9 +209,17 @@ impl<'a, 's> Resolver<'a> {
             Binding::Def {
                 name,
                 type_of,
-                value,
+                value: Some(value),
             } => {
                 let program = self.defined(Some(type_of), value);
+                (name, program.clone(), Known::Program(program))
+            }
+            Binding::Def {
+                name,
+                type_of,
+                value: None,
+            } => {
+                let program = self.native(name, type_of);
                 (name, program.clone(), Known::Program(program))
             }
             Binding::Let {
@@ -246,13 +256,106 @@ impl<'a, 's> Resolver<'a> {
         let Some(type_of) = type_of else {
             return self.placed(&value.ast, &value.span);
         };
+        let value_program = self.resolve(&value.ast);
+        self.typed(type_of, value_program, &value.span)
+    }
+
+    /// `value` tested against `type_of` and restricted to it, as `defined` says, at `span`.
+    fn typed(&mut self, type_of: &'a Spanned, value: Program, span: &Span) -> Program {
         let to = Arc::new(moved(-1, self.resolve(&type_of.ast)));
         let fit = Program::Fit {
-            value: self.arc(&value.ast),
+            value: Arc::new(value),
             to: to.clone(),
         };
         let restricted = Program::Meet(Arc::new(fit), to);
-        self.at(&value.span, restricted)
+        self.at(span, restricted)
+    }
+
+    /// `native def name :: type_of`: what the host declares under the name, of that type.
+    fn native(&mut self, name: &Named, type_of: &'a Spanned) -> Program {
+        let declared = self.host.and_then(|host| host.declared(&name.name));
+        let value = match declared {
+            None => {
+                return self.error(SyntaxError::NotNative {
+                    name: name.name.clone(),
+                    span: name.span.clone(),
+                });
+            }
+            Some(Declared::Value(value)) => {
+                self.read_from_around(&format!("native {}", name.name), value)
+            }
+            Some(Declared::Function { operator, arity }) => {
+                let (domains, result) = arrows(&type_of.ast);
+                if domains.len() != arity {
+                    return self.error(SyntaxError::NativeArity {
+                        name: name.name.clone(),
+                        arity,
+                        span: type_of.span.clone(),
+                    });
+                }
+                self.native_function(&operator, &domains, 0, result)
+            }
+        };
+        self.typed(type_of, value, &name.span)
+    }
+
+    /// The lambdas over `parameters` from `index` on around `operator`, given `result` as its
+    /// bound and then every parameter, the first outermost. A parameter is in scope under a name
+    /// no source text can write; in the domains after it and in `result`, its written name is
+    /// its argument lifted (`with_lifted`).
+    fn native_function(
+        &mut self,
+        operator: &Operator,
+        parameters: &[(Option<&'a str>, &'a Ast)],
+        index: usize,
+        result: &'a Ast,
+    ) -> Program {
+        let Some((parameter, domain)) = parameters.get(index) else {
+            let bound = moved(-1, self.with_lifted(parameters, result));
+            let arguments = (0..parameters.len()).rev().map(Program::Variable);
+            return Program::Operate {
+                operator: operator.clone(),
+                level: 0,
+                arguments: std::iter::once(bound).chain(arguments).collect(),
+            };
+        };
+        let domain = moved(-1, self.with_lifted(&parameters[..index], domain));
+        self.scope
+            .enter(ARGUMENT, None, Known::Within(domain.clone()));
+        let body = self.native_function(operator, parameters, index + 1, result);
+        self.scope.leave();
+        key::sealed(Program::Lambda {
+            parameter: Written(Arc::from(parameter.unwrap_or(ARGUMENT))),
+            domain: Arc::new(domain),
+            body: Arc::new(body),
+        })
+    }
+
+    /// `ast`, written in a type after `parameters`, which are bound innermost last: each named
+    /// one is in scope under its name as its argument lifted, as in `(x :: A) -> B` [14.1].
+    fn with_lifted(&mut self, parameters: &[(Option<&'a str>, &'a Ast)], ast: &'a Ast) -> Program {
+        let named: Vec<(usize, &str)> = parameters
+            .iter()
+            .enumerate()
+            .filter_map(|(position, (name, _))| Some((position, (*name)?)))
+            .collect();
+        // Parameter `position` is `last - position` binders out, past the lifts made before.
+        let last = parameters.len().saturating_sub(1);
+        let lifted =
+            |made: usize, position: usize| moved(1, Program::Variable(last - position + made));
+        for (_, name) in &named {
+            self.scope.enter(name, None, Known::Nothing);
+        }
+        let mut program = self.resolve(ast);
+        for (made, (position, name)) in named.iter().enumerate().rev() {
+            self.scope.leave();
+            program = Program::Define {
+                name: Written(Arc::from(*name)),
+                value: Arc::new(lifted(made, *position)),
+                body: Arc::new(program),
+            };
+        }
+        program
     }
 
     /// `use e.*` in front of `body`: every label every value of `e` has, bound to what `e` holds
@@ -569,3 +672,25 @@ impl<'a, 's> Resolver<'a> {
 
 /// The name `use e.*` binds `e` to while it binds its labels; no source text can write it.
 const USED: &str = "‹use›";
+
+/// The name a parameter of a native function not named in its type is in scope under; no
+/// source text can write it.
+const ARGUMENT: &str = "‹argument›";
+
+/// The domains of the arrows of `type_of`, each with its parameter when it is named, and the
+/// type of the result after the last.
+fn arrows(type_of: &Ast) -> (Vec<(Option<&str>, &Ast)>, &Ast) {
+    let mut domains = Vec::new();
+    let mut result = type_of;
+    while let Ast::Arrow {
+        parameter,
+        domain,
+        codomain,
+        ..
+    } = result
+    {
+        domains.push((parameter.as_deref(), &**domain));
+        result = codomain;
+    }
+    (domains, result)
+}

@@ -7,7 +7,7 @@
 //! attribute       := "#" "[" name "]"
 //! item            := qualifier* (def | given | module | use)
 //! qualifier       := "private" | "native"
-//! def             := "def" name "::" sum "=" term
+//! def             := "def" name "::" sum ("=" term)?
 //! given           := "given" name "::" sum
 //! module          := "mod" name
 //! use             := "use" path | "use" proj "." "*"
@@ -30,7 +30,7 @@
 //! primary         := atom | base level? | name level? | "key" | "!" | "(" ")"
 //!                  | "(" term ","? ")" ("=>" reach)? | "{" (term ","?)? "}" | name "=>" reach
 //!                  | "μ" name "." body
-//! atom            := "#" word level?
+//! atom            := "#" (word | number) level?
 //! base            := "Atom" | "Univ"
 //! level           := "@" int
 //! ```
@@ -41,7 +41,8 @@
 //! Which qualifiers a statement may have, and which statements a file or a term may have, is
 //! checked after reading it, so that a misplaced one is named.
 //!
-//! After a dot `0.1` is two indices. A word after `#`, before `:` and after `.` may be a
+//! A `def` has no value written exactly when it is `native`: its value is the native side's.
+//! After a dot `0.1` is two indices; after `#` a number is a name, `#1.5` one. A word after `#`, before `:` and after `.` may be a
 //! keyword: an atom and a label are data and never stand for a definition. A function and the
 //! codomain of `->` reach over `l:` and `->`, not over `,`, `&` or `|`: so a sum of functions
 //! and a record of them are written without brackets, and the type of a function and the
@@ -119,11 +120,12 @@ pub struct Statement {
 /// What a statement binds, and to what. Closed: the items of a file and the locals of a term.
 #[derive(Debug, Clone)]
 pub enum Binding {
-    /// `def name :: T = value`, at the top of a file.
+    /// `def name :: T = value`, at the top of a file; `native def name :: T`, whose value is
+    /// the native side's, has none.
     Def {
         name: Named,
         type_of: Spanned,
-        value: Spanned,
+        value: Option<Spanned>,
     },
     /// `let name = value`, or `let name :: T = value`, in a term.
     Let {
@@ -193,7 +195,8 @@ impl Statement {
     /// value, a path or a record. A `mod` and a `given` have none.
     pub fn value(&self) -> Option<&Spanned> {
         match &self.binding {
-            Binding::Def { value, .. } | Binding::Let { value, .. } => Some(value),
+            Binding::Def { value, .. } => value.as_ref(),
+            Binding::Let { value, .. } => Some(value),
             Binding::Use { path, .. } => Some(path),
             Binding::UseAll { record } => Some(record),
             Binding::Given { .. } | Binding::Mod { .. } => None,
@@ -506,8 +509,9 @@ where
         token if token.keyword().is_some() => token.keyword().expect("the guard has it").to_owned(),
     }
     .labelled("word");
+    let spelled = select! { Token::Number(n) => n.to_owned() }.labelled("number");
     let bare = just(Token::Hash)
-        .ignore_then(word)
+        .ignore_then(word.or(spelled))
         .then(level.clone())
         .map_with(|(name, level), e| Ast::Bare(name, level, span(e)));
     let base = select! { Token::Base(b) => b.to_owned() }
@@ -750,8 +754,7 @@ where
     };
     let valued = term.map_with(|ast, e| Spanned { ast, span: span(e) });
     let def = typed(Token::Def)
-        .then_ignore(just(Token::Assign))
-        .then(valued.clone())
+        .then(just(Token::Assign).ignore_then(valued.clone()).or_not())
         .then_ignore(just(Token::Semicolon))
         .map_with(|((name, type_of), value), e| {
             let binding = Binding::Def {
@@ -896,8 +899,27 @@ fn qualified<'s>(
                     *native = true;
                 }
             }
+            (Token::Native, _, StatementKind::Def) if statement.value().is_some() => {
+                wrong.push((at, "a native def has no value".to_owned()));
+            }
+            (Token::Native, _, StatementKind::Def) => {}
             _ => wrong.push((at, format!("{keyword} cannot be {qualifier}"))),
         }
+    }
+    let native = seen.contains(&Token::Native);
+    if let Binding::Def {
+        value: value @ None,
+        ..
+    } = &mut statement.binding
+        && !native
+    {
+        // Read on as `!`, so that only this is said of it.
+        let at = statement.whole.end..statement.whole.end;
+        *value = Some(Spanned {
+            ast: Ast::Sum(Vec::new(), at.clone()),
+            span: at,
+        });
+        wrong.push((at_keyword, "only a native def has no value".to_owned()));
     }
     (statement, wrong)
 }

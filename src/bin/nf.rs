@@ -2,7 +2,8 @@
 //! `nf check file.nf` checks the file, serving the modules beside it and the standard library,
 //! and prints its givens and its definitions, each with its type. `nf run file.nf`, or
 //! `nf file.nf`, checks it and runs it when the check finds nothing: it prints the file's
-//! `main`. `nf fmt file.nf ...` formats the files in place. A file that does not parse or does
+//! `main`; `nf run --check-native file.nf` also fails where a native function does not keep its
+//! `native def`. `nf fmt file.nf ...` formats the files in place. A file that does not parse or does
 //! not check ends the command with an error, and so does running a file with givens, which no
 //! values can be supplied for yet.
 
@@ -27,9 +28,12 @@ fn main() -> ExitCode {
     let done = match arguments.split_first() {
         Some((command, paths)) if command == FORMAT_COMMAND => format_files(paths),
         Some((command, [path])) if command == CHECK_COMMAND => check_file(Path::new(path)),
-        Some((command, [path])) if command == RUN_COMMAND => run_file(Path::new(path)),
+        Some((command, [path])) if command == RUN_COMMAND => run_file(Path::new(path), false),
+        Some((command, [option, path])) if command == RUN_COMMAND && option == CHECK_NATIVE => {
+            run_file(Path::new(path), true)
+        }
         Some((option, [path])) if option == INSIDE => prompt(Some(path.into())),
-        Some((path, _)) => run_file(Path::new(path)),
+        Some((path, _)) => run_file(Path::new(path), false),
         None => prompt(None),
     };
     match done {
@@ -44,6 +48,8 @@ fn main() -> ExitCode {
 const FORMAT_COMMAND: &str = "fmt";
 const CHECK_COMMAND: &str = "check";
 const RUN_COMMAND: &str = "run";
+/// The option of `run` that checks native functions against their declarations.
+const CHECK_NATIVE: &str = "--check-native";
 
 /// Formats each file at `paths` in place; one that does not parse is left as it is, its errors
 /// printed.
@@ -69,11 +75,15 @@ fn format_files(paths: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 /// The file at `path` parsed, with the host serving the modules beside it and the standard
-/// library; its errors printed when it does not parse.
-fn parsed_file(path: &Path) -> Result<(String, Parsed), Box<dyn Error>> {
+/// library, its native functions checked when `checks_natives`; its errors printed when it
+/// does not parse.
+fn parsed_file(path: &Path, checks_natives: bool) -> Result<(String, Parsed), Box<dyn Error>> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let host = Host::new().with_std();
+    let host = match checks_natives {
+        true => Host::new().with_std().checking_natives(),
+        false => Host::new().with_std(),
+    };
     host.serve_beside(path);
     match parse_file(&source, &core_environment(), &host) {
         Ok(parsed) => Ok((source, parsed)),
@@ -86,7 +96,7 @@ fn parsed_file(path: &Path) -> Result<(String, Parsed), Box<dyn Error>> {
 
 /// Checks the file at `path` and prints its givens, then its definitions, each with its type.
 fn check_file(path: &Path) -> Result<(), Box<dyn Error>> {
-    let (source, parsed) = parsed_file(path)?;
+    let (source, parsed) = parsed_file(path, false)?;
     let Some((checked, seen)) = checked(&named(path), &source, &parsed) else {
         return Err(format!("{} does not check", path.display()).into());
     };
@@ -99,8 +109,8 @@ fn check_file(path: &Path) -> Result<(), Box<dyn Error>> {
 
 /// Checks the file at `path`, and runs it when the check finds nothing: prints its `main`, and
 /// says when it has none. A file with givens is not run: no values can be supplied yet.
-fn run_file(path: &Path) -> Result<(), Box<dyn Error>> {
-    let (source, parsed) = parsed_file(path)?;
+fn run_file(path: &Path, checks_natives: bool) -> Result<(), Box<dyn Error>> {
+    let (source, parsed) = parsed_file(path, checks_natives)?;
     let Some((_, seen)) = checked(&named(path), &source, &parsed) else {
         return Err(format!("{} does not check", path.display()).into());
     };

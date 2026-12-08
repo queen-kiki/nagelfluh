@@ -35,4 +35,8 @@ pub enum DataError {
     ManyOfTuples,
     #[error("more than {limit} states to decide `within`")]
     TooManyStates { limit: usize },
+    /// An operation of a host that does not keep what its host declares of it, found where the
+    /// host checks it.
+    #[error("{operation} {broken}")]
+    Broken { operation: String, broken: String },
 }

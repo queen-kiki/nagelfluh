@@ -492,7 +492,8 @@ fn nested_parameters_are_read_once() {
 fn a_misplaced_statement_and_a_wrong_qualifier_are_named() {
     let cases = [
         ("private given x :: Atom*;", "given cannot be private"),
-        ("native def a :: Atom* = #a;", "def cannot be native"),
+        ("native def a :: Atom* = #a;", "a native def has no value"),
+        ("def a :: Atom*;", "only a native def has no value"),
         (
             "def r :: Atom* = (b: #b);\nprivate use r.b;",
             "use cannot be private",

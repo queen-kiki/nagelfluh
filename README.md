@@ -179,7 +179,7 @@ eighty lines and shows what to do with them.
 
 | you write | it is |
 |---|---|
-| `#tea` | a name; any word after `#` |
+| `#tea`, `#42` | a name; any word or number after `#` |
 | `()`, `!` | the empty tuple; nothing at all |
 | `a \| b`, `a & b` | either; what both are |
 | `a, b` | each of `a` followed by each of `b`. Tuples are flat: `(#a, #b), #c` is `#a, #b, #c` |
@@ -200,6 +200,7 @@ eighty lines and shows what to do with them.
 | `fold f a` | every box in `a`, innermost first, replaced by what `f` makes of it |
 | `let x = e; body` | a definition inside a term |
 | `def x :: T = e;` | a definition of a file, with its type: `e` is tested against it and then restricted to it, so `def f :: Fruit -> Any` takes fruit only; `private def` keeps it out of the file's record |
+| `native def x :: T;` | a definition the host makes: the member `x` of the native module named like the file. The check goes by `T` |
 | `given x :: T;` | the rest of the file is a function of `x` |
 | `mod m;`, `native mod m;` | the file `m` beside this one, or of the standard library; its native side |
 | `use a.b;`, `use e.*;` | `b` in scope as `a.b`; every label of the record `e` in scope |
@@ -240,7 +241,8 @@ Things that surprise people:
 - A function takes one value. A tuple of functions gives each the whole value. A record with
   a part that is `!` is `!`.
 - There are no numbers and no texts: a leaf is a name. Counting is done with chains of boxes,
-  `NatTree`, which `fold` walks.
+  `NatTree`, which `fold` walks. The module `tiny_std` has some, made by the host and spelled
+  with names: `int_add (int #40) (int #2)`, `float #1.5`, `text #hello`.
 - A file with givens is a record that ends in a function: `given x :: T;` makes the rest of the
   file a function of `x`, and applying the file to a value gives the record of the rest. The
   definitions before a given are in scope in its type.
@@ -256,6 +258,7 @@ Things that surprise people:
 cargo test                                      # everything
 cargo test -p nagelfluh-core                    # the core alone
 cargo run --bin nf -- run examples/hello_world.nf   # nf without installing it
+cargo run --bin nf -- run --check-native file.nf    # natives checked against their native defs
 cd model && lake build                          # the Lean proofs
 ```
 
@@ -263,8 +266,8 @@ cd model && lake build                          # the Lean proofs
 model/         the Lean core and SPEC.md, written from it
 core/          the core in Rust, nagelfluh-core: data, values, programs, running, checking
 src/parse/     text to programs and back; the formatter
-src/modules/   counting and universes, as operations the core is given
-src/native.rs  a module written in Rust, and its key
+src/modules/   counting, and tiny_std's native side
+src/native/    a module written in Rust: its members, its functions on data, its key
 src/host.rs    where a `mod` finds its module, and the cache
 src/editor/    a checked file as the language server wants it
 src/language/  the language server
@@ -272,7 +275,7 @@ src/session/   a host, a loaded file and the items typed after it, as one file; 
 src/watch.rs   which of some files changed on disk
 src/repl/      the prompt in a terminal, on a session
 src/bin/       nf, nf-lsp
-modules/       the standard library, in nagelfluh: std.nf, prelude.nf
+modules/       the standard library, in nagelfluh: std.nf, prelude.nf, tiny_std.nf
 editors/nvim/  the Neovim side
 tests/         one target per file
 ```
@@ -283,8 +286,31 @@ loads through the host and the host parses what it serves. `editor` sits on thos
 `language` on `editor`. `session` holds a host and computes; `watch` knows nothing of
 nagelfluh; `repl` puts a session, a watch and the language server's document together.
 
-There are two ways to add to the language without touching the core: an `Operation`, which is a
-function on data written in Rust, and a module, in Rust or as a `.nf` file, handed to a `Host`.
+There are two ways to add to the language without touching the core: a module as a `.nf` file,
+and a native module, written in Rust, both handed to a `Host`. A native module's functions are
+written for one tuple per argument, each argument read from its tuple (`FromData`) and the
+result made data (`IntoData`):
+
+```rust
+NativeModule::new("tiny_std").function("int_add", |a: Int, b: Int| Int(a.0.wrapping_add(b.0)))
+```
+
+The file of the same name declares each function with its type, which is what the check goes
+by and what the function is held to:
+
+```scala
+native def int_add :: Int -> Int -> Int;
+```
+
+Applied to alternatives, the function is applied to each and the results are joined; applied to
+more than it can list, such as a type, it gives the declared result type. A function no file
+declares, and a declaration no function answers, are errors when the module loads.
+`nf run --check-native` fails where a function gives something outside its declared result
+type, or nothing, for an argument its type takes. `src/modules/tiny_std.rs` is the example.
+A function reads a `Name`, a `Tuple` as it is (a type given as an argument too), or a type of
+its module's own. Where one tuple at a time is too coarse, such as a function given a type that
+should give more than its declared result type, a module offers an `Operation` on whole sets
+instead, `.operation("view", 2, op)`, declared the same way and given the bound first.
 
 Every source file opens with what it is for and what it must not know, so start there. The
 house style is [.claude/rules/style-rust.md](.claude/rules/style-rust.md).

@@ -165,7 +165,7 @@ fn as_needed(ast: Ast, part: bool) -> Ast {
                 } => Binding::Def {
                     name,
                     type_of,
-                    value: needed(value),
+                    value: value.map(needed),
                 },
                 Binding::Let {
                     name,
@@ -408,8 +408,17 @@ impl<'s> Printer<'s> {
             Binding::Def {
                 name,
                 type_of,
-                value,
+                value: Some(value),
             } => self.defined("def", qualifier, name, Some(type_of), value),
+            Binding::Def {
+                name,
+                type_of,
+                value: None,
+            } => {
+                let type_of = self.term(&type_of.ast, At::new(SUM, true));
+                let head = format!("{qualifier}native def {} :: ", name.name);
+                cat([text(head), type_of, text(";")])
+            }
             Binding::Let {
                 name,
                 type_of,

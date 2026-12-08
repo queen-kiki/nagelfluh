@@ -38,6 +38,10 @@ name = "keys"
 path = "tests/keys.rs"
 
 [[test]]
+name = "natives"
+path = "tests/natives.rs"
+
+[[test]]
 name = "session"
 path = "tests/session.rs"
 
