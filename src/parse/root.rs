@@ -7,7 +7,7 @@
 //! A file with a term after it, as a prompt asks it, ends in that term in place of its last
 //! record. Knows the syntax tree; nothing of programs.
 
-use super::grammar::{Ast, Qualifier, Span, Statement, StatementKind, definitions};
+use super::grammar::{Ast, Binding, Qualifier, Span, Statement, StatementKind, definitions};
 
 /// A given: its name, and where the name is written.
 #[derive(Debug, Clone)]
@@ -38,26 +38,27 @@ fn level<'s>(
     let mut statements = Vec::new();
     let mut entries: Vec<(&'s str, Span)> = Vec::new();
     while let Some(statement) = rest.next() {
-        if statement.kind == StatementKind::Given {
-            let type_of = *statement.type_of.expect("a given has a type");
+        if let Binding::Given { name, type_of } = statement.binding {
             givens.push(Given {
-                label: statement.name,
-                span: statement.span.clone(),
+                label: name.name,
+                span: name.span,
             });
             let function = Ast::Lambda {
-                parameter: statement.name,
-                domain: Some(Box::new(type_of)),
+                parameter: name.name,
+                domain: Some(Box::new(type_of.ast)),
                 body: Box::new(level(rest, result, givens)),
                 span: statement.whole.clone(),
-                domain_span: Some(statement.value_span.clone()),
+                domain_span: Some(type_of.span),
                 body_span: statement.whole.end..statement.whole.end,
             };
             return definitions(statements, record(entries, Some(function)));
         }
-        let declared = matches!(statement.kind, StatementKind::Def | StatementKind::Mod);
+        let declared = matches!(statement.kind(), StatementKind::Def | StatementKind::Mod);
         let public = statement.qualifier == Qualifier::Public;
-        if declared && public && !entries.iter().any(|(name, _)| *name == statement.name) {
-            entries.push((statement.name, statement.span.clone()));
+        if let Some(name) = statement.name().filter(|_| declared && public)
+            && !entries.iter().any(|(entry, _)| *entry == name.name)
+        {
+            entries.push((name.name, name.span.clone()));
         }
         statements.push(statement);
     }

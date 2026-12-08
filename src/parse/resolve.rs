@@ -22,7 +22,7 @@ use crate::host::{Host, ModuleError};
 
 use super::{
     ANY, Environment, SyntaxError, core_type,
-    grammar::{Ast, Span, Statement, StatementKind},
+    grammar::{Ast, Binding, Span, Spanned, Statement},
     key, record,
     scope::{Known, Scope, Scopes},
     warnings::{Warning, WarningKind},
@@ -156,7 +156,6 @@ impl<'a, 's> Resolver<'a> {
                 let name = Written(Arc::from(*name));
                 self.at(span, Program::Recursive { name, description })
             }
-            Ast::Module(name, span, native) => self.module(name, span, *native).0,
             Ast::Lambda { .. } => self.lambda(ast),
             Ast::Arrow { .. } => self.arrow(ast),
             Ast::Apply(function, argument, span) => self.application(function, argument, span),
@@ -195,31 +194,46 @@ impl<'a, 's> Resolver<'a> {
 
     /// `statement` in front of `body`: what it binds in scope over `body`.
     fn statement(&mut self, statement: &'a Statement<'s>, body: &'a Ast<'s>) -> Program {
-        let (value, known) = match statement.kind {
-            StatementKind::UseAll => return self.use_all(statement, body),
-            StatementKind::Mod => {
-                let (program, value) = match &statement.value {
-                    Ast::Module(name, span, native) => self.module(name, span, *native),
-                    other => (self.resolve(other), None),
-                };
-                (program, value.map_or(Known::Nothing, Known::Value))
+        let (name, value, known) = match &statement.binding {
+            Binding::UseAll { record } => return self.use_all(record, body),
+            Binding::Mod { name, native } => {
+                let (program, value) = self.module(name.name, &name.span, *native);
+                (name, program, value.map_or(Known::Nothing, Known::Value))
             }
-            StatementKind::Use => {
-                let program = self.resolve(&statement.value);
-                (program.clone(), Known::Program(program))
+            Binding::Use { name, path } => {
+                let program = self.resolve(&path.ast);
+                (name, program.clone(), Known::Program(program))
             }
-            StatementKind::Def | StatementKind::Let | StatementKind::Given => {
-                let program = self.defined(statement);
-                (program.clone(), Known::Program(program))
+            Binding::Def {
+                name,
+                type_of,
+                value,
+            } => {
+                let program = self.defined(Some(type_of), value);
+                (name, program.clone(), Known::Program(program))
+            }
+            Binding::Let {
+                name,
+                type_of,
+                value,
+            } => {
+                let program = self.defined(type_of.as_ref(), value);
+                (name, program.clone(), Known::Program(program))
+            }
+            // A given of a file is a parameter of the rest of it (`root.rs`); one written in a
+            // term, which the grammar has named an error, stands for nothing.
+            Binding::Given { name, type_of } => {
+                let program = self.at(&type_of.span, Program::Constant(Data::nothing()));
+                (name, program.clone(), Known::Program(program))
             }
         };
         let place = match &value {
             Program::At(place, _) => Some(place.0),
             _ => None,
         };
-        let body = Arc::new(self.under_known(statement.name, place, known, body));
+        let body = Arc::new(self.under_known(name.name, place, known, body));
         Program::Define {
-            name: Written(statement.name.into()),
+            name: Written(name.name.into()),
             value: Arc::new(value),
             body,
         }
@@ -228,35 +242,35 @@ impl<'a, 's> Resolver<'a> {
     /// The value of a `def` or a `let`, at its place; with a type, tested against it, what does not
     /// fit dropped and found, and then restricted to it: a function is the function on the
     /// domain its type gives [14.12], data stays as it is. `e :: T` in a term only tests.
-    fn defined(&mut self, statement: &'a Statement<'s>) -> Program {
-        let Some(type_of) = &statement.type_of else {
-            return self.placed(&statement.value, &statement.value_span);
+    fn defined(&mut self, type_of: Option<&'a Spanned<'s>>, value: &'a Spanned<'s>) -> Program {
+        let Some(type_of) = type_of else {
+            return self.placed(&value.ast, &value.span);
         };
-        let to = Arc::new(moved(-1, self.resolve(type_of)));
+        let to = Arc::new(moved(-1, self.resolve(&type_of.ast)));
         let fit = Program::Fit {
-            value: self.arc(&statement.value),
+            value: self.arc(&value.ast),
             to: to.clone(),
         };
         let restricted = Program::Meet(Arc::new(fit), to);
-        self.at(&statement.value_span, restricted)
+        self.at(&value.span, restricted)
     }
 
     /// `use e.*` in front of `body`: every label every value of `e` has, bound to what `e` holds
     /// under it. The labels must be known where the `use` is written.
-    fn use_all(&mut self, statement: &'a Statement<'s>, body: &'a Ast<'s>) -> Program {
-        let record = self.resolve(&statement.value);
+    fn use_all(&mut self, record: &'a Spanned<'s>, body: &'a Ast<'s>) -> Program {
+        let span = &record.span;
+        let record = self.resolve(&record.ast);
         let depth = self.scope.depth();
         let Some(known) = self.static_value(&record, depth) else {
-            self.errors.push(SyntaxError::UnknownLabels {
-                span: statement.value_span.clone(),
-            });
+            self.errors
+                .push(SyntaxError::UnknownLabels { span: span.clone() });
             return self.resolve(body);
         };
         let (labels, left_out) = record::labels_every_value_has(&known);
         if !left_out.is_empty() {
             self.warnings.push(Warning {
                 kind: WarningKind::UseLeavesOut(left_out),
-                span: statement.value_span.clone(),
+                span: span.clone(),
             });
         }
         let fields: Vec<(String, Value)> = labels

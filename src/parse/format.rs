@@ -2,7 +2,7 @@
 //! (`layout.rs`). Precedence decides the parentheses, except that a tuple keeps its own; the
 //! heads of a curried function stay on one line, their domains whole; a statement that does not
 //! fit puts its value on the next line, unless the value is a function or opens a bracket.
-//! Numbers keep their spelling, texts are written with the four escapes, `->` stays `->`.
+//! `->` stays `->`.
 //!
 //! Comments are kept where they stand between statements, between the parts of a tuple or a
 //! sum, and at the end of such a line; a statement with a comment anywhere else is kept as it
@@ -14,7 +14,10 @@ use chumsky::Parser;
 
 use super::{
     SyntaxError,
-    grammar::{self, Ast, File, Level, Qualifier, Statement, StatementKind},
+    grammar::{
+        self, Ast, Binding, File, Level, Named, Qualifier, Spanned, Statement,
+        tightness::{APP, ARROW, ELEMENT, MEET, PRIMARY, PROJ, SUM, TOP, TUPLE},
+    },
     input,
     layout::{Doc, cat, flat, group, nest, render, text},
     lex::{Token, with_comments},
@@ -87,12 +90,7 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         parts.into_iter().map(|p| as_needed(p, part)).collect()
     }
     nagelfluh_core::deep(|| match ast {
-        Ast::Name(..)
-        | Ast::Levelled(..)
-        | Ast::Base(..)
-        | Ast::Bare(..)
-        | Ast::Key(..)
-        | Ast::Module(..) => ast,
+        Ast::Name(..) | Ast::Levelled(..) | Ast::Base(..) | Ast::Bare(..) | Ast::Key(..) => ast,
         Ast::Unbox(a, span) => Ast::Unbox(inside(a), span),
         Ast::Fold(f, a, span) => Ast::Fold(inside(f), inside(a), span),
         Ast::Ascribed(a, t, span, at) => Ast::Ascribed(inside(a), inside(t), span, at),
@@ -154,8 +152,32 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         Ast::Sum(parts, span) => Ast::Sum(each(parts, true), span),
         Ast::Meet(parts, span) => Ast::Meet(each(parts, true), span),
         Ast::Define(statement, body) => {
+            let needed = |value: Spanned<'s>| Spanned {
+                ast: as_needed(value.ast, false),
+                span: value.span,
+            };
             let mut statement = *statement;
-            statement.value = as_needed(statement.value, false);
+            statement.binding = match statement.binding {
+                Binding::Def {
+                    name,
+                    type_of,
+                    value,
+                } => Binding::Def {
+                    name,
+                    type_of,
+                    value: needed(value),
+                },
+                Binding::Let {
+                    name,
+                    type_of,
+                    value,
+                } => Binding::Let {
+                    name,
+                    type_of,
+                    value: needed(value),
+                },
+                binding => binding,
+            };
             Ast::Define(Box::new(statement), inside(body))
         }
     })
@@ -169,17 +191,6 @@ pub(super) fn written(ast: &Ast, width: usize) -> String {
     let doc = printer.body(ast, At::TOP);
     render(&doc, width)
 }
-
-/// How loosely a construct binds, loosest first, as in the grammar.
-const TOP: u8 = 0;
-const SUM: u8 = 1;
-const MEET: u8 = 2;
-const TUPLE: u8 = 3;
-const ELEMENT: u8 = 4;
-const ARROW: u8 = 5;
-const APP: u8 = 6;
-const PROJ: u8 = 7;
-const PRIMARY: u8 = 8;
 
 /// Where a term is written: the loosest construct it may be without parentheses, and whether
 /// nothing of its own level follows it, which a function, whose body reaches to the right as
@@ -377,44 +388,33 @@ impl<'s> Printer<'s> {
             Qualifier::Public => "",
             Qualifier::Private => "private ",
         };
-        let doc = match statement.kind {
-            StatementKind::Mod => {
-                let native = matches!(statement.value, Ast::Module(_, _, true));
-                let native = if native { "native " } else { "" };
-                text(format!("{qualifier}{native}mod {};", statement.name))
+        let doc = match &statement.binding {
+            Binding::Mod { name, native } => {
+                let native = if *native { "native " } else { "" };
+                text(format!("{qualifier}{native}mod {};", name.name))
             }
-            StatementKind::Use => {
-                let path = self.term(&statement.value, At::new(PROJ, false));
+            Binding::Use { path, .. } => {
+                let path = self.term(&path.ast, At::new(PROJ, false));
                 cat([text("use "), path, text(";")])
             }
-            StatementKind::UseAll => {
-                let record = self.term(&statement.value, At::new(PROJ, false));
+            Binding::UseAll { record } => {
+                let record = self.term(&record.ast, At::new(PROJ, false));
                 cat([text("use "), record, text(".*;")])
             }
-            StatementKind::Given => {
-                let type_of = statement.type_of.as_deref().expect("a given has a type");
-                let type_of = self.term(type_of, At::new(SUM, true));
-                cat([
-                    text(format!("given {} :: ", statement.name)),
-                    type_of,
-                    text(";"),
-                ])
+            Binding::Given { name, type_of } => {
+                let type_of = self.term(&type_of.ast, At::new(SUM, true));
+                cat([text(format!("given {} :: ", name.name)), type_of, text(";")])
             }
-            StatementKind::Def | StatementKind::Let => {
-                let keyword = match statement.kind {
-                    StatementKind::Def => "def",
-                    _ => "let",
-                };
-                let head = match statement.type_of.as_deref() {
-                    None => text(format!("{qualifier}{keyword} {} =", statement.name)),
-                    Some(type_of) => {
-                        let type_of = flat(self.term(type_of, At::new(SUM, true)));
-                        let start = format!("{qualifier}{keyword} {} :: ", statement.name);
-                        cat([text(start), type_of, text(" =")])
-                    }
-                };
-                self.bound(head, &statement.value, ";")
-            }
+            Binding::Def {
+                name,
+                type_of,
+                value,
+            } => self.defined("def", qualifier, name, Some(type_of), value),
+            Binding::Let {
+                name,
+                type_of,
+                value,
+            } => self.defined("let", qualifier, name, type_of.as_ref(), value),
         };
         let end = statement.whole.end;
         let unplaced = self.comments.get(self.next).is_some_and(|c| c.start < end);
@@ -442,6 +442,27 @@ impl<'s> Printer<'s> {
                 _ => vec![Doc::Hard, line],
             }
         }))
+    }
+
+    /// `def` or `let`, by `keyword`: its head, then its value.
+    fn defined(
+        &mut self,
+        keyword: &str,
+        qualifier: &str,
+        name: &Named,
+        type_of: Option<&Spanned>,
+        value: &Spanned,
+    ) -> Doc {
+        let name = name.name;
+        let head = match type_of {
+            None => text(format!("{qualifier}{keyword} {name} =")),
+            Some(type_of) => {
+                let type_of = flat(self.term(&type_of.ast, At::new(SUM, true)));
+                let start = format!("{qualifier}{keyword} {name} :: ");
+                cat([text(start), type_of, text(" =")])
+            }
+        };
+        self.bound(head, &value.ast, ";")
     }
 
     /// `head value end`: the value on the line of the head when it is a function or opens a
@@ -516,7 +537,6 @@ impl<'s> Printer<'s> {
             Ast::Fold(function, of, _) => self.former("fold", &[function, of], at),
             Ast::Ascribed(value, type_of, ..) => self.ascription(value, type_of, at),
             Ast::Many(of, _) => cat([self.term(of, At::new(PROJ, false)), text("*")]),
-            Ast::Module(name, _, _) => text(*name),
             Ast::Boxed(inside, _) => self.boxed(inside),
             Ast::Lift(inside, _) => self.former("lift", &[inside], at),
             Ast::Lower(inside, _) => self.former("lower", &[inside], at),

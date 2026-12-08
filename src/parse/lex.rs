@@ -98,17 +98,19 @@ pub enum Token<'s> {
     Error(&'s str),
 }
 
-impl Display for Token<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+/// Every keyword as written: a word the language gives a meaning of its own, which is never a
+/// name. The `#[token]`s above spell them, since logos takes only literals there;
+/// `every_keyword_is_one_token` holds the two together.
+pub const KEYWORDS: &[&str] = &[
+    "def", "let", "given", "mod", "use", "native", "private", "lift", "lower", "unbox", "fold",
+    "key", "Atom", "Univ", "μ", "mu",
+];
+
+impl<'s> Token<'s> {
+    /// The keyword this token is, as written.
+    pub fn keyword(&self) -> Option<&'s str> {
         let fixed = match self {
-            Token::Number(n)
-            | Token::Name(n)
-            | Token::Comment(n)
-            | Token::Base(n)
-            | Token::Mu(n)
-            | Token::Error(n) => {
-                return f.write_str(n);
-            }
+            Token::Base(written) | Token::Mu(written) => return Some(written),
             Token::Unbox => "unbox",
             Token::Fold => "fold",
             Token::Key => "key",
@@ -121,6 +123,29 @@ impl Display for Token<'_> {
             Token::Use => "use",
             Token::Native => "native",
             Token::Private => "private",
+            _ => return None,
+        };
+        Some(fixed)
+    }
+}
+
+impl Display for Token<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let written = match self {
+            Token::Number(n) | Token::Name(n) | Token::Comment(n) | Token::Error(n) => n,
+            token => token
+                .keyword()
+                .or_else(|| token.sign())
+                .expect("a token not kept as written is a keyword or a sign"),
+        };
+        f.write_str(written)
+    }
+}
+
+impl Token<'_> {
+    /// The sign this token is: a mark that is no word.
+    fn sign(&self) -> Option<&'static str> {
+        let sign = match self {
             Token::Hash => "#",
             Token::Bang => "!",
             Token::At => "@",
@@ -141,8 +166,9 @@ impl Display for Token<'_> {
             Token::CloseBrace => "}",
             Token::OpenBracket => "[",
             Token::CloseBracket => "]",
+            _ => return None,
         };
-        f.write_str(fixed)
+        Some(sign)
     }
 }
 
@@ -157,4 +183,20 @@ pub fn with_comments(source: &str) -> impl Iterator<Item = (Token<'_>, std::ops:
     Token::lexer(source)
         .spanned()
         .map(|(token, span)| (token.unwrap_or(Token::Error(&source[span.clone()])), span))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_keyword_is_one_token() {
+        for keyword in KEYWORDS {
+            let lexed: Vec<_> = tokens(keyword).map(|(token, _)| token).collect();
+            assert!(
+                matches!(lexed.as_slice(), [token] if token.keyword() == Some(keyword)),
+                "{keyword}: {lexed:?}"
+            );
+        }
+    }
 }

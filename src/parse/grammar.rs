@@ -57,8 +57,27 @@ use super::lex::Token;
 
 pub type Span = Range<usize>;
 
-/// The level a name, a number or a text is written on.
+/// The level a name is written on.
 pub type Level = i64;
+
+/// How loosely each construct binds, loosest first: the rules of the table above from `term`
+/// down to `primary`. The formatter writes brackets by them.
+pub(super) mod tightness {
+    /// `e :: T` and statements.
+    pub const TOP: u8 = 0;
+    pub const SUM: u8 = 1;
+    pub const MEET: u8 = 2;
+    pub const TUPLE: u8 = 3;
+    /// `l: e`
+    pub const ELEMENT: u8 = 4;
+    /// `A -> B`, and what reaches as far: a function, a `μ`.
+    pub const ARROW: u8 = 5;
+    /// An application and the formers written in front of their operands.
+    pub const APP: u8 = 6;
+    /// `.l`, `.i` and `*`.
+    pub const PROJ: u8 = 7;
+    pub const PRIMARY: u8 = 8;
+}
 
 pub type Extra<'t, 's> = extra::Err<Rich<'t, Token<'s>, SimpleSpan>>;
 
@@ -71,7 +90,7 @@ pub enum Qualifier {
     Private,
 }
 
-/// What a statement is. Closed: the items of a file and the locals of a term.
+/// What kind of statement one is, without what it binds: what an outline and a prompt tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatementKind {
     /// `def name :: T = value`, at the top of a file.
@@ -88,19 +107,101 @@ pub enum StatementKind {
     UseAll,
 }
 
-/// One statement: what it binds and where. `span` is the bound name's (of `use e.*`, `e`'s),
-/// `value_span` the value's (of a `given`, its type's), `whole` the statement's to its
-/// semicolon. The value of a `mod` is `Ast::Module`; of a `given`, nothing.
+/// One statement: what it binds, how it is qualified, and where it is written, to its
+/// semicolon.
 #[derive(Debug, Clone)]
 pub struct Statement<'s> {
-    pub kind: StatementKind,
+    pub binding: Binding<'s>,
+    pub qualifier: Qualifier,
+    pub whole: Span,
+}
+
+/// What a statement binds, and to what. Closed: the items of a file and the locals of a term.
+#[derive(Debug, Clone)]
+pub enum Binding<'s> {
+    /// `def name :: T = value`, at the top of a file.
+    Def {
+        name: Named<'s>,
+        type_of: Spanned<'s>,
+        value: Spanned<'s>,
+    },
+    /// `let name = value`, or `let name :: T = value`, in a term.
+    Let {
+        name: Named<'s>,
+        type_of: Option<Spanned<'s>>,
+        value: Spanned<'s>,
+    },
+    /// `given name :: T`: the rest of the file is a function of it.
+    Given {
+        name: Named<'s>,
+        type_of: Spanned<'s>,
+    },
+    /// `mod name`, or `native mod name`: the root of the file named so, or its native side,
+    /// whatever file is served under the name.
+    Mod { name: Named<'s>, native: bool },
+    /// `use a.b`: binds `b` to `a.b`.
+    Use { name: Named<'s>, path: Spanned<'s> },
+    /// `use e.*`: binds every label of the record `e`.
+    UseAll { record: Spanned<'s> },
+}
+
+/// A name and where it is written.
+#[derive(Debug, Clone)]
+pub struct Named<'s> {
     pub name: &'s str,
     pub span: Span,
-    pub type_of: Option<Box<Ast<'s>>>,
-    pub value: Ast<'s>,
-    pub value_span: Span,
-    pub whole: Span,
-    pub qualifier: Qualifier,
+}
+
+/// A term and where it is written, from its first token, a bracket too.
+#[derive(Debug, Clone)]
+pub struct Spanned<'s> {
+    pub ast: Ast<'s>,
+    pub span: Span,
+}
+
+impl<'s> Statement<'s> {
+    pub fn kind(&self) -> StatementKind {
+        match self.binding {
+            Binding::Def { .. } => StatementKind::Def,
+            Binding::Let { .. } => StatementKind::Let,
+            Binding::Given { .. } => StatementKind::Given,
+            Binding::Mod { .. } => StatementKind::Mod,
+            Binding::Use { .. } => StatementKind::Use,
+            Binding::UseAll { .. } => StatementKind::UseAll,
+        }
+    }
+
+    /// The name the statement binds; `use e.*` binds the labels of `e`, which it does not name.
+    pub fn name(&self) -> Option<&Named<'s>> {
+        match &self.binding {
+            Binding::Def { name, .. }
+            | Binding::Let { name, .. }
+            | Binding::Given { name, .. }
+            | Binding::Mod { name, .. }
+            | Binding::Use { name, .. } => Some(name),
+            Binding::UseAll { .. } => None,
+        }
+    }
+
+    /// The type written for the name.
+    pub fn type_of(&self) -> Option<&Spanned<'s>> {
+        match &self.binding {
+            Binding::Def { type_of, .. } | Binding::Given { type_of, .. } => Some(type_of),
+            Binding::Let { type_of, .. } => type_of.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The term the statement binds its name, or the labels of `use e.*`, to as written: a
+    /// value, a path or a record. A `mod` and a `given` have none.
+    pub fn value(&self) -> Option<&Spanned<'s>> {
+        match &self.binding {
+            Binding::Def { value, .. } | Binding::Let { value, .. } => Some(value),
+            Binding::Use { path, .. } => Some(path),
+            Binding::UseAll { record } => Some(record),
+            Binding::Given { .. } | Binding::Mod { .. } => None,
+        }
+    }
 }
 
 /// `#![name]` of the file, or `#[name]` of the item after it.
@@ -148,9 +249,6 @@ pub enum Ast<'s> {
     Lower(Box<Ast<'s>>, Span),
     /// `μ name. body`
     Mu(&'s str, Box<Ast<'s>>, Span),
-    /// The root of the file named so, from `mod name;`; the span is the name's. Of
-    /// `native mod name;` the module's native side, whatever file is served under the name.
-    Module(&'s str, Span, bool),
     /// `x => body` or `(x :: D) => body`: `domain_span` where `D` is written, `body_span` where
     /// the body is, from its first token, a bracket too.
     Lambda {
@@ -208,7 +306,6 @@ impl Ast<'_> {
             | Ast::Lift(_, span)
             | Ast::Lower(_, span)
             | Ast::Mu(_, _, span)
-            | Ast::Module(_, span, _)
             | Ast::Lambda { span, .. }
             | Ast::Arrow { span, .. }
             | Ast::Apply(_, _, span)
@@ -377,20 +474,7 @@ where
         .map(Option::unwrap_or_default);
     let word = select! {
         Token::Name(n) => n,
-        Token::Base(n) => n,
-        Token::Mu(n) => n,
-        Token::Unbox => "unbox",
-        Token::Fold => "fold",
-        Token::Key => "key",
-        Token::Lift => "lift",
-        Token::Lower => "lower",
-        Token::Given => "given",
-        Token::Def => "def",
-        Token::Let => "let",
-        Token::Mod => "mod",
-        Token::Use => "use",
-        Token::Native => "native",
-        Token::Private => "private",
+        token if token.keyword().is_some() => token.keyword().expect("the guard has it"),
     }
     .labelled("word");
     let bare = just(Token::Hash)
@@ -622,31 +706,32 @@ where
 {
     let named = select! { Token::Name(n) => n }
         .labelled("name")
-        .map_with(|n, e| (n, span(e)));
-    let type_of = sum.labelled("type").map_with(|t, e| (t, span(e)));
+        .map_with(|name, e| Named {
+            name,
+            span: span(e),
+        });
+    let type_of = sum
+        .labelled("type")
+        .map_with(|ast, e| Spanned { ast, span: span(e) });
     let typed = |keyword: Token<'s>| {
         just(keyword)
             .ignore_then(named)
             .then_ignore(just(Token::DoubleColon))
             .then(type_of.clone())
     };
-    let valued = term.map_with(|t, e| (t, span(e)));
+    let valued = term.map_with(|ast, e| Spanned { ast, span: span(e) });
     let def = typed(Token::Def)
         .then_ignore(just(Token::Assign))
         .then(valued.clone())
         .then_ignore(just(Token::Semicolon))
-        .map_with(
-            |(((name, at), (type_of, _)), (value, value_span)), e| Statement {
-                kind: StatementKind::Def,
+        .map_with(|((name, type_of), value), e| {
+            let binding = Binding::Def {
                 name,
-                span: at,
-                type_of: Some(Box::new(type_of)),
+                type_of,
                 value,
-                value_span,
-                whole: span(e),
-                qualifier: Qualifier::Public,
-            },
-        )
+            };
+            statement(binding, span(e))
+        })
         .boxed();
     let local_let = just(Token::Let)
         .ignore_then(named)
@@ -658,73 +743,44 @@ where
         .then_ignore(just(Token::Assign))
         .then(valued)
         .then_ignore(just(Token::Semicolon))
-        .map_with(
-            |(((name, at), type_of), (value, value_span)), e| Statement {
-                kind: StatementKind::Let,
+        .map_with(|((name, type_of), value), e| {
+            let binding = Binding::Let {
                 name,
-                span: at,
-                type_of: type_of.map(|(type_of, _)| Box::new(type_of)),
+                type_of,
                 value,
-                value_span,
-                whole: span(e),
-                qualifier: Qualifier::Public,
-            },
-        )
+            };
+            statement(binding, span(e))
+        })
         .boxed();
     let given = typed(Token::Given)
         .then_ignore(just(Token::Semicolon))
-        .map_with(|((name, at), (type_of, type_span)), e| Statement {
-            kind: StatementKind::Given,
-            name,
-            span: at,
-            type_of: Some(Box::new(type_of)),
-            value: Ast::Sum(Vec::new(), type_span.clone()),
-            value_span: type_span,
-            whole: span(e),
-            qualifier: Qualifier::Public,
-        })
+        .map_with(|(name, type_of), e| statement(Binding::Given { name, type_of }, span(e)))
         .boxed();
     let module = just(Token::Mod)
         .ignore_then(named)
         .then_ignore(just(Token::Semicolon))
-        .map_with(|(name, at), e| Statement {
-            kind: StatementKind::Mod,
-            name,
-            span: at.clone(),
-            type_of: None,
-            value: Ast::Module(name, at.clone(), false),
-            value_span: at,
-            whole: span(e),
-            qualifier: Qualifier::Public,
+        .map_with(|name, e| {
+            let native = false;
+            statement(Binding::Mod { name, native }, span(e))
         })
         .boxed();
     let used = just(Token::Use)
-        .ignore_then(proj.map_with(|p: Ast<'s>, e| (p, span(e))))
+        .ignore_then(proj.map_with(|ast, e| Spanned { ast, span: span(e) }))
         .then(just(Token::Dot).then(just(Token::Star)).or_not())
         .then_ignore(just(Token::Semicolon))
-        .map_with(|parts, e| (parts, span(e)))
-        .validate(|(((value, value_span), all), whole), _, emitter| {
-            let statement = |kind, name, at| Statement {
-                kind,
-                name,
-                span: at,
-                type_of: None,
-                value: value.clone(),
-                value_span: value_span.clone(),
-                whole: whole.clone(),
-                qualifier: Qualifier::Public,
-            };
-            match (all, last_name(&value)) {
-                (Some(_), _) => statement(StatementKind::UseAll, "", value_span.clone()),
-                (None, Some((name, at))) => statement(StatementKind::Use, name, at),
+        .validate(|(path, all), e, emitter| {
+            let binding = match (all, last_name(&path.ast)) {
+                (Some(_), _) => Binding::UseAll { record: path },
+                (None, Some(name)) => Binding::Use { name, path },
                 (None, None) => {
                     emitter.emit(Rich::custom(
-                        SimpleSpan::from(whole.clone()),
+                        e.span(),
                         "use a path, or a record followed by .*",
                     ));
-                    statement(StatementKind::UseAll, "", value_span.clone())
+                    Binding::UseAll { record: path }
                 }
-            }
+            };
+            statement(binding, span(e))
         })
         .boxed();
     let qualifiers = choice((just(Token::Private), just(Token::Native)))
@@ -756,6 +812,15 @@ where
     }
 }
 
+/// A statement binding `binding`, written at `whole`, not qualified yet.
+fn statement(binding: Binding<'_>, whole: Span) -> Statement<'_> {
+    Statement {
+        binding,
+        qualifier: Qualifier::Public,
+        whole,
+    }
+}
+
 /// Where a statement is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -770,9 +835,9 @@ fn qualified<'s>(
     mut statement: Statement<'s>,
     place: Place,
 ) -> (Statement<'s>, Vec<(Span, String)>) {
-    let keyword = statement.kind.keyword();
+    let keyword = statement.kind().keyword();
     let at_keyword = statement.whole.start..statement.whole.start + keyword.len();
-    let misplaced = match (place, statement.kind) {
+    let misplaced = match (place, statement.kind()) {
         (Place::File, StatementKind::Let) => Some("let is only in a term".to_owned()),
         (Place::Term, StatementKind::Def | StatementKind::Given) => {
             Some(format!("{keyword} is only at the top of a file"))
@@ -790,7 +855,7 @@ fn qualified<'s>(
             continue;
         }
         seen.push(qualifier.clone());
-        match (&qualifier, place, statement.kind) {
+        match (&qualifier, place, statement.kind()) {
             (Token::Private, Place::Term, _) => {
                 wrong.push((at, "private is only at the top of a file".to_owned()));
             }
@@ -798,7 +863,7 @@ fn qualified<'s>(
                 statement.qualifier = Qualifier::Private;
             }
             (Token::Native, _, StatementKind::Mod) => {
-                if let Ast::Module(_, _, native) = &mut statement.value {
+                if let Binding::Mod { native, .. } = &mut statement.binding {
                     *native = true;
                 }
             }
@@ -811,13 +876,14 @@ fn qualified<'s>(
 impl StatementKind {
     /// The keyword a statement of this kind starts with.
     pub fn keyword(self) -> &'static str {
-        match self {
-            StatementKind::Def => "def",
-            StatementKind::Let => "let",
-            StatementKind::Given => "given",
-            StatementKind::Mod => "mod",
-            StatementKind::Use | StatementKind::UseAll => "use",
-        }
+        let token = match self {
+            StatementKind::Def => Token::Def,
+            StatementKind::Let => Token::Let,
+            StatementKind::Given => Token::Given,
+            StatementKind::Mod => Token::Mod,
+            StatementKind::Use | StatementKind::UseAll => Token::Use,
+        };
+        token.keyword().expect("a statement starts with a keyword")
     }
 }
 
@@ -839,7 +905,7 @@ fn parameter<'s>(ast: Ast<'s>) -> Result<(&'s str, Ast<'s>, Span), Ast<'s>> {
 }
 
 /// The name a path ends in, `b` of `a.b`, and where it is written; `None` for what is no path.
-fn last_name<'s>(path: &Ast<'s>) -> Option<(&'s str, Span)> {
+fn last_name<'s>(path: &Ast<'s>) -> Option<Named<'s>> {
     fn is_path(ast: &Ast) -> bool {
         match ast {
             Ast::Name(..) => true,
@@ -848,10 +914,14 @@ fn last_name<'s>(path: &Ast<'s>) -> Option<(&'s str, Span)> {
         }
     }
     match path {
-        Ast::Name(name, span) => Some((*name, span.clone())),
-        Ast::Get(inside, label, span) if is_path(inside) => {
-            Some((*label, span.end - label.len()..span.end))
-        }
+        Ast::Name(name, span) => Some(Named {
+            name,
+            span: span.clone(),
+        }),
+        Ast::Get(inside, label, span) if is_path(inside) => Some(Named {
+            name: label,
+            span: span.end - label.len()..span.end,
+        }),
         _ => None,
     }
 }

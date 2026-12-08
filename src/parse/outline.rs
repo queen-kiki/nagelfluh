@@ -11,7 +11,7 @@ use chumsky::prelude::*;
 
 use super::{
     SyntaxError,
-    grammar::{self, Ast, Qualifier, Span, Statement, StatementKind},
+    grammar::{self, Ast, Binding, Qualifier, Span, Statement, StatementKind},
     input,
     lex::{self, Token},
     syntax_errors,
@@ -120,13 +120,19 @@ pub fn outline(source: &str) -> Outline {
     };
     let writer = Writer { source };
     for statement in &file.statements {
-        match statement.kind {
+        match statement.kind() {
             StatementKind::Mod | StatementKind::Use | StatementKind::UseAll => {
+                // `use e.*` names no one name: its record stands where the name would.
+                let (name, name_span) = match (statement.name(), statement.value()) {
+                    (Some(named), _) => (named.name.to_owned(), named.span.clone()),
+                    (None, Some(record)) => (String::new(), record.span.clone()),
+                    (None, None) => (String::new(), statement.whole.clone()),
+                };
                 outline.uses.push(OutlineUse {
-                    name: statement.name.to_owned(),
-                    kind: statement.kind,
-                    native: matches!(statement.value, Ast::Module(_, _, true)),
-                    name_span: statement.span.clone(),
+                    name,
+                    kind: statement.kind(),
+                    native: matches!(statement.binding, Binding::Mod { native: true, .. }),
+                    name_span,
                     statement_span: statement.whole.clone(),
                 });
             }
@@ -142,17 +148,30 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    /// A statement as a definition: what a given is is its type; a `mod`, which has no value
+    /// written, reads nothing and calls nothing, at its name.
     fn definition(&self, statement: &Statement) -> OutlineDefinition {
-        let value = match (statement.kind, statement.type_of.as_deref()) {
-            (StatementKind::Given, Some(type_of)) => type_of,
-            _ => &statement.value,
+        let (name, name_span) = match statement.name() {
+            Some(named) => (named.name, named.span.clone()),
+            None => ("", statement.whole.clone()),
+        };
+        let written = match &statement.binding {
+            Binding::Given { type_of, .. } => Some(type_of),
+            _ => statement.value(),
+        };
+        let value = match written {
+            Some(written) => self.value(&written.ast, written.span.clone()),
+            None => self.value(
+                &Ast::Tuple(Vec::new(), false, name_span.clone()),
+                name_span.clone(),
+            ),
         };
         OutlineDefinition {
-            name: statement.name.to_owned(),
-            kind: statement.kind,
-            name_span: statement.span.clone(),
+            name: name.to_owned(),
+            kind: statement.kind(),
+            name_span,
             statement_span: statement.whole.clone(),
-            value: self.value(value, statement.value_span.clone()),
+            value,
             qualifier: statement.qualifier,
         }
     }
@@ -340,12 +359,9 @@ fn argument_form(argument: &Ast) -> ArgumentForm {
 /// The parts of `ast`, each once.
 fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
     match ast {
-        Ast::Name(..)
-        | Ast::Levelled(..)
-        | Ast::Base(..)
-        | Ast::Bare(..)
-        | Ast::Key(..)
-        | Ast::Module(..) => Vec::new(),
+        Ast::Name(..) | Ast::Levelled(..) | Ast::Base(..) | Ast::Bare(..) | Ast::Key(..) => {
+            Vec::new()
+        }
         Ast::Unbox(a, _) | Ast::Many(a, _) => vec![a],
         Ast::Fold(a, b, _) | Ast::Ascribed(a, b, ..) => vec![a, b],
         Ast::Boxed(a, _)
@@ -362,8 +378,8 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         Ast::Apply(a, b, _) => vec![a, b],
         Ast::Tuple(parts, ..) | Ast::Sum(parts, _) | Ast::Meet(parts, _) => parts.iter().collect(),
         Ast::Define(statement, body) => {
-            let type_of = statement.type_of.as_deref().into_iter();
-            type_of.chain([&statement.value, &**body]).collect()
+            let written = statement.type_of().into_iter().chain(statement.value());
+            written.map(|part| &part.ast).chain([&**body]).collect()
         }
     }
 }
@@ -407,11 +423,13 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
         }
         Ast::Mu(name, body, _) => under(name, body, bound, into),
         Ast::Define(statement, body) => {
-            if let Some(type_of) = &statement.type_of {
-                free_names(type_of, bound, into);
+            for written in statement.type_of().into_iter().chain(statement.value()) {
+                free_names(&written.ast, bound, into);
             }
-            free_names(&statement.value, bound, into);
-            under(statement.name, body, bound, into);
+            match statement.name() {
+                Some(named) => under(named.name, body, bound, into),
+                None => free_names(body, bound, into),
+            }
         }
         _ => children(ast)
             .into_iter()
@@ -435,15 +453,15 @@ pub fn uses_of(source: &str, name: &str) -> Vec<Span> {
     let mut found = false;
     for statement in &file.statements {
         if found {
-            if let Some(type_of) = &statement.type_of {
-                reached(type_of, name, &mut uses);
+            for written in statement.type_of().into_iter().chain(statement.value()) {
+                reached(&written.ast, name, &mut uses);
             }
-            reached(&statement.value, name, &mut uses);
-        } else if statement.name == name
-            && matches!(statement.kind, StatementKind::Def | StatementKind::Given)
+        } else if let Some(named) = statement.name()
+            && named.name == name
+            && matches!(statement.kind(), StatementKind::Def | StatementKind::Given)
         {
             found = true;
-            uses.push(statement.span.clone());
+            uses.push(named.span.clone());
         }
     }
     uses

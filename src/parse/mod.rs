@@ -46,7 +46,7 @@ use crate::{
 
 pub use format::{WIDTH, format_file, format_term};
 pub use grammar::{Level, Qualifier, Span, StatementKind};
-pub(crate) use lex::{Token, with_comments};
+pub(crate) use lex::{KEYWORDS, Token, with_comments};
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineParameter,
     OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
@@ -258,7 +258,10 @@ pub fn item_of_line(source: &str) -> Option<(String, StatementKind)> {
         .into_result()
         .ok()?;
     match (file.attributes.as_slice(), file.statements.as_slice()) {
-        ([], [statement]) => Some((statement.name.to_owned(), statement.kind)),
+        ([], [statement]) => {
+            let name = statement.name().map_or("", |named| named.name);
+            Some((name.to_owned(), statement.kind()))
+        }
         _ => None,
     }
 }
@@ -361,28 +364,29 @@ fn file_parsed<'s>(
 
 /// `private mod std; use std.prelude.*;`, written nowhere.
 fn prelude() -> [grammar::Statement<'static>; 2] {
-    use grammar::{Ast, Qualifier, Statement, StatementKind};
+    use grammar::{Ast, Binding, Named, Qualifier, Spanned, Statement};
     let nowhere = 0..0;
-    let module = Statement {
-        kind: StatementKind::Mod,
+    let name = Named {
         name: STD,
         span: nowhere.clone(),
-        type_of: None,
-        value: Ast::Module(STD, nowhere.clone(), false),
-        value_span: nowhere.clone(),
-        whole: nowhere.clone(),
+    };
+    let module = Statement {
+        binding: Binding::Mod {
+            name,
+            native: false,
+        },
         qualifier: Qualifier::Private,
+        whole: nowhere.clone(),
     };
     let std = Box::new(Ast::Name(STD, nowhere.clone()));
-    let used = Statement {
-        kind: StatementKind::UseAll,
-        name: "",
+    let record = Spanned {
+        ast: Ast::Get(std, PRELUDE, nowhere.clone()),
         span: nowhere.clone(),
-        type_of: None,
-        value: Ast::Get(std, PRELUDE, nowhere.clone()),
-        value_span: nowhere.clone(),
-        whole: nowhere,
+    };
+    let used = Statement {
+        binding: Binding::UseAll { record },
         qualifier: Qualifier::Public,
+        whole: nowhere,
     };
     [module, used]
 }

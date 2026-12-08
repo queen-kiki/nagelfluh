@@ -13,8 +13,9 @@ use std::path::Path;
 use crate::editor::{EditorGraph, EditorNode, GIVEN, Preview, editor_graph};
 use crate::host::Host;
 use crate::parse::{
-    BASE_TYPES, MAIN, Outline, OutlineDefinition, OutlineFunction, Severity, Span, StatementKind,
-    Token, WIDTH, core_environment, outline, print_lines, print_type_lines, with_comments,
+    BASE_TYPES, KEYWORDS, MAIN, Outline, OutlineDefinition, OutlineFunction, Severity, Span,
+    StatementKind, Token, WIDTH, core_environment, outline, print_lines, print_type_lines,
+    with_comments,
 };
 
 /// A diagnostic at a byte span.
@@ -113,11 +114,6 @@ pub struct Document {
     /// Parameter names anywhere in the file.
     parameters: BTreeSet<String>,
 }
-
-const KEYWORDS: &[&str] = &[
-    "def", "let", "mod", "use", "native", "given", "lift", "lower", "unbox", "fold", "key", "Univ",
-    "private",
-];
 
 impl Document {
     /// Analyses `text` against the standard modules.
