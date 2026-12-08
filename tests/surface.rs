@@ -533,6 +533,34 @@ fn what_was_expected_is_said_shortly() {
     }
 }
 
+/// Where a closing bracket is expected, the error points at the bracket left open: the one
+/// whose closing bracket, by its indentation, is meant for a bracket around it; else the
+/// innermost one still open.
+#[test]
+fn an_error_points_at_the_bracket_left_open() {
+    let open_at = |source: &str| {
+        let host = Host::new();
+        let (_, errors) = parse_file_recovering(source, &core_environment(), &host);
+        match errors.as_slice() {
+            [
+                SyntaxError::Unexpected {
+                    open: Some(open), ..
+                },
+            ] => {
+                let line = source[..open.span.start].matches('\n').count() + 1;
+                Some((line, open.by_indentation))
+            }
+            _ => None,
+        }
+    };
+    let inner_forgotten = "def d :: Atom* = (\n    a: #a,\n    b: (#b, #c,\n    c: #d\n);";
+    assert_eq!(open_at(inner_forgotten), Some((3, true)));
+    let outer_forgotten = "def d :: Atom* = (\n    a: #a,\n    b: (#b, #c),\n    c: #d\n;";
+    assert_eq!(open_at(outer_forgotten), Some((1, false)));
+    assert_eq!(open_at("def a :: Atom* = (#a, #b;"), Some((1, false)));
+    assert_eq!(open_at("def a :: Atom* = #a\ndef b :: Atom* = #b;"), None);
+}
+
 /// An item that does not parse is skipped to the next item, past the statements of a term.
 #[test]
 fn an_item_that_does_not_parse_is_skipped_to_the_next() {

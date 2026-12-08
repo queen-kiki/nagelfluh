@@ -1,7 +1,8 @@
 //! The surface syntax: source text to a program of the core, its givens and the spans of its
 //! places, and values back to text. logos lexes (`lex.rs`), chumsky parses into an AST
-//! (`grammar.rs`, which holds the grammar), `givens.rs` makes a program with givens a function of
-//! them, `resolve.rs` turns names into de Bruijn indices and the formers of the core, and `key.rs`
+//! (`grammar.rs`, which holds the grammar), `open.rs` finds the bracket left open where a closing
+//! one is expected, `root.rs` makes a file the record of its items and a function of each given,
+//! `resolve.rs` turns names into de Bruijn indices and the formers of the core, and `key.rs`
 //! seals the keys of each scope. `print.rs` writes values so they read back where that is possible;
 //! `supply.rs` runs a parsed program on values or types of its givens; `render.rs` renders errors
 //! and findings with ariadne, the one place that makes text of them; `outline.rs` gives the spans
@@ -14,6 +15,7 @@ mod grammar;
 pub mod key;
 mod layout;
 mod lex;
+mod open;
 mod outline;
 mod print;
 pub mod record;
@@ -47,6 +49,7 @@ use crate::{
 pub use format::{WIDTH, format_file, format_term};
 pub use grammar::{Level, Qualifier, Span, StatementKind};
 pub(crate) use lex::{KEYWORDS, Token, with_comments};
+pub use open::Open;
 pub use outline::{
     Argument, ArgumentForm, Call, Outline, OutlineDefinition, OutlineFunction, OutlineParameter,
     OutlineUse, OutlineValue, names_in, outline, uses_of, written_as,
@@ -168,6 +171,8 @@ pub enum SyntaxError {
         span: Span,
         found: String,
         expected: String,
+        /// Where a closing bracket is expected, the bracket left open (`open.rs`).
+        open: Option<Open>,
     },
     #[error("{message}")]
     Invalid { span: Span, message: String },
@@ -229,7 +234,7 @@ pub fn parse_term(source: &str, environment: &Environment) -> Result<Parsed, Vec
     let ast = grammar::term_grammar()
         .parse(input(source))
         .into_result()
-        .map_err(syntax_errors)?;
+        .map_err(|errors| syntax_errors(source, errors))?;
     resolved(Vec::new(), ast, environment, None)
 }
 
@@ -242,7 +247,7 @@ pub fn parse_native_term(
     let ast = grammar::term_grammar()
         .parse(input(source))
         .into_result()
-        .map_err(syntax_errors)?;
+        .map_err(|errors| syntax_errors(source, errors))?;
     let (parsed, errors) = parsed_sealed(Vec::new(), ast, environment, None, key::native(module));
     match errors.is_empty() {
         true => Ok(parsed),
@@ -275,7 +280,7 @@ pub fn parse_file(
     let file = grammar::file_grammar()
         .parse(input(source))
         .into_result()
-        .map_err(syntax_errors)?;
+        .map_err(|errors| syntax_errors(source, errors))?;
     let (parsed, errors) = file_parsed(file, None, environment, host);
     match errors.is_empty() {
         true => Ok(parsed),
@@ -294,7 +299,7 @@ pub fn parse_file_recovering(
     let (file, errors) = grammar::file_grammar()
         .parse(input(source))
         .into_output_errors();
-    let mut errors = syntax_errors(errors);
+    let mut errors = syntax_errors(source, errors);
     let Some(file) = file else {
         return (None, errors);
     };
@@ -314,7 +319,7 @@ pub fn parse_session(
     let (session, errors) = grammar::session_grammar()
         .parse(input(source))
         .into_output_errors();
-    let mut errors = syntax_errors(errors);
+    let mut errors = syntax_errors(source, errors);
     let Some((file, term)) = session else {
         return (None, errors);
     };
@@ -553,11 +558,15 @@ type Tokens<'s> = chumsky::input::MappedInput<
     Stream<std::vec::IntoIter<(lex::Token<'s>, SimpleSpan)>>,
 >;
 
-fn syntax_errors(errors: Vec<Rich<lex::Token, SimpleSpan>>) -> Vec<SyntaxError> {
-    errors.iter().map(syntax_error).collect()
+/// The grammar's errors in `source`, as syntax errors.
+fn syntax_errors(source: &str, errors: Vec<Rich<lex::Token, SimpleSpan>>) -> Vec<SyntaxError> {
+    errors
+        .iter()
+        .map(|error| syntax_error(source, error))
+        .collect()
 }
 
-fn syntax_error(error: &Rich<lex::Token, SimpleSpan>) -> SyntaxError {
+fn syntax_error(source: &str, error: &Rich<lex::Token, SimpleSpan>) -> SyntaxError {
     let span = error.span().into_range();
     match error.reason() {
         RichReason::Custom(message) => SyntaxError::Invalid {
@@ -573,6 +582,10 @@ fn syntax_error(error: &Rich<lex::Token, SimpleSpan>) -> SyntaxError {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
+            open: expected.iter().find_map(|pattern| match pattern {
+                RichPattern::Token(closer) => open::left_open(source, error.span().start, closer),
+                _ => None,
+            }),
         },
     }
 }

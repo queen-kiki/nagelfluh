@@ -96,7 +96,7 @@ fn words(kind: FindingKind) -> &'static str {
 pub fn render_errors(name: &str, source: &str, errors: &[SyntaxError]) -> String {
     let reports = errors
         .iter()
-        .map(|e| (ReportKind::Error, e.span(), e.to_string()));
+        .map(|e| (ReportKind::Error, e.span(), e.to_string(), also(e)));
     render(name, source, reports)
 }
 
@@ -135,6 +135,7 @@ pub fn render_findings_with(
             kind,
             span,
             message_with(finding.kind, finding.misfit.as_ref(), ran, &names),
+            Vec::new(),
         )
     });
     render(name, source, reports)
@@ -143,22 +144,48 @@ pub fn render_findings_with(
 /// `warnings` of a program parsed from `source`, each where it is, written in what is called
 /// `name`.
 pub fn render_warnings(name: &str, source: &str, warnings: &[Warning]) -> String {
-    let reports = warnings
-        .iter()
-        .map(|warning| (ReportKind::Warning, warning.span.clone(), warning.message()));
+    let reports = warnings.iter().map(|warning| {
+        let span = warning.span.clone();
+        (ReportKind::Warning, span, warning.message(), Vec::new())
+    });
     render(name, source, reports)
 }
 
+/// What an error points at besides where it is: the bracket left open.
+fn also(error: &SyntaxError) -> Vec<(Span, &'static str)> {
+    match error {
+        SyntaxError::Unexpected {
+            open: Some(open), ..
+        } => {
+            let said = match open.by_indentation {
+                false => "not closed",
+                true => "seems not closed",
+            };
+            vec![(open.span.clone(), said)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Each report: what kind, where, what it says, and what else it points at.
 fn render<'k>(
     name: &str,
     source: &str,
-    reports: impl Iterator<Item = (ReportKind<'k>, Span, String)>,
+    reports: impl Iterator<Item = (ReportKind<'k>, Span, String, Vec<(Span, &'static str)>)>,
 ) -> String {
     let mut out = Vec::new();
-    for (kind, span, text) in reports {
-        let _ = Report::build(kind, (name, span.clone()))
+    for (kind, span, text, also) in reports {
+        // In the order they are written: ariadne starts the source again at a label on an
+        // earlier line than the one before it.
+        let mut labels: Vec<(Span, &str)> = also;
+        labels.push((span.clone(), &text));
+        labels.sort_by_key(|(at, _)| at.start);
+        let labels = labels
+            .into_iter()
+            .map(|(at, said)| Label::new((name, at)).with_message(said));
+        let _ = Report::build(kind, (name, span))
             .with_message(&text)
-            .with_label(Label::new((name, span)).with_message(&text))
+            .with_labels(labels)
             .finish()
             .write((name, Source::from(source)), &mut out);
     }

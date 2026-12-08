@@ -35,7 +35,7 @@ pub fn format_file(source: &str) -> Result<String, Vec<SyntaxError>> {
     let file = grammar::file_grammar()
         .parse(input(source))
         .into_result()
-        .map_err(syntax_errors)?;
+        .map_err(|errors| syntax_errors(source, errors))?;
     let mut printer = Printer::new(source);
     let doc = printer.file(&file);
     Ok(render(&doc, WIDTH))
@@ -46,7 +46,7 @@ pub fn format_term(source: &str, width: usize) -> Result<String, Vec<SyntaxError
     let ast = grammar::term_grammar()
         .parse(input(source))
         .into_result()
-        .map_err(syntax_errors)?;
+        .map_err(|errors| syntax_errors(source, errors))?;
     let mut printer = Printer::new(source);
     let doc = printer.body(&ast, At::TOP);
     Ok(render(&doc, width))

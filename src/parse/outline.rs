@@ -112,7 +112,7 @@ pub fn outline(source: &str) -> Outline {
         .parse(input(source))
         .into_output_errors();
     let mut outline = Outline {
-        errors: syntax_errors(errors),
+        errors: syntax_errors(source, errors),
         ..Outline::default()
     };
     let Some(file) = file else {
