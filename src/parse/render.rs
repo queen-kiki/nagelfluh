@@ -96,7 +96,7 @@ fn words(kind: FindingKind) -> &'static str {
 pub fn render_errors(name: &str, source: &str, errors: &[SyntaxError]) -> String {
     let reports = errors
         .iter()
-        .map(|e| (ReportKind::Error, e.span(), e.to_string(), also(e)));
+        .map(|e| (ReportKind::Error, e.span(), e.to_string(), related(e)));
     render(name, source, reports)
 }
 
@@ -151,8 +151,9 @@ pub fn render_warnings(name: &str, source: &str, warnings: &[Warning]) -> String
     render(name, source, reports)
 }
 
-/// What an error points at besides where it is: the bracket left open.
-fn also(error: &SyntaxError) -> Vec<(Span, &'static str)> {
+/// What an error points at besides where it is, with what it says there: the bracket left
+/// open.
+pub fn related(error: &SyntaxError) -> Vec<(Span, &'static str)> {
     match error {
         SyntaxError::Unexpected {
             open: Some(open), ..

@@ -59,8 +59,8 @@ pub use print::{
     print_with, result_type,
 };
 pub use render::{
-    Ran, Severity, message, message_with, render_errors, render_findings, render_findings_with,
-    render_warnings, severity,
+    Ran, Severity, message, message_with, related, render_errors, render_findings,
+    render_findings_with, render_warnings, severity,
 };
 pub use scope::Scopes;
 pub use supply::{

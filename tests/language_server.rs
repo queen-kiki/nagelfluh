@@ -94,6 +94,20 @@ fn the_server_publishes_diagnostics_answers_hover_and_shuts_down() {
         "{diagnostics}"
     );
 
+    // A bracket left open: the diagnostic points at it too.
+    let unclosed = "def main :: Atom* = (\n    a: (#b, #c,\n    d: #e\n);\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": URI, "version": 2 },
+            "contentChanges": [{ "text": unclosed }]
+        }),
+    );
+    let published = client.notification("textDocument/publishDiagnostics");
+    let related = &published.params["diagnostics"][0]["relatedInformation"][0];
+    assert_eq!(related["message"], json!("seems not closed"));
+    assert_eq!(related["location"]["range"]["start"], json!({ "line": 1, "character": 7 }));
+
     // Valid document: hover, definition, symbols, completions, semantic tokens.
     let valid = "def identity :: Atom@1 -> Atom@1 = (a :: Atom@1) => a;
 given x :: Atom@1;
@@ -103,7 +117,7 @@ def main :: Atom@1 = y;
     client.notify(
         "textDocument/didChange",
         json!({
-            "textDocument": { "uri": URI, "version": 2 },
+            "textDocument": { "uri": URI, "version": 3 },
             "contentChanges": [{ "text": valid }]
         }),
     );

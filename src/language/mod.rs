@@ -14,16 +14,17 @@ use crate::editor::{EditorGraph, EditorNode, GIVEN, Preview, editor_graph};
 use crate::host::Host;
 use crate::parse::{
     BASE_TYPES, KEYWORDS, MAIN, Outline, OutlineDefinition, OutlineFunction, Severity, Span,
-    StatementKind, Token, WIDTH, core_environment, outline, print_lines, print_type_lines,
+    StatementKind, Token, WIDTH, core_environment, outline, print_lines, print_type_lines, related,
     with_comments,
 };
 
-/// A diagnostic at a byte span.
+/// A diagnostic at a byte span, and the other places it points at with what it says there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     pub severity: Severity,
+    pub related: Vec<(Span, String)>,
 }
 
 /// Hover text and the span it covers.
@@ -140,10 +141,12 @@ impl Document {
         let graph = editor_graph(text, &host).unwrap_or_default();
         let mut diagnostics = Vec::new();
         for error in &graph.errors {
+            let related = related(error).into_iter();
             diagnostics.push(Diagnostic {
                 span: error.span(),
                 message: error.to_string(),
                 severity: Severity::Error,
+                related: related.map(|(at, said)| (at, said.to_owned())).collect(),
             });
         }
         collect_findings(&graph, &mut diagnostics);
@@ -525,6 +528,7 @@ fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
             span: span.clone(),
             message: message.clone(),
             severity: Severity::Warning,
+            related: Vec::new(),
         });
     }
     for finding in &graph.findings {
@@ -533,6 +537,7 @@ fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
                 span: span.clone(),
                 message: finding.message.clone(),
                 severity: finding.severity,
+                related: Vec::new(),
             });
         }
     }
@@ -543,6 +548,7 @@ fn collect_findings(graph: &EditorGraph, out: &mut Vec<Diagnostic>) {
                     span: span.clone(),
                     message: finding.message.clone(),
                     severity: finding.severity,
+                    related: Vec::new(),
                 });
             }
         }

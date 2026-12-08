@@ -21,12 +21,12 @@ use lsp_types::request::{
 };
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionOptions, CompletionResponse, Diagnostic,
-    DiagnosticSeverity, DocumentSymbol, DocumentSymbolResponse, GotoDefinitionResponse, Hover,
-    HoverContents, HoverProviderCapability, Location, MarkupContent, MarkupKind, OneOf,
-    PublishDiagnosticsParams, Range, SemanticToken, SemanticTokenType, SemanticTokens,
-    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions, SemanticTokensResult,
-    ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
-    TextDocumentSyncKind, TextEdit, Uri,
+    DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol, DocumentSymbolResponse,
+    GotoDefinitionResponse, Hover, HoverContents, HoverProviderCapability, Location, MarkupContent,
+    MarkupKind, OneOf, PublishDiagnosticsParams, Range, SemanticToken, SemanticTokenType,
+    SemanticTokens, SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
+    SemanticTokensResult, ServerCapabilities, TextDocumentPositionParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
 };
 use serde_json::Value;
 
@@ -268,7 +268,7 @@ fn updated(
     let uri_str = uri.as_str().to_string();
     let document = catch_unwind(|| Document::for_uri(&uri_str, &text)).ok()?;
     let notifications = vec![
-        published(uri.clone(), diagnostics(&document)),
+        published(uri.clone(), diagnostics(&uri, &document)),
         provided(uri, Some(&document)),
     ];
     documents.insert(uri_str, document);
@@ -284,13 +284,29 @@ fn published(uri: Uri, diagnostics: Vec<Diagnostic>) -> Notification {
     Notification::new(PublishDiagnostics::METHOD.to_string(), params)
 }
 
-fn diagnostics(document: &Document) -> Vec<Diagnostic> {
+/// The diagnostics of `document`, open at `uri`, with the other places each points at.
+fn diagnostics(uri: &Uri, document: &Document) -> Vec<Diagnostic> {
     let lines = Lines::new(document.text());
+    let related = |diagnostic: &super::Diagnostic| {
+        let places = diagnostic
+            .related
+            .iter()
+            .map(|(at, said)| DiagnosticRelatedInformation {
+                location: Location {
+                    uri: uri.clone(),
+                    range: range(&lines, at.clone()),
+                },
+                message: said.clone(),
+            });
+        let places: Vec<_> = places.collect();
+        (!places.is_empty()).then_some(places)
+    };
     document
         .diagnostics()
         .iter()
         .map(|diagnostic| Diagnostic {
             range: range(&lines, diagnostic.span.clone()),
+            related_information: related(diagnostic),
             severity: Some(match diagnostic.severity {
                 Severity::Error => DiagnosticSeverity::ERROR,
                 Severity::Warning => DiagnosticSeverity::WARNING,
