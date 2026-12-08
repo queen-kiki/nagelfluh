@@ -81,12 +81,12 @@ const STACK_PER_NESTING: usize = 64 * 1024;
 /// `ast` with the parentheses of its tuples and labels left to precedence, except those of a
 /// tuple that is a part of a sum or a meet when `part` says this one is. Over 60 lines: one
 /// arm per construct.
-fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
+fn as_needed(ast: Ast, part: bool) -> Ast {
     #[allow(clippy::boxed_local)] // a part of a tree is a box; taking it so keeps each arm short
-    fn inside<'s>(ast: Box<Ast<'s>>) -> Box<Ast<'s>> {
+    fn inside(ast: Box<Ast>) -> Box<Ast> {
         Box::new(as_needed(*ast, false))
     }
-    fn each<'s>(parts: Vec<Ast<'s>>, part: bool) -> Vec<Ast<'s>> {
+    fn each(parts: Vec<Ast>, part: bool) -> Vec<Ast> {
         parts.into_iter().map(|p| as_needed(p, part)).collect()
     }
     nagelfluh_core::deep(|| match ast {
@@ -152,7 +152,7 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         Ast::Sum(parts, span) => Ast::Sum(each(parts, true), span),
         Ast::Meet(parts, span) => Ast::Meet(each(parts, true), span),
         Ast::Define(statement, body) => {
-            let needed = |value: Spanned<'s>| Spanned {
+            let needed = |value: Spanned| Spanned {
                 ast: as_needed(value.ast, false),
                 span: value.span,
             };
@@ -453,7 +453,7 @@ impl<'s> Printer<'s> {
         type_of: Option<&Spanned>,
         value: &Spanned,
     ) -> Doc {
-        let name = name.name;
+        let name = &name.name;
         let head = match type_of {
             None => text(format!("{qualifier}{keyword} {name} =")),
             Some(type_of) => {
@@ -525,11 +525,11 @@ impl<'s> Printer<'s> {
             return cat([text("("), inside, text(")")]);
         }
         match ast {
-            Ast::Name(name, _) => text(*name),
+            Ast::Name(name, _) => text(name.as_str()),
             Ast::Levelled(name, level, _) => text(format!("{name}@{level}")),
             Ast::Base(name, level, _) => match level {
                 Some(level) => text(format!("{name}@{level}")),
-                None => text(*name),
+                None => text(name.as_str()),
             },
             Ast::Bare(name, level, _) => text(format!("#{name}{}", at_level(*level))),
             Ast::Key(_) => text("key"),
@@ -685,7 +685,7 @@ impl<'s> Printer<'s> {
                 heads.push(text(" => "));
             }
             heads.push(match domain {
-                None => text(*parameter),
+                None => text(parameter.as_str()),
                 Some(domain) => cat([
                     text(format!("({parameter} :: ")),
                     flat(self.term(domain, At::new(SUM, true))),

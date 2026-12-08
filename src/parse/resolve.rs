@@ -99,22 +99,22 @@ fn moved(by: i64, of: Program) -> Program {
 
 impl<'a, 's> Resolver<'a> {
     /// `ast` as a program: a walk as deep as the tree, so each level through `deep`.
-    fn resolve(&mut self, ast: &'a Ast<'s>) -> Program {
+    fn resolve(&mut self, ast: &'a Ast) -> Program {
         deep(|| self.resolved(ast))
     }
 
     /// Over 60 lines: one arm per construct of the syntax.
-    fn resolved(&mut self, ast: &'a Ast<'s>) -> Program {
+    fn resolved(&mut self, ast: &'a Ast) -> Program {
         match ast {
             Ast::Name(name, span) => self.name(name, span),
             Ast::Levelled(name, _, span) => self.error(SyntaxError::NoLevels {
-                name: (*name).into(),
+                name: name.clone(),
                 span: span.clone(),
             }),
             Ast::Base(name, level, span) => match core_type(name, *level) {
                 Some(value) => Program::Constant(value),
                 None => self.error(SyntaxError::Level {
-                    name: (*name).into(),
+                    name: name.clone(),
                     span: span.clone(),
                 }),
             },
@@ -153,7 +153,7 @@ impl<'a, 's> Resolver<'a> {
             Ast::Lower(inside, _) => moved(-1, self.resolve(inside)),
             Ast::Mu(name, body, span) => {
                 let description = Arc::new(self.under(name, body));
-                let name = Written(Arc::from(*name));
+                let name = Written(Arc::from(name.as_str()));
                 self.at(span, Program::Recursive { name, description })
             }
             Ast::Lambda { .. } => self.lambda(ast),
@@ -168,7 +168,7 @@ impl<'a, 's> Resolver<'a> {
             }
             Ast::Get(inside, label, span) => {
                 let looked = Program::Get {
-                    label: (*label).into(),
+                    label: label.as_str().into(),
                     of: self.arc(inside),
                 };
                 self.at(span, looked)
@@ -180,7 +180,7 @@ impl<'a, 's> Resolver<'a> {
                 ..
             } => {
                 let field = Program::Boxed {
-                    label: Some((*label).into()),
+                    label: Some(label.as_str().into()),
                     content: self.arc(content),
                 };
                 self.at(span, field)
@@ -193,11 +193,11 @@ impl<'a, 's> Resolver<'a> {
     }
 
     /// `statement` in front of `body`: what it binds in scope over `body`.
-    fn statement(&mut self, statement: &'a Statement<'s>, body: &'a Ast<'s>) -> Program {
+    fn statement(&mut self, statement: &'a Statement, body: &'a Ast) -> Program {
         let (name, value, known) = match &statement.binding {
             Binding::UseAll { record } => return self.use_all(record, body),
             Binding::Mod { name, native } => {
-                let (program, value) = self.module(name.name, &name.span, *native);
+                let (program, value) = self.module(&name.name, &name.span, *native);
                 (name, program, value.map_or(Known::Nothing, Known::Value))
             }
             Binding::Use { name, path } => {
@@ -231,9 +231,9 @@ impl<'a, 's> Resolver<'a> {
             Program::At(place, _) => Some(place.0),
             _ => None,
         };
-        let body = Arc::new(self.under_known(name.name, place, known, body));
+        let body = Arc::new(self.under_known(&name.name, place, known, body));
         Program::Define {
-            name: Written(name.name.into()),
+            name: Written(name.name.as_str().into()),
             value: Arc::new(value),
             body,
         }
@@ -242,7 +242,7 @@ impl<'a, 's> Resolver<'a> {
     /// The value of a `def` or a `let`, at its place; with a type, tested against it, what does not
     /// fit dropped and found, and then restricted to it: a function is the function on the
     /// domain its type gives [14.12], data stays as it is. `e :: T` in a term only tests.
-    fn defined(&mut self, type_of: Option<&'a Spanned<'s>>, value: &'a Spanned<'s>) -> Program {
+    fn defined(&mut self, type_of: Option<&'a Spanned>, value: &'a Spanned) -> Program {
         let Some(type_of) = type_of else {
             return self.placed(&value.ast, &value.span);
         };
@@ -257,7 +257,7 @@ impl<'a, 's> Resolver<'a> {
 
     /// `use e.*` in front of `body`: every label every value of `e` has, bound to what `e` holds
     /// under it. The labels must be known where the `use` is written.
-    fn use_all(&mut self, record: &'a Spanned<'s>, body: &'a Ast<'s>) -> Program {
+    fn use_all(&mut self, record: &'a Spanned, body: &'a Ast) -> Program {
         let span = &record.span;
         let record = self.resolve(&record.ast);
         let depth = self.scope.depth();
@@ -334,7 +334,7 @@ impl<'a, 's> Resolver<'a> {
     /// The parts joined two by two from the left; `empty` when there is none.
     fn joined(
         &mut self,
-        parts: &'a [Ast<'s>],
+        parts: &'a [Ast],
         empty: Data,
         join: fn(Arc<Program>, Arc<Program>) -> Program,
     ) -> Program {
@@ -347,7 +347,7 @@ impl<'a, 's> Resolver<'a> {
 
     /// `x => body` and `(x :: D) => body`. A lambda's domain is on the level of its argument,
     /// one below where it is written [12.1]; without one it is `Any`.
-    fn lambda(&mut self, ast: &'a Ast<'s>) -> Program {
+    fn lambda(&mut self, ast: &'a Ast) -> Program {
         let Ast::Lambda {
             parameter,
             domain,
@@ -372,7 +372,7 @@ impl<'a, 's> Resolver<'a> {
 
     /// `A -> B`, and `(x :: A) -> B`, the function `(x :: lift A) => B`: the domain of a
     /// function type is the type of its arguments as written [14.1].
-    fn arrow(&mut self, ast: &'a Ast<'s>) -> Program {
+    fn arrow(&mut self, ast: &'a Ast) -> Program {
         let Ast::Arrow {
             parameter,
             domain,
@@ -402,7 +402,7 @@ impl<'a, 's> Resolver<'a> {
         &mut self,
         parameter: &'s str,
         domain: Program,
-        body: &'a Ast<'s>,
+        body: &'a Ast,
         span: &Span,
     ) -> Program {
         let body = self.under_known(parameter, None, Known::Within(domain.clone()), body);
@@ -415,12 +415,7 @@ impl<'a, 's> Resolver<'a> {
     }
 
     /// `f a`
-    fn application(
-        &mut self,
-        function: &'a Ast<'s>,
-        argument: &'a Ast<'s>,
-        span: &Span,
-    ) -> Program {
+    fn application(&mut self, function: &'a Ast, argument: &'a Ast, span: &Span) -> Program {
         let applied = Program::Apply {
             function: self.arc(function),
             argument: self.arc(argument),
@@ -429,19 +424,19 @@ impl<'a, 's> Resolver<'a> {
     }
 
     /// `ast` at a place of its own written at `span`, unless it is at one already.
-    fn placed(&mut self, ast: &'a Ast<'s>, span: &Span) -> Program {
+    fn placed(&mut self, ast: &'a Ast, span: &Span) -> Program {
         match self.resolve(ast) {
             placed @ Program::At(..) => placed,
             program => self.at(span, program),
         }
     }
 
-    fn arc(&mut self, ast: &'a Ast<'s>) -> Arc<Program> {
+    fn arc(&mut self, ast: &'a Ast) -> Arc<Program> {
         Arc::new(self.resolve(ast))
     }
 
     /// `ast` with `name` in scope, a name whose value is not known here.
-    fn under(&mut self, name: &'s str, ast: &'a Ast<'s>) -> Program {
+    fn under(&mut self, name: &'s str, ast: &'a Ast) -> Program {
         self.under_known(name, None, Known::Nothing, ast)
     }
 
@@ -451,7 +446,7 @@ impl<'a, 's> Resolver<'a> {
         name: &'s str,
         value: Option<Place>,
         known: Known,
-        ast: &'a Ast<'s>,
+        ast: &'a Ast,
     ) -> Program {
         self.scope.enter(name, value, known);
         let program = self.resolve(ast);

@@ -152,7 +152,7 @@ impl Writer<'_> {
     /// written, reads nothing and calls nothing, at its name.
     fn definition(&self, statement: &Statement) -> OutlineDefinition {
         let (name, name_span) = match statement.name() {
-            Some(named) => (named.name, named.span.clone()),
+            Some(named) => (named.name.as_str(), named.span.clone()),
             None => ("", statement.whole.clone()),
         };
         let written = match &statement.binding {
@@ -356,45 +356,17 @@ fn argument_form(argument: &Ast) -> ArgumentForm {
     }
 }
 
-/// The parts of `ast`, each once.
-fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
-    match ast {
-        Ast::Name(..) | Ast::Levelled(..) | Ast::Base(..) | Ast::Bare(..) | Ast::Key(..) => {
-            Vec::new()
-        }
-        Ast::Unbox(a, _) | Ast::Many(a, _) => vec![a],
-        Ast::Fold(a, b, _) | Ast::Ascribed(a, b, ..) => vec![a, b],
-        Ast::Boxed(a, _)
-        | Ast::Lift(a, _)
-        | Ast::Lower(a, _)
-        | Ast::Mu(_, a, _)
-        | Ast::Project(a, _, _)
-        | Ast::Get(a, _, _)
-        | Ast::Field { content: a, .. } => vec![a],
-        Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
-        Ast::Arrow {
-            domain, codomain, ..
-        } => vec![domain, codomain],
-        Ast::Apply(a, b, _) => vec![a, b],
-        Ast::Tuple(parts, ..) | Ast::Sum(parts, _) | Ast::Meet(parts, _) => parts.iter().collect(),
-        Ast::Define(statement, body) => {
-            let written = statement.type_of().into_iter().chain(statement.value());
-            written.map(|part| &part.ast).chain([&**body]).collect()
-        }
-    }
-}
-
 /// The names `ast` reads that it does not bind, in order, each once; `bound` holds the names
 /// bound around the part being walked.
-fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String>) {
-    let under = |name: &'s str, inside: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<_>| {
+fn free_names<'s>(ast: &'s Ast, bound: &mut Vec<&'s str>, into: &mut Vec<String>) {
+    let under = |name: &'s str, inside: &'s Ast, bound: &mut Vec<&'s str>, into: &mut Vec<_>| {
         bound.push(name);
         free_names(inside, bound, into);
         bound.pop();
     };
     match ast {
         Ast::Name(name, _) => {
-            if !bound.contains(name) && !into.iter().any(|n| n == name) {
+            if !bound.contains(&name.as_str()) && !into.iter().any(|n| n == name) {
                 into.push((*name).to_owned());
             }
         }
@@ -427,11 +399,12 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
                 free_names(&written.ast, bound, into);
             }
             match statement.name() {
-                Some(named) => under(named.name, body, bound, into),
+                Some(named) => under(&named.name, body, bound, into),
                 None => free_names(body, bound, into),
             }
         }
-        _ => children(ast)
+        _ => ast
+            .children()
             .into_iter()
             .for_each(|c| free_names(c, bound, into)),
     }
@@ -471,7 +444,8 @@ pub fn uses_of(source: &str, name: &str) -> Vec<Span> {
 fn reached(ast: &Ast, name: &str, into: &mut Vec<Span>) {
     match ast {
         Ast::Name(found, span) if *found == name => into.push(span.clone()),
-        _ => children(ast)
+        _ => ast
+            .children()
             .into_iter()
             .for_each(|c| reached(c, name, into)),
     }

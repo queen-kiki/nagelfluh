@@ -11,17 +11,14 @@ use super::grammar::{Ast, Binding, Qualifier, Span, Statement, StatementKind, de
 
 /// A given: its name, and where the name is written.
 #[derive(Debug, Clone)]
-pub struct Given<'s> {
-    pub label: &'s str,
+pub struct Given {
+    pub label: String,
     pub span: Span,
 }
 
 /// The root of a file of `statements`, ending in `result` in place of its last record when
 /// there is one, and its givens in order.
-pub fn root<'s>(
-    statements: Vec<Statement<'s>>,
-    result: Option<Ast<'s>>,
-) -> (Ast<'s>, Vec<Given<'s>>) {
+pub fn root(statements: Vec<Statement>, result: Option<Ast>) -> (Ast, Vec<Given>) {
     let mut givens = Vec::new();
     let root = level(statements.into_iter(), result, &mut givens);
     (root, givens)
@@ -30,17 +27,17 @@ pub fn root<'s>(
 /// The statements up to the first given, around the record of their declarations, which ends
 /// in the function the given makes of the rest; after the last given, around `result` when
 /// there is one.
-fn level<'s>(
-    mut rest: std::vec::IntoIter<Statement<'s>>,
-    result: Option<Ast<'s>>,
-    givens: &mut Vec<Given<'s>>,
-) -> Ast<'s> {
+fn level(
+    mut rest: std::vec::IntoIter<Statement>,
+    result: Option<Ast>,
+    givens: &mut Vec<Given>,
+) -> Ast {
     let mut statements = Vec::new();
-    let mut entries: Vec<(&'s str, Span)> = Vec::new();
+    let mut entries: Vec<(String, Span)> = Vec::new();
     while let Some(statement) = rest.next() {
         if let Binding::Given { name, type_of } = statement.binding {
             givens.push(Given {
-                label: name.name,
+                label: name.name.clone(),
                 span: name.span,
             });
             let function = Ast::Lambda {
@@ -58,7 +55,7 @@ fn level<'s>(
         if let Some(name) = statement.name().filter(|_| declared && public)
             && !entries.iter().any(|(entry, _)| *entry == name.name)
         {
-            entries.push((name.name, name.span.clone()));
+            entries.push((name.name.clone(), name.span.clone()));
         }
         statements.push(statement);
     }
@@ -67,9 +64,9 @@ fn level<'s>(
 }
 
 /// The record of `entries`, each its name, and then `function` when there is one.
-fn record<'s>(entries: Vec<(&'s str, Span)>, function: Option<Ast<'s>>) -> Ast<'s> {
+fn record(entries: Vec<(String, Span)>, function: Option<Ast>) -> Ast {
     let fields = entries.into_iter().map(|(name, span)| {
-        let value = Ast::Name(name, span.clone());
+        let value = Ast::Name(name.clone(), span.clone());
         Ast::Field {
             label: name,
             content: Box::new(value),
@@ -78,7 +75,7 @@ fn record<'s>(entries: Vec<(&'s str, Span)>, function: Option<Ast<'s>>) -> Ast<'
             bracketed: false,
         }
     });
-    let mut parts: Vec<Ast<'s>> = fields.chain(function).collect();
+    let mut parts: Vec<Ast> = fields.chain(function).collect();
     match parts.len() {
         1 => parts.remove(0),
         _ => Ast::Tuple(parts, true, Span::default()),

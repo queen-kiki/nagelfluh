@@ -264,7 +264,7 @@ pub fn item_of_line(source: &str) -> Option<(String, StatementKind)> {
         .ok()?;
     match (file.attributes.as_slice(), file.statements.as_slice()) {
         ([], [statement]) => {
-            let name = statement.name().map_or("", |named| named.name);
+            let name = statement.name().map_or("", |named| named.name.as_str());
             Some((name.to_owned(), statement.kind()))
         }
         _ => None,
@@ -339,9 +339,9 @@ const PRELUDE: &str = "prelude";
 /// A file parsed: `private mod std; use std.prelude.*;` first unless it says `#![no_std]` or
 /// the host has no standard library, then its items, as its root, ending in `result` when there
 /// is one; the givens' types read off it. With every error.
-fn file_parsed<'s>(
-    file: grammar::File<'s>,
-    result: Option<grammar::Ast<'s>>,
+fn file_parsed(
+    file: grammar::File,
+    result: Option<grammar::Ast>,
     environment: &Environment,
     host: &Host,
 ) -> (Parsed, Vec<SyntaxError>) {
@@ -368,11 +368,11 @@ fn file_parsed<'s>(
 }
 
 /// `private mod std; use std.prelude.*;`, written nowhere.
-fn prelude() -> [grammar::Statement<'static>; 2] {
+fn prelude() -> [grammar::Statement; 2] {
     use grammar::{Ast, Binding, Named, Qualifier, Spanned, Statement};
     let nowhere = 0..0;
     let name = Named {
-        name: STD,
+        name: STD.to_owned(),
         span: nowhere.clone(),
     };
     let module = Statement {
@@ -383,9 +383,9 @@ fn prelude() -> [grammar::Statement<'static>; 2] {
         qualifier: Qualifier::Private,
         whole: nowhere.clone(),
     };
-    let std = Box::new(Ast::Name(STD, nowhere.clone()));
+    let std = Box::new(Ast::Name(STD.to_owned(), nowhere.clone()));
     let record = Spanned {
-        ast: Ast::Get(std, PRELUDE, nowhere.clone()),
+        ast: Ast::Get(std, PRELUDE.to_owned(), nowhere.clone()),
         span: nowhere.clone(),
     };
     let used = Statement {

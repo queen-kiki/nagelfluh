@@ -110,56 +110,53 @@ pub enum StatementKind {
 /// One statement: what it binds, how it is qualified, and where it is written, to its
 /// semicolon.
 #[derive(Debug, Clone)]
-pub struct Statement<'s> {
-    pub binding: Binding<'s>,
+pub struct Statement {
+    pub binding: Binding,
     pub qualifier: Qualifier,
     pub whole: Span,
 }
 
 /// What a statement binds, and to what. Closed: the items of a file and the locals of a term.
 #[derive(Debug, Clone)]
-pub enum Binding<'s> {
+pub enum Binding {
     /// `def name :: T = value`, at the top of a file.
     Def {
-        name: Named<'s>,
-        type_of: Spanned<'s>,
-        value: Spanned<'s>,
+        name: Named,
+        type_of: Spanned,
+        value: Spanned,
     },
     /// `let name = value`, or `let name :: T = value`, in a term.
     Let {
-        name: Named<'s>,
-        type_of: Option<Spanned<'s>>,
-        value: Spanned<'s>,
+        name: Named,
+        type_of: Option<Spanned>,
+        value: Spanned,
     },
     /// `given name :: T`: the rest of the file is a function of it.
-    Given {
-        name: Named<'s>,
-        type_of: Spanned<'s>,
-    },
+    Given { name: Named, type_of: Spanned },
     /// `mod name`, or `native mod name`: the root of the file named so, or its native side,
     /// whatever file is served under the name.
-    Mod { name: Named<'s>, native: bool },
+    Mod { name: Named, native: bool },
     /// `use a.b`: binds `b` to `a.b`.
-    Use { name: Named<'s>, path: Spanned<'s> },
+    Use { name: Named, path: Spanned },
     /// `use e.*`: binds every label of the record `e`.
-    UseAll { record: Spanned<'s> },
+    UseAll { record: Spanned },
 }
 
 /// A name and where it is written.
 #[derive(Debug, Clone)]
-pub struct Named<'s> {
-    pub name: &'s str,
+pub struct Named {
+    pub name: String,
     pub span: Span,
 }
 
 /// A term and where it is written, from its first token, a bracket too.
 #[derive(Debug, Clone)]
-pub struct Spanned<'s> {
-    pub ast: Ast<'s>,
+pub struct Spanned {
+    pub ast: Ast,
     pub span: Span,
 }
 
-impl<'s> Statement<'s> {
+impl Statement {
     pub fn kind(&self) -> StatementKind {
         match self.binding {
             Binding::Def { .. } => StatementKind::Def,
@@ -172,7 +169,7 @@ impl<'s> Statement<'s> {
     }
 
     /// The name the statement binds; `use e.*` binds the labels of `e`, which it does not name.
-    pub fn name(&self) -> Option<&Named<'s>> {
+    pub fn name(&self) -> Option<&Named> {
         match &self.binding {
             Binding::Def { name, .. }
             | Binding::Let { name, .. }
@@ -184,7 +181,7 @@ impl<'s> Statement<'s> {
     }
 
     /// The type written for the name.
-    pub fn type_of(&self) -> Option<&Spanned<'s>> {
+    pub fn type_of(&self) -> Option<&Spanned> {
         match &self.binding {
             Binding::Def { type_of, .. } | Binding::Given { type_of, .. } => Some(type_of),
             Binding::Let { type_of, .. } => type_of.as_ref(),
@@ -194,7 +191,7 @@ impl<'s> Statement<'s> {
 
     /// The term the statement binds its name, or the labels of `use e.*`, to as written: a
     /// value, a path or a record. A `mod` and a `given` have none.
-    pub fn value(&self) -> Option<&Spanned<'s>> {
+    pub fn value(&self) -> Option<&Spanned> {
         match &self.binding {
             Binding::Def { value, .. } | Binding::Let { value, .. } => Some(value),
             Binding::Use { path, .. } => Some(path),
@@ -206,55 +203,55 @@ impl<'s> Statement<'s> {
 
 /// `#![name]` of the file, or `#[name]` of the item after it.
 #[derive(Debug, Clone)]
-pub struct Attribute<'s> {
-    pub name: &'s str,
+pub struct Attribute {
+    pub name: String,
     pub span: Span,
     pub inner: bool,
 }
 
 /// A file: its attributes, then its items in order.
 #[derive(Debug, Clone)]
-pub struct File<'s> {
-    pub attributes: Vec<Attribute<'s>>,
-    pub statements: Vec<Statement<'s>>,
+pub struct File {
+    pub attributes: Vec<Attribute>,
+    pub statements: Vec<Statement>,
 }
 
 /// A parsed term, names unresolved, as it is written. Every node has the span it is written at,
 /// of the whole construct unless said otherwise; one made where nothing is written has an
 /// empty span.
 #[derive(Debug, Clone)]
-pub enum Ast<'s> {
-    Name(&'s str, Span),
+pub enum Ast {
+    Name(String, Span),
     /// `name@n`, which no name has: only a base type has levels.
-    Levelled(&'s str, Level, Span),
+    Levelled(String, Level, Span),
     /// `Atom` or `Univ`, with the level written after it.
-    Base(&'s str, Option<Level>, Span),
+    Base(String, Option<Level>, Span),
     /// `#name`, or `#name@n` with a level; the name may be a keyword.
-    Bare(&'s str, Level, Span),
+    Bare(String, Level, Span),
     /// `key`, the key of the scope it is written in.
     Key(Span),
     /// `unbox a`
-    Unbox(Box<Ast<'s>>, Span),
+    Unbox(Box<Ast>, Span),
     /// `fold f a`
-    Fold(Box<Ast<'s>>, Box<Ast<'s>>, Span),
+    Fold(Box<Ast>, Box<Ast>, Span),
     /// `e :: T`, the span of the whole, then of `T`.
-    Ascribed(Box<Ast<'s>>, Box<Ast<'s>>, Span, Span),
+    Ascribed(Box<Ast>, Box<Ast>, Span, Span),
     /// `T*`, the span the star's.
-    Many(Box<Ast<'s>>, Span),
+    Many(Box<Ast>, Span),
     /// `{a}`
-    Boxed(Box<Ast<'s>>, Span),
+    Boxed(Box<Ast>, Span),
     /// `lift a`
-    Lift(Box<Ast<'s>>, Span),
+    Lift(Box<Ast>, Span),
     /// `lower a`
-    Lower(Box<Ast<'s>>, Span),
+    Lower(Box<Ast>, Span),
     /// `μ name. body`
-    Mu(&'s str, Box<Ast<'s>>, Span),
+    Mu(String, Box<Ast>, Span),
     /// `x => body` or `(x :: D) => body`: `domain_span` where `D` is written, `body_span` where
     /// the body is, from its first token, a bracket too.
     Lambda {
-        parameter: &'s str,
-        domain: Option<Box<Ast<'s>>>,
-        body: Box<Ast<'s>>,
+        parameter: String,
+        domain: Option<Box<Ast>>,
+        body: Box<Ast>,
         span: Span,
         domain_span: Option<Span>,
         body_span: Span,
@@ -262,35 +259,67 @@ pub enum Ast<'s> {
     /// `A -> B`, or `(x :: A) -> B` with its parameter; the domain as written, where it is
     /// written at `domain_span`.
     Arrow {
-        parameter: Option<&'s str>,
-        domain: Box<Ast<'s>>,
-        codomain: Box<Ast<'s>>,
+        parameter: Option<String>,
+        domain: Box<Ast>,
+        codomain: Box<Ast>,
         span: Span,
         domain_span: Span,
     },
-    Apply(Box<Ast<'s>>, Box<Ast<'s>>, Span),
-    Project(Box<Ast<'s>>, usize, Span),
+    Apply(Box<Ast>, Box<Ast>, Span),
+    Project(Box<Ast>, usize, Span),
     /// `t.l`
-    Get(Box<Ast<'s>>, &'s str, Span),
+    Get(Box<Ast>, String, Span),
     /// `l: e`: where the content is written, from its first token, a bracket too; and whether
     /// the field is written in brackets of its own.
     Field {
-        label: &'s str,
-        content: Box<Ast<'s>>,
+        label: String,
+        content: Box<Ast>,
         span: Span,
         content_span: Span,
         bracketed: bool,
     },
     /// The parts, and whether they are written in brackets.
-    Tuple(Vec<Ast<'s>>, bool, Span),
+    Tuple(Vec<Ast>, bool, Span),
     /// `a | b`, and `!`, the sum of no parts.
-    Sum(Vec<Ast<'s>>, Span),
+    Sum(Vec<Ast>, Span),
     /// `a & b`
-    Meet(Vec<Ast<'s>>, Span),
-    Define(Box<Statement<'s>>, Box<Ast<'s>>),
+    Meet(Vec<Ast>, Span),
+    Define(Box<Statement>, Box<Ast>),
 }
 
-impl Ast<'_> {
+impl Ast {
+    /// The terms written in this one, each once.
+    pub fn children(&self) -> Vec<&Ast> {
+        match self {
+            Ast::Name(..) | Ast::Levelled(..) | Ast::Base(..) | Ast::Bare(..) | Ast::Key(..) => {
+                Vec::new()
+            }
+            Ast::Unbox(a, _) | Ast::Many(a, _) => vec![a],
+            Ast::Fold(a, b, _) | Ast::Ascribed(a, b, ..) => vec![a, b],
+            Ast::Boxed(a, _)
+            | Ast::Lift(a, _)
+            | Ast::Lower(a, _)
+            | Ast::Mu(_, a, _)
+            | Ast::Project(a, _, _)
+            | Ast::Get(a, _, _)
+            | Ast::Field { content: a, .. } => vec![a],
+            Ast::Lambda { domain, body, .. } => {
+                domain.iter().map(|d| &**d).chain([&**body]).collect()
+            }
+            Ast::Arrow {
+                domain, codomain, ..
+            } => vec![domain, codomain],
+            Ast::Apply(a, b, _) => vec![a, b],
+            Ast::Tuple(parts, ..) | Ast::Sum(parts, _) | Ast::Meet(parts, _) => {
+                parts.iter().collect()
+            }
+            Ast::Define(statement, body) => {
+                let written = statement.type_of().into_iter().chain(statement.value());
+                written.map(|part| &part.ast).chain([&**body]).collect()
+            }
+        }
+    }
+
     /// Where the node is written.
     pub fn span(&self) -> Span {
         match self {
@@ -323,24 +352,24 @@ impl Ast<'_> {
 
 /// What follows a term written whole: a dot and what follows it, or `*`.
 #[derive(Clone)]
-enum Step<'s> {
+enum Step {
     Positions(Vec<usize>),
-    Label(&'s str),
+    Label(String),
     Many,
 }
 
 /// The parsers of terms, of the statements a term starts with, and of a file's items, sharing
 /// their recursion.
 pub struct Parsers<'t, 's, I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>> {
-    term: Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
+    term: Boxed<'t, 't, I, Ast, Extra<'t, 's>>,
     /// A statement of a file.
-    item: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    item: Boxed<'t, 't, I, Statement, Extra<'t, 's>>,
     /// A statement written in a file: an item, or a `let`, which is named as misplaced.
-    in_file: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    in_file: Boxed<'t, 't, I, Statement, Extra<'t, 's>>,
 }
 
 /// A whole term, to the end of the input.
-pub fn term_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast<'s>, Extra<'t, 's>>
+pub fn term_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, Ast, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
@@ -351,7 +380,7 @@ where
 /// the semicolon before the next item, an error and no item; the items around it are parsed as
 /// usual (what an editor needs of a file being edited). An item is known to start at `def`,
 /// `given` and a qualifier; `mod` and `use` start statements of terms too.
-pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, 's>>
+pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
@@ -383,7 +412,7 @@ where
 /// A file, then a term at its end, to the end of the input: what a prompt is asked, the term
 /// read where the file's definitions are in scope. An item that does not parse is an error;
 /// none is skipped, since what follows the items is no item.
-pub fn session_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, (File<'s>, Ast<'s>), Extra<'t, 's>>
+pub fn session_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, (File, Ast), Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
@@ -394,12 +423,12 @@ where
 /// The attributes of a file, then its items, each `statement` with the attributes before it;
 /// a statement that is `None` was skipped.
 fn items<'t, 's: 't, I>(
-    statement: impl Parser<'t, I, Option<Statement<'s>>, Extra<'t, 's>> + Clone,
-) -> impl Parser<'t, I, File<'s>, Extra<'t, 's>> + Clone
+    statement: impl Parser<'t, I, Option<Statement>, Extra<'t, 's>> + Clone,
+) -> impl Parser<'t, I, File, Extra<'t, 's>> + Clone
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let name = select! { Token::Name(n) => n }.labelled("attribute");
+    let name = select! { Token::Name(n) => n.to_owned() }.labelled("attribute");
     let attribute = move |inner: bool| {
         let opening = match inner {
             true => just(Token::Hash).then(just(Token::Bang)).ignored().boxed(),
@@ -444,7 +473,7 @@ where
     let mut proj = Recursive::declare();
     let mut element = Recursive::declare();
 
-    let name = select! { Token::Name(n) => n }.labelled("name");
+    let name = select! { Token::Name(n) => n.to_owned() }.labelled("name");
     let Statements {
         item,
         in_file,
@@ -473,15 +502,15 @@ where
         .or_not()
         .map(Option::unwrap_or_default);
     let word = select! {
-        Token::Name(n) => n,
-        token if token.keyword().is_some() => token.keyword().expect("the guard has it"),
+        Token::Name(n) => n.to_owned(),
+        token if token.keyword().is_some() => token.keyword().expect("the guard has it").to_owned(),
     }
     .labelled("word");
     let bare = just(Token::Hash)
         .ignore_then(word)
         .then(level.clone())
         .map_with(|(name, level), e| Ast::Bare(name, level, span(e)));
-    let base = select! { Token::Base(b) => b }
+    let base = select! { Token::Base(b) => b.to_owned() }
         .labelled("type")
         .map_with(|b, e| (b, span(e)))
         .then(written_level.clone().or_not())
@@ -532,7 +561,7 @@ where
                     emitter.emit(Rich::custom(SimpleSpan::from(at), PARAMETER));
                     let name = match inside {
                         Ast::Name(name, _) => name,
-                        _ => "",
+                        _ => String::new(),
                     };
                     (name, None, None)
                 }
@@ -689,22 +718,22 @@ where
 
 /// The statements, each read with any qualifiers and checked by `qualified`.
 struct Statements<'t, 's, I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>> {
-    item: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
-    in_file: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    item: Boxed<'t, 't, I, Statement, Extra<'t, 's>>,
+    in_file: Boxed<'t, 't, I, Statement, Extra<'t, 's>>,
     /// A statement of a term.
-    local: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    local: Boxed<'t, 't, I, Statement, Extra<'t, 's>>,
 }
 
 /// The statements of files and terms, over the parsers of a term, a type and a path.
 fn statements<'t, 's: 't, I>(
-    term: impl Parser<'t, I, Ast<'s>, Extra<'t, 's>> + Clone + 't,
-    sum: impl Parser<'t, I, Ast<'s>, Extra<'t, 's>> + Clone + 't,
-    proj: impl Parser<'t, I, Ast<'s>, Extra<'t, 's>> + Clone + 't,
+    term: impl Parser<'t, I, Ast, Extra<'t, 's>> + Clone + 't,
+    sum: impl Parser<'t, I, Ast, Extra<'t, 's>> + Clone + 't,
+    proj: impl Parser<'t, I, Ast, Extra<'t, 's>> + Clone + 't,
 ) -> Statements<'t, 's, I>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let named = select! { Token::Name(n) => n }
+    let named = select! { Token::Name(n) => n.to_owned() }
         .labelled("name")
         .map_with(|name, e| Named {
             name,
@@ -813,7 +842,7 @@ where
 }
 
 /// A statement binding `binding`, written at `whole`, not qualified yet.
-fn statement(binding: Binding<'_>, whole: Span) -> Statement<'_> {
+fn statement(binding: Binding, whole: Span) -> Statement {
     Statement {
         binding,
         qualifier: Qualifier::Public,
@@ -832,9 +861,9 @@ enum Place {
 /// place, or qualified as it cannot be.
 fn qualified<'s>(
     qualifiers: Vec<(Token<'s>, Span)>,
-    mut statement: Statement<'s>,
+    mut statement: Statement,
     place: Place,
-) -> (Statement<'s>, Vec<(Span, String)>) {
+) -> (Statement, Vec<(Span, String)>) {
     let keyword = statement.kind().keyword();
     let at_keyword = statement.whole.start..statement.whole.start + keyword.len();
     let misplaced = match (place, statement.kind()) {
@@ -894,7 +923,7 @@ const PARAMETER: &str = "a parameter is written (x :: T)";
 /// The parameter `(x :: D)` written as `ast`: its name, its domain and where the domain is
 /// written; `ast` itself when it is no parameter. An ascription is written in parentheses
 /// wherever an operand is, so one here was.
-fn parameter<'s>(ast: Ast<'s>) -> Result<(&'s str, Ast<'s>, Span), Ast<'s>> {
+fn parameter(ast: Ast) -> Result<(String, Ast, Span), Ast> {
     match ast {
         Ast::Ascribed(value, domain, whole, at) => match *value {
             Ast::Name(name, _) => Ok((name, *domain, at)),
@@ -905,7 +934,7 @@ fn parameter<'s>(ast: Ast<'s>) -> Result<(&'s str, Ast<'s>, Span), Ast<'s>> {
 }
 
 /// The name a path ends in, `b` of `a.b`, and where it is written; `None` for what is no path.
-fn last_name<'s>(path: &Ast<'s>) -> Option<Named<'s>> {
+fn last_name(path: &Ast) -> Option<Named> {
     fn is_path(ast: &Ast) -> bool {
         match ast {
             Ast::Name(..) => true,
@@ -915,11 +944,11 @@ fn last_name<'s>(path: &Ast<'s>) -> Option<Named<'s>> {
     }
     match path {
         Ast::Name(name, span) => Some(Named {
-            name,
+            name: name.clone(),
             span: span.clone(),
         }),
         Ast::Get(inside, label, span) if is_path(inside) => Some(Named {
-            name: label,
+            name: label.clone(),
             span: span.end - label.len()..span.end,
         }),
         _ => None,
@@ -943,7 +972,7 @@ fn positions(number: &str) -> Option<Vec<usize>> {
 }
 
 /// `ast` as written between parentheses: a tuple or a label says so.
-fn parenthesized(ast: Ast<'_>, at: Span) -> Ast<'_> {
+fn parenthesized(ast: Ast, at: Span) -> Ast {
     match ast {
         Ast::Tuple(parts, _, _) => Ast::Tuple(parts, true, at),
         Ast::Field {
@@ -963,7 +992,7 @@ fn parenthesized(ast: Ast<'_>, at: Span) -> Ast<'_> {
 }
 
 /// The one part itself, or several joined by `join`.
-fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: impl FnOnce(Vec<Ast<'s>>) -> Ast<'s>) -> Ast<'s> {
+fn one_or(mut parts: Vec<Ast>, join: impl FnOnce(Vec<Ast>) -> Ast) -> Ast {
     match parts.len() {
         1 => parts.remove(0),
         _ => join(parts),
@@ -971,7 +1000,7 @@ fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: impl FnOnce(Vec<Ast<'s>>) -> Ast<'s
 }
 
 /// `statements` in front of `body`, the first outermost.
-pub fn definitions<'s>(statements: Vec<Statement<'s>>, body: Ast<'s>) -> Ast<'s> {
+pub fn definitions(statements: Vec<Statement>, body: Ast) -> Ast {
     statements
         .into_iter()
         .rev()
