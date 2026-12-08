@@ -234,38 +234,36 @@ impl Writer<'_> {
     fn function(&self, ast: &Ast, span: &Span) -> Option<OutlineFunction> {
         let mut parameters = Vec::new();
         let mut body = ast;
-        let mut lambda_span = span.clone();
+        let mut body_span = span.clone();
         while let Ast::Lambda {
             parameter,
-            domain,
             body: inside,
-            span,
+            domain_span,
+            body_span: inside_span,
             ..
         } = body
             && !parameter.is_empty()
-            && !matches!(domain.as_deref(), Some(Ast::Lift(_)))
         {
             parameters.push(OutlineParameter {
                 name: (*parameter).to_owned(),
-                domain: domain.as_deref().and_then(|d| self.domain_span(d, span)),
+                domain: domain_span.clone(),
             });
-            lambda_span = span.clone();
+            body_span = inside_span.clone();
             body = inside;
         }
         if parameters.is_empty() {
             return None;
         }
         let mut definitions = Vec::new();
-        let mut result_start = self.after_fat_arrow(&lambda_span);
+        let mut result_start = body_span.start;
         while let Ast::Define(statement, rest) = body {
             definitions.push(self.definition(statement));
             result_start = statement.whole.end;
             body = rest;
         }
-        // Definitions before the result are a block in brackets: the result ends inside them.
-        let body_span = self.after_fat_arrow(&lambda_span)..lambda_span.end;
+        // Definitions before the result may be a block in brackets: the result ends inside them.
         let result_end = match definitions.is_empty() {
-            true => lambda_span.end,
+            true => body_span.end,
             false => self.unbracketed(body_span).end,
         };
         let result_span = self.trimmed(result_start..result_end);
@@ -274,39 +272,6 @@ impl Writer<'_> {
             definitions,
             result: Box::new(self.value(body, result_span)),
         })
-    }
-
-    /// The span of a lambda's domain: between its `::` and the `)` closing its binder.
-    fn domain_span(&self, _domain: &Ast, lambda: &Span) -> Option<Span> {
-        let tokens = self.tokens(lambda);
-        let colons = tokens.iter().position(|(t, _)| *t == Token::DoubleColon)?;
-        let mut depth = 0usize;
-        for (token, span) in &tokens[colons + 1..] {
-            match token {
-                Token::Open => depth += 1,
-                Token::Close if depth == 0 => {
-                    return Some(self.trimmed(tokens[colons].1.end..span.start));
-                }
-                Token::Close => depth -= 1,
-                _ => {}
-            }
-        }
-        None
-    }
-
-    /// Where the body of the lambda written at `lambda` starts: after its first `=>` outside
-    /// parentheses.
-    fn after_fat_arrow(&self, lambda: &Span) -> usize {
-        let mut depth = 0usize;
-        for (token, span) in self.tokens(lambda) {
-            match token {
-                Token::Open => depth += 1,
-                Token::Close => depth = depth.saturating_sub(1),
-                Token::FatArrow if depth == 0 => return span.end,
-                _ => {}
-            }
-        }
-        lambda.start
     }
 
     /// The tokens written in `span`, with spans in the whole source.
@@ -334,21 +299,25 @@ impl Writer<'_> {
     /// colon.
     fn fields(&self, ast: &Ast) -> Vec<(String, Argument)> {
         let parts = match ast {
-            Ast::Tuple(parts, _) => parts.iter().collect(),
-            Ast::Field(..) => vec![ast],
+            Ast::Tuple(parts, ..) => parts.iter().collect(),
+            Ast::Field { .. } => vec![ast],
             _ => return Vec::new(),
         };
         let mut fields = Vec::new();
         for part in parts {
-            let Ast::Field(label, content, span, _) = part else {
+            let Ast::Field {
+                label,
+                content,
+                content_span,
+                ..
+            } = part
+            else {
                 return Vec::new();
             };
-            let after_label = span.start + label.len();
-            let colon = self.source[after_label..span.end]
-                .find(':')
-                .map_or(after_label, |at| after_label + at + 1);
-            let content_span = self.trimmed(colon..span.end);
-            fields.push(((*label).to_owned(), self.argument(content, content_span)));
+            fields.push((
+                (*label).to_owned(),
+                self.argument(content, content_span.clone()),
+            ));
         }
         fields
     }
@@ -379,16 +348,19 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         | Ast::Module(..) => Vec::new(),
         Ast::Unbox(a, _) | Ast::Many(a, _) => vec![a],
         Ast::Fold(a, b, _) | Ast::Ascribed(a, b, ..) => vec![a, b],
-        Ast::Boxed(a)
-        | Ast::Lift(a)
-        | Ast::Lower(a)
+        Ast::Boxed(a, _)
+        | Ast::Lift(a, _)
+        | Ast::Lower(a, _)
         | Ast::Mu(_, a, _)
         | Ast::Project(a, _, _)
         | Ast::Get(a, _, _)
-        | Ast::Field(_, a, _, _) => vec![a],
+        | Ast::Field { content: a, .. } => vec![a],
         Ast::Lambda { domain, body, .. } => domain.iter().map(|d| &**d).chain([&**body]).collect(),
+        Ast::Arrow {
+            domain, codomain, ..
+        } => vec![domain, codomain],
         Ast::Apply(a, b, _) => vec![a, b],
-        Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => parts.iter().collect(),
+        Ast::Tuple(parts, ..) | Ast::Sum(parts, _) | Ast::Meet(parts, _) => parts.iter().collect(),
         Ast::Define(statement, body) => {
             let type_of = statement.type_of.as_deref().into_iter();
             type_of.chain([&statement.value, &**body]).collect()
@@ -420,6 +392,18 @@ fn free_names<'s>(ast: &Ast<'s>, bound: &mut Vec<&'s str>, into: &mut Vec<String
                 free_names(domain, bound, into);
             }
             under(parameter, body, bound, into);
+        }
+        Ast::Arrow {
+            parameter,
+            domain,
+            codomain,
+            ..
+        } => {
+            free_names(domain, bound, into);
+            match parameter {
+                Some(parameter) => under(parameter, codomain, bound, into),
+                None => free_names(codomain, bound, into),
+            }
         }
         Ast::Mu(name, body, _) => under(name, body, bound, into),
         Ast::Define(statement, body) => {

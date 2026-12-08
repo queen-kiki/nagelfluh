@@ -118,7 +118,7 @@ impl<'a, 's> Resolver<'a> {
                     span: span.clone(),
                 }),
             },
-            Ast::Bare(name, level) => leaf(Token::name(name), *level),
+            Ast::Bare(name, level, _) => leaf(Token::name(name), *level),
             Ast::Key(_) => key::pair(&self.seal),
             Ast::Unbox(of, span) => {
                 let opened = Program::Unbox {
@@ -145,12 +145,12 @@ impl<'a, 's> Resolver<'a> {
                 let many = Program::Many(self.arc(of));
                 self.at(span, many)
             }
-            Ast::Boxed(inside) => Program::Boxed {
+            Ast::Boxed(inside, _) => Program::Boxed {
                 label: None,
                 content: self.arc(inside),
             },
-            Ast::Lift(inside) => moved(1, self.resolve(inside)),
-            Ast::Lower(inside) => moved(-1, self.resolve(inside)),
+            Ast::Lift(inside, _) => moved(1, self.resolve(inside)),
+            Ast::Lower(inside, _) => moved(-1, self.resolve(inside)),
             Ast::Mu(name, body, span) => {
                 let description = Arc::new(self.under(name, body));
                 let name = Written(Arc::from(*name));
@@ -158,6 +158,7 @@ impl<'a, 's> Resolver<'a> {
             }
             Ast::Module(name, span, native) => self.module(name, span, *native).0,
             Ast::Lambda { .. } => self.lambda(ast),
+            Ast::Arrow { .. } => self.arrow(ast),
             Ast::Apply(function, argument, span) => self.application(function, argument, span),
             Ast::Project(inside, position, span) => {
                 let projected = Program::Project {
@@ -173,16 +174,21 @@ impl<'a, 's> Resolver<'a> {
                 };
                 self.at(span, looked)
             }
-            Ast::Field(label, content, span, _) => {
+            Ast::Field {
+                label,
+                content,
+                span,
+                ..
+            } => {
                 let field = Program::Boxed {
                     label: Some((*label).into()),
                     content: self.arc(content),
                 };
                 self.at(span, field)
             }
-            Ast::Tuple(parts, _) => self.joined(parts, Data::unit(), Program::Tuple),
-            Ast::Sum(parts) => self.joined(parts, Data::nothing(), Program::Sum),
-            Ast::Meet(parts) => self.joined(parts, Data::nothing(), Program::Meet),
+            Ast::Tuple(parts, ..) => self.joined(parts, Data::unit(), Program::Tuple),
+            Ast::Sum(parts, _) => self.joined(parts, Data::nothing(), Program::Sum),
+            Ast::Meet(parts, _) => self.joined(parts, Data::nothing(), Program::Meet),
             Ast::Define(statement, body) => self.statement(statement, body),
         }
     }
@@ -325,44 +331,69 @@ impl<'a, 's> Resolver<'a> {
         programs.fold(first, |joined, next| join(Arc::new(joined), Arc::new(next)))
     }
 
-    /// `x => body`, `(x :: D) => body`, `(x :: A) -> B` and `A -> B`. A lambda's domain is on
-    /// the level of its argument, one below where it is written [12.1]; the grammar writes an
-    /// arrow's domain lifted, so that is the domain as written [14.1].
+    /// `x => body` and `(x :: D) => body`. A lambda's domain is on the level of its argument,
+    /// one below where it is written [12.1]; without one it is `Any`.
     fn lambda(&mut self, ast: &'a Ast<'s>) -> Program {
         let Ast::Lambda {
             parameter,
             domain,
             body,
             span,
-            arrow,
             domain_span,
+            ..
         } = ast
         else {
             unreachable!("lambda is called on a lambda")
         };
         let domain = match (domain.as_deref(), domain_span) {
-            (Some(domain), at) => {
-                let resolved = match (arrow, domain) {
-                    (true, Ast::Lift(as_written)) => self.resolve(as_written),
-                    _ => moved(-1, self.resolve(domain)),
-                };
-                match at {
-                    Some(at) => self.at(at, resolved),
-                    None => resolved,
-                }
+            (Some(domain), Some(at)) => {
+                let resolved = moved(-1, self.resolve(domain));
+                self.at(at, resolved)
             }
+            (Some(domain), None) => moved(-1, self.resolve(domain)),
             (None, _) => Program::Constant(ANY.clone()),
         };
-        if *arrow && parameter.is_empty() {
-            let arrow = Program::Arrow {
-                from: Arc::new(domain),
-                to: self.arc(body),
-            };
-            return self.at(span, arrow);
+        self.function(parameter, domain, body, span)
+    }
+
+    /// `A -> B`, and `(x :: A) -> B`, the function `(x :: lift A) => B`: the domain of a
+    /// function type is the type of its arguments as written [14.1].
+    fn arrow(&mut self, ast: &'a Ast<'s>) -> Program {
+        let Ast::Arrow {
+            parameter,
+            domain,
+            codomain,
+            span,
+            domain_span,
+        } = ast
+        else {
+            unreachable!("arrow is called on an arrow")
+        };
+        let resolved = self.resolve(domain);
+        let domain = self.at(domain_span, resolved);
+        match parameter {
+            Some(parameter) => self.function(parameter, domain, codomain, span),
+            None => {
+                let arrow = Program::Arrow {
+                    from: Arc::new(domain),
+                    to: self.arc(codomain),
+                };
+                self.at(span, arrow)
+            }
         }
+    }
+
+    /// The function of `parameter` on `domain` whose result is `body`, written at `span`.
+    fn function(
+        &mut self,
+        parameter: &'s str,
+        domain: Program,
+        body: &'a Ast<'s>,
+        span: &Span,
+    ) -> Program {
         let body = self.under_known(parameter, None, Known::Within(domain.clone()), body);
         let lambda = key::sealed(Program::Lambda {
-            parameter: Written(Arc::from(*parameter)),
+            parameter: Written(Arc::from(parameter)),
             domain: Arc::new(domain),
             body: Arc::new(body),
         });

@@ -97,23 +97,36 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         Ast::Fold(f, a, span) => Ast::Fold(inside(f), inside(a), span),
         Ast::Ascribed(a, t, span, at) => Ast::Ascribed(inside(a), inside(t), span, at),
         Ast::Many(a, span) => Ast::Many(inside(a), span),
-        Ast::Boxed(a) => Ast::Boxed(inside(a)),
-        Ast::Lift(a) => Ast::Lift(inside(a)),
-        Ast::Lower(a) => Ast::Lower(inside(a)),
+        Ast::Boxed(a, span) => Ast::Boxed(inside(a), span),
+        Ast::Lift(a, span) => Ast::Lift(inside(a), span),
+        Ast::Lower(a, span) => Ast::Lower(inside(a), span),
         Ast::Mu(name, body, span) => Ast::Mu(name, inside(body), span),
         Ast::Lambda {
             parameter,
             domain,
             body,
             span,
-            arrow,
             domain_span,
+            body_span,
         } => Ast::Lambda {
             parameter,
             domain: domain.map(inside),
             body: inside(body),
             span,
-            arrow,
+            domain_span,
+            body_span,
+        },
+        Ast::Arrow {
+            parameter,
+            domain,
+            codomain,
+            span,
+            domain_span,
+        } => Ast::Arrow {
+            parameter,
+            domain: inside(domain),
+            codomain: inside(codomain),
+            span,
             domain_span,
         },
         Ast::Apply(function, argument, span) => {
@@ -121,13 +134,25 @@ fn as_needed<'s>(ast: Ast<'s>, part: bool) -> Ast<'s> {
         }
         Ast::Project(a, position, span) => Ast::Project(inside(a), position, span),
         Ast::Get(a, label, span) => Ast::Get(inside(a), label, span),
-        Ast::Field(label, content, span, _) => Ast::Field(label, inside(content), span, false),
-        Ast::Tuple(parts, written) => {
+        Ast::Field {
+            label,
+            content,
+            span,
+            content_span,
+            ..
+        } => Ast::Field {
+            label,
+            content: inside(content),
+            span,
+            content_span,
+            bracketed: false,
+        },
+        Ast::Tuple(parts, written, span) => {
             let keeps = written && part && parts.len() > 1;
-            Ast::Tuple(each(parts, false), keeps)
+            Ast::Tuple(each(parts, false), keeps, span)
         }
-        Ast::Sum(parts) => Ast::Sum(each(parts, true)),
-        Ast::Meet(parts) => Ast::Meet(each(parts, true)),
+        Ast::Sum(parts, span) => Ast::Sum(each(parts, true), span),
+        Ast::Meet(parts, span) => Ast::Meet(each(parts, true), span),
         Ast::Define(statement, body) => {
             let mut statement = *statement;
             statement.value = as_needed(statement.value, false);
@@ -424,10 +449,10 @@ impl<'s> Printer<'s> {
     fn bound(&mut self, head: Doc, value: &Ast, end: &str) -> Doc {
         let value_doc = self.body(value, At::TOP);
         let hangs = match value {
-            Ast::Lambda { arrow, .. } => !arrow,
-            Ast::Tuple(parts, written) => *written && parts.len() > 1,
-            Ast::Field(.., written) => *written,
-            Ast::Boxed(_) => true,
+            Ast::Lambda { .. } => true,
+            Ast::Tuple(parts, written, _) => *written && parts.len() > 1,
+            Ast::Field { bracketed, .. } => *bracketed,
+            Ast::Boxed(..) => true,
             _ => false,
         };
         match hangs {
@@ -485,16 +510,16 @@ impl<'s> Printer<'s> {
                 Some(level) => text(format!("{name}@{level}")),
                 None => text(*name),
             },
-            Ast::Bare(name, level) => text(format!("#{name}{}", at_level(*level))),
+            Ast::Bare(name, level, _) => text(format!("#{name}{}", at_level(*level))),
             Ast::Key(_) => text("key"),
             Ast::Unbox(of, _) => self.former("unbox", &[of], at),
             Ast::Fold(function, of, _) => self.former("fold", &[function, of], at),
             Ast::Ascribed(value, type_of, ..) => self.ascription(value, type_of, at),
             Ast::Many(of, _) => cat([self.term(of, At::new(PROJ, false)), text("*")]),
             Ast::Module(name, _, _) => text(*name),
-            Ast::Boxed(inside) => self.boxed(inside),
-            Ast::Lift(inside) => self.former("lift", &[inside], at),
-            Ast::Lower(inside) => self.former("lower", &[inside], at),
+            Ast::Boxed(inside, _) => self.boxed(inside),
+            Ast::Lift(inside, _) => self.former("lift", &[inside], at),
+            Ast::Lower(inside, _) => self.former("lower", &[inside], at),
             Ast::Mu(name, body, _) => {
                 let body = self.body(body, At::new(SUM, at.open));
                 group(cat([
@@ -502,13 +527,19 @@ impl<'s> Printer<'s> {
                     nest(INDENT, cat([Doc::Line, body])),
                 ]))
             }
-            Ast::Lambda {
-                parameter, arrow, ..
-            } => match (*arrow, parameter.is_empty()) {
-                (false, _) => self.lambda(ast, at),
-                (true, true) => self.arrow(ast, at),
-                (true, false) => self.dependent_arrow(ast),
-            },
+            Ast::Lambda { .. } => self.lambda(ast, at),
+            Ast::Arrow {
+                parameter: None,
+                domain,
+                codomain,
+                ..
+            } => self.arrow(domain, codomain, at),
+            Ast::Arrow {
+                parameter: Some(parameter),
+                domain,
+                codomain,
+                ..
+            } => self.dependent_arrow(parameter, domain, codomain),
             Ast::Apply(..) => self.application(ast, at),
             Ast::Project(inside, position, _) => cat([
                 self.term(inside, At::new(PROJ, false)),
@@ -518,7 +549,12 @@ impl<'s> Printer<'s> {
                 let inside = self.term(inside, At::new(PROJ, false));
                 cat([inside, text(format!(".{label}"))])
             }
-            Ast::Field(label, content, _, written) => {
+            Ast::Field {
+                label,
+                content,
+                bracketed: written,
+                ..
+            } => {
                 let open = at.open || *written;
                 let field = cat([
                     text(format!("{label}: ")),
@@ -529,15 +565,15 @@ impl<'s> Printer<'s> {
                     false => field,
                 }
             }
-            Ast::Tuple(parts, _) if parts.is_empty() => text("()"),
-            Ast::Tuple(parts, true) => {
+            Ast::Tuple(parts, ..) if parts.is_empty() => text("()"),
+            Ast::Tuple(parts, true, _) => {
                 let inside = self.parts(parts);
                 bracketed("(", inside, ")")
             }
-            Ast::Tuple(parts, false) => group(self.parts(parts)),
-            Ast::Sum(parts) if parts.is_empty() => text("!"),
-            Ast::Sum(parts) => self.joined(parts, "| ", MEET, at),
-            Ast::Meet(parts) => self.joined(parts, "& ", TUPLE, at),
+            Ast::Tuple(parts, false, _) => group(self.parts(parts)),
+            Ast::Sum(parts, _) if parts.is_empty() => text("!"),
+            Ast::Sum(parts, _) => self.joined(parts, "| ", MEET, at),
+            Ast::Meet(parts, _) => self.joined(parts, "& ", TUPLE, at),
             Ast::Define(..) => self.body(ast, at),
         }
     }
@@ -600,11 +636,14 @@ impl<'s> Printer<'s> {
 
     fn boxed(&mut self, inside: &Ast) -> Doc {
         let inside = match inside {
-            Ast::Tuple(parts, _) if parts.is_empty() => return text("{}"),
-            Ast::Tuple(parts, _) => self.parts(parts),
-            Ast::Field(label, content, span, _) => {
-                let unwritten = Ast::Field(label, content.clone(), span.clone(), false);
-                self.term(&unwritten, At::TOP)
+            Ast::Tuple(parts, ..) if parts.is_empty() => return text("{}"),
+            Ast::Tuple(parts, ..) => self.parts(parts),
+            Ast::Field { label, content, .. } => {
+                let field = cat([
+                    text(format!("{label}: ")),
+                    self.term(content, At::new(ARROW, true)),
+                ]);
+                return bracketed("{", field, "}");
             }
             inside => self.body(inside, At::TOP),
         };
@@ -619,7 +658,6 @@ impl<'s> Printer<'s> {
             parameter,
             domain,
             body,
-            arrow: false,
             ..
         } = current
         {
@@ -644,18 +682,10 @@ impl<'s> Printer<'s> {
         ]))
     }
 
-    /// `A -> B`, the lambda `(_ :: lift A) => B`.
-    fn arrow(&mut self, ast: &Ast, at: At) -> Doc {
-        let Ast::Lambda {
-            domain: Some(domain),
-            body,
-            ..
-        } = ast
-        else {
-            unreachable!("an arrow has a domain");
-        };
-        let domain = self.term(unlifted(domain), At::new(APP, false));
-        let body = self.reach(body, at.open);
+    /// `A -> B`
+    fn arrow(&mut self, domain: &Ast, codomain: &Ast, at: At) -> Doc {
+        let domain = self.term(domain, At::new(APP, false));
+        let body = self.reach(codomain, at.open);
         group(cat([
             domain,
             text(" ->"),
@@ -663,19 +693,10 @@ impl<'s> Printer<'s> {
         ]))
     }
 
-    /// `(x :: A) -> B`, the lambda `(x :: lift A) => B`.
-    fn dependent_arrow(&mut self, ast: &Ast) -> Doc {
-        let Ast::Lambda {
-            parameter,
-            domain: Some(domain),
-            body,
-            ..
-        } = ast
-        else {
-            unreachable!("an arrow has a domain");
-        };
-        let domain = flat(self.term(unlifted(domain), At::new(SUM, true)));
-        let body = self.reach(body, true);
+    /// `(x :: A) -> B`
+    fn dependent_arrow(&mut self, parameter: &str, domain: &Ast, codomain: &Ast) -> Doc {
+        let domain = flat(self.term(domain, At::new(SUM, true)));
+        let body = self.reach(codomain, true);
         group(cat([
             text(format!("({parameter} :: ")),
             domain,
@@ -751,24 +772,11 @@ fn at_level(level: Level) -> String {
     }
 }
 
-/// The written domain of an arrow, whose lambda lifts it.
-fn unlifted<'a, 's>(domain: &'a Ast<'s>) -> &'a Ast<'s> {
-    match domain {
-        Ast::Lift(inside) => inside,
-        domain => domain,
-    }
-}
-
 fn needs_parentheses(ast: &Ast, at: At) -> bool {
     match ast {
         // Its body reaches over what binds at least as tightly as an element: it needs brackets
         // only where an operand or a postfix follows it.
-        Ast::Lambda { arrow: false, .. } => at.level >= APP && !at.open,
-        Ast::Lambda {
-            parameter,
-            arrow: true,
-            ..
-        } if !parameter.is_empty() => at.level > ARROW,
+        Ast::Lambda { .. } => at.level >= APP && !at.open,
         Ast::Define(..) | Ast::Mu(..) => at.level > SUM || !at.open,
         ast => level_of(ast) < at.level,
     }
@@ -778,39 +786,23 @@ fn needs_parentheses(ast: &Ast, at: At) -> bool {
 fn level_of(ast: &Ast) -> u8 {
     match ast {
         Ast::Ascribed(..) => TOP,
-        Ast::Apply(..) | Ast::Unbox(..) | Ast::Fold(..) => APP,
-        Ast::Many(..) => PROJ,
-        Ast::Lambda { .. } => ARROW,
-        Ast::Lift(_) | Ast::Lower(_) => APP,
-        Ast::Mu(..) => ARROW,
-        Ast::Project(..) | Ast::Get(..) => PROJ,
-        Ast::Field(.., true) | Ast::Tuple(_, true) => PRIMARY,
-        Ast::Tuple(parts, false) if !parts.is_empty() => TUPLE,
-        Ast::Field(..) => ELEMENT,
-        Ast::Sum(parts) if parts.len() > 1 => SUM,
-        Ast::Meet(_) => MEET,
+        Ast::Apply(..) | Ast::Unbox(..) | Ast::Fold(..) | Ast::Lift(..) | Ast::Lower(..) => APP,
+        Ast::Many(..) | Ast::Project(..) | Ast::Get(..) => PROJ,
+        Ast::Lambda { .. } | Ast::Arrow { .. } | Ast::Mu(..) => ARROW,
+        Ast::Field {
+            bracketed: true, ..
+        }
+        | Ast::Tuple(_, true, _) => PRIMARY,
+        Ast::Tuple(parts, false, _) if !parts.is_empty() => TUPLE,
+        Ast::Field { .. } => ELEMENT,
+        Ast::Sum(parts, _) if parts.len() > 1 => SUM,
+        Ast::Meet(..) => MEET,
         Ast::Define(..) => TOP,
         _ => PRIMARY,
     }
 }
 
-/// Where `ast` starts in its source, when the tree tells.
+/// Where `ast` starts in its source.
 fn start(ast: &Ast) -> Option<usize> {
-    match ast {
-        Ast::Name(_, span)
-        | Ast::Levelled(_, _, span)
-        | Ast::Module(_, span, _)
-        | Ast::Field(_, _, span, _)
-        | Ast::Mu(_, _, span)
-        | Ast::Base(_, _, span)
-        | Ast::Key(span)
-        | Ast::Unbox(_, span)
-        | Ast::Fold(_, _, span)
-        | Ast::Lambda { span, .. } => Some(span.start),
-        Ast::Apply(inside, ..) | Ast::Ascribed(inside, ..) | Ast::Many(inside, _) => start(inside),
-        Ast::Project(inside, ..) | Ast::Get(inside, ..) => start(inside),
-        Ast::Tuple(parts, _) | Ast::Sum(parts) | Ast::Meet(parts) => parts.first().and_then(start),
-        Ast::Define(statement, _) => Some(statement.whole.start),
-        Ast::Bare(..) | Ast::Boxed(_) | Ast::Lift(_) | Ast::Lower(_) => None,
-    }
+    Some(ast.span().start)
 }

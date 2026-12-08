@@ -118,7 +118,9 @@ pub struct File<'s> {
     pub statements: Vec<Statement<'s>>,
 }
 
-/// A parsed term, names unresolved. Spans are of the whole construct unless said otherwise.
+/// A parsed term, names unresolved, as it is written. Every node has the span it is written at,
+/// of the whole construct unless said otherwise; one made where nothing is written has an
+/// empty span.
 #[derive(Debug, Clone)]
 pub enum Ast<'s> {
     Name(&'s str, Span),
@@ -127,7 +129,7 @@ pub enum Ast<'s> {
     /// `Atom` or `Univ`, with the level written after it.
     Base(&'s str, Option<Level>, Span),
     /// `#name`, or `#name@n` with a level; the name may be a keyword.
-    Bare(&'s str, Level),
+    Bare(&'s str, Level, Span),
     /// `key`, the key of the scope it is written in.
     Key(Span),
     /// `unbox a`
@@ -138,36 +140,88 @@ pub enum Ast<'s> {
     Ascribed(Box<Ast<'s>>, Box<Ast<'s>>, Span, Span),
     /// `T*`, the span the star's.
     Many(Box<Ast<'s>>, Span),
-    Boxed(Box<Ast<'s>>),
-    Lift(Box<Ast<'s>>),
-    Lower(Box<Ast<'s>>),
-    /// `μ name. body`, the span of the whole.
+    /// `{a}`
+    Boxed(Box<Ast<'s>>, Span),
+    /// `lift a`
+    Lift(Box<Ast<'s>>, Span),
+    /// `lower a`
+    Lower(Box<Ast<'s>>, Span),
+    /// `μ name. body`
     Mu(&'s str, Box<Ast<'s>>, Span),
     /// The root of the file named so, from `mod name;`; the span is the name's. Of
     /// `native mod name;` the module's native side, whatever file is served under the name.
     Module(&'s str, Span, bool),
-    /// `x => body`, `(x :: D) => body`, or desugared `A -> B` / `(x :: A) -> B`, which are
-    /// `arrow`s, with the lift of the written domain; `domain_span` where the domain is written.
+    /// `x => body` or `(x :: D) => body`: `domain_span` where `D` is written, `body_span` where
+    /// the body is, from its first token, a bracket too.
     Lambda {
         parameter: &'s str,
         domain: Option<Box<Ast<'s>>>,
         body: Box<Ast<'s>>,
         span: Span,
-        arrow: bool,
         domain_span: Option<Span>,
+        body_span: Span,
+    },
+    /// `A -> B`, or `(x :: A) -> B` with its parameter; the domain as written, where it is
+    /// written at `domain_span`.
+    Arrow {
+        parameter: Option<&'s str>,
+        domain: Box<Ast<'s>>,
+        codomain: Box<Ast<'s>>,
+        span: Span,
+        domain_span: Span,
     },
     Apply(Box<Ast<'s>>, Box<Ast<'s>>, Span),
     Project(Box<Ast<'s>>, usize, Span),
     /// `t.l`
     Get(Box<Ast<'s>>, &'s str, Span),
-    /// `l: e`, and whether it is written in parentheses of its own.
-    Field(&'s str, Box<Ast<'s>>, Span, bool),
-    /// The parts, and whether they are written in parentheses.
-    Tuple(Vec<Ast<'s>>, bool),
-    Sum(Vec<Ast<'s>>),
+    /// `l: e`: where the content is written, from its first token, a bracket too; and whether
+    /// the field is written in brackets of its own.
+    Field {
+        label: &'s str,
+        content: Box<Ast<'s>>,
+        span: Span,
+        content_span: Span,
+        bracketed: bool,
+    },
+    /// The parts, and whether they are written in brackets.
+    Tuple(Vec<Ast<'s>>, bool, Span),
+    /// `a | b`, and `!`, the sum of no parts.
+    Sum(Vec<Ast<'s>>, Span),
     /// `a & b`
-    Meet(Vec<Ast<'s>>),
+    Meet(Vec<Ast<'s>>, Span),
     Define(Box<Statement<'s>>, Box<Ast<'s>>),
+}
+
+impl Ast<'_> {
+    /// Where the node is written.
+    pub fn span(&self) -> Span {
+        match self {
+            Ast::Name(_, span)
+            | Ast::Levelled(_, _, span)
+            | Ast::Base(_, _, span)
+            | Ast::Bare(_, _, span)
+            | Ast::Key(span)
+            | Ast::Unbox(_, span)
+            | Ast::Fold(_, _, span)
+            | Ast::Ascribed(_, _, span, _)
+            | Ast::Boxed(_, span)
+            | Ast::Lift(_, span)
+            | Ast::Lower(_, span)
+            | Ast::Mu(_, _, span)
+            | Ast::Module(_, span, _)
+            | Ast::Lambda { span, .. }
+            | Ast::Arrow { span, .. }
+            | Ast::Apply(_, _, span)
+            | Ast::Project(_, _, span)
+            | Ast::Get(_, _, span)
+            | Ast::Field { span, .. }
+            | Ast::Tuple(_, _, span)
+            | Ast::Sum(_, span)
+            | Ast::Meet(_, span) => span.clone(),
+            Ast::Many(of, star) => of.span().start..star.end,
+            Ast::Define(statement, body) => statement.whole.start..body.span().end,
+        }
+    }
 }
 
 /// What follows a term written whole: a dot and what follows it, or `*`.
@@ -342,23 +396,24 @@ where
     let bare = just(Token::Hash)
         .ignore_then(word)
         .then(level.clone())
-        .map(|(name, level)| Ast::Bare(name, level));
+        .map_with(|(name, level), e| Ast::Bare(name, level, span(e)));
     let base = select! { Token::Base(b) => b }
         .labelled("type")
         .map_with(|b, e| (b, span(e)))
         .then(written_level.clone().or_not())
         .map(|((b, at), level)| Ast::Base(b, level, at));
     let key = just(Token::Key).map_with(|_, e| Ast::Key(span(e)));
+    let reach = reach.map_with(|body, e| (body, span(e)));
     let lambda = name
         .then_ignore(just(Token::FatArrow))
         .then(reach.clone())
-        .map_with(|(parameter, body), e| Ast::Lambda {
+        .map_with(|(parameter, (body, body_span)), e| Ast::Lambda {
             parameter,
             domain: None,
             body: Box::new(body),
             span: span(e),
-            arrow: false,
             domain_span: None,
+            body_span,
         });
     let recursive_type = select! { Token::Mu(_) => () }
         .labelled("μ")
@@ -374,7 +429,7 @@ where
         });
     let unit = just(Token::Open)
         .then(just(Token::Close))
-        .map(|_| Ast::Tuple(Vec::new(), true));
+        .map_with(|_, e| Ast::Tuple(Vec::new(), true, span(e)));
     let trailing_comma = just(Token::Comma).or_not();
     let paren = term
         .clone()
@@ -383,8 +438,8 @@ where
         .map_with(|inside, e| (inside, span(e)))
         .then(just(Token::FatArrow).ignore_then(reach.clone()).or_not())
         .validate(|((inside, at), body), e, emitter| {
-            let Some(body) = body else {
-                return parenthesized(inside);
+            let Some((body, body_span)) = body else {
+                return parenthesized(inside, at);
             };
             let (parameter, domain, domain_span) = match parameter(inside) {
                 Ok((parameter, domain, at)) => (parameter, Some(Box::new(domain)), Some(at)),
@@ -403,8 +458,8 @@ where
                 domain,
                 body: Box::new(body),
                 span: span(e),
-                arrow: false,
                 domain_span,
+                body_span,
             }
         });
     let boxed = term
@@ -412,13 +467,17 @@ where
         .then_ignore(trailing_comma)
         .or_not()
         .delimited_by(just(Token::OpenBrace), just(Token::CloseBrace))
-        .map(|t| Ast::Boxed(Box::new(t.unwrap_or_else(|| Ast::Tuple(Vec::new(), false)))));
+        .map_with(|inside, e| {
+            let at = span(e);
+            let inside = inside.unwrap_or_else(|| Ast::Tuple(Vec::new(), false, at.clone()));
+            Ast::Boxed(Box::new(inside), at)
+        });
     primary.define(
         choice((
             bare,
             base,
             key,
-            just(Token::Bang).map(|_| Ast::Sum(Vec::new())),
+            just(Token::Bang).map_with(|_, e| Ast::Sum(Vec::new(), span(e))),
             lambda,
             recursive_type,
             named,
@@ -432,10 +491,7 @@ where
     let positions = select! { Token::Number(n) => n }
         .try_map(|n: &str, span| positions(n).ok_or_else(|| natural_expected(span)))
         .labelled("position");
-    let index = choice((
-        positions.map(Step::Positions),
-        word.map(Step::Label),
-    ));
+    let index = choice((positions.map(Step::Positions), word.map(Step::Label)));
     let postfix = choice((
         just(Token::Dot).ignore_then(index),
         just(Token::Star).to(Step::Many),
@@ -458,10 +514,10 @@ where
                 .map_with(|a, e| Ast::Unbox(Box::new(a), span(e))),
             just(Token::Lift)
                 .ignore_then(head.clone())
-                .map(|a| Ast::Lift(Box::new(a))),
+                .map_with(|a, e| Ast::Lift(Box::new(a), span(e))),
             just(Token::Lower)
                 .ignore_then(head)
-                .map(|a| Ast::Lower(Box::new(a))),
+                .map_with(|a, e| Ast::Lower(Box::new(a), span(e))),
             just(Token::Fold)
                 .ignore_then(proj.clone())
                 .then(proj.clone())
@@ -477,27 +533,34 @@ where
     arrow.define(
         app.map_with(|domain, e| (domain, span(e)))
             .then(just(Token::Arrow).ignore_then(reach).or_not())
-            .map_with(|((domain, at), body), e| {
-                let Some(body) = body else {
+            .map_with(|((domain, at), codomain), e| {
+                let Some((codomain, _)) = codomain else {
                     return domain;
                 };
-                let (parameter, domain, domain_span) =
-                    parameter(domain).unwrap_or_else(|domain| ("", domain, at));
-                Ast::Lambda {
+                let (parameter, domain, domain_span) = match parameter(domain) {
+                    Ok((parameter, domain, at)) => (Some(parameter), domain, at),
+                    Err(domain) => (None, domain, at),
+                };
+                Ast::Arrow {
                     parameter,
-                    domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
-                    body: Box::new(body),
+                    domain: Box::new(domain),
+                    codomain: Box::new(codomain),
                     span: span(e),
-                    arrow: true,
-                    domain_span: Some(domain_span),
+                    domain_span,
                 }
             })
             .boxed(),
     );
     element.define(
         word.then_ignore(just(Token::Colon))
-            .then(arrow.clone())
-            .map_with(|(label, content), e| Ast::Field(label, Box::new(content), span(e), false))
+            .then(arrow.clone().map_with(|content, e| (content, span(e))))
+            .map_with(|(label, (content, content_span)), e| Ast::Field {
+                label,
+                content: Box::new(content),
+                span: span(e),
+                content_span,
+                bracketed: false,
+            })
             .or(arrow)
             .boxed(),
     );
@@ -505,17 +568,17 @@ where
         .separated_by(just(Token::Comma))
         .at_least(1)
         .collect::<Vec<_>>()
-        .map(|parts| one_or(parts, |parts| Ast::Tuple(parts, false)));
+        .map_with(|parts, e| one_or(parts, |parts| Ast::Tuple(parts, false, span(e))));
     let meet = tuple
         .separated_by(just(Token::Ampersand))
         .at_least(1)
         .collect::<Vec<_>>()
-        .map(|parts| one_or(parts, Ast::Meet));
+        .map_with(|parts, e| one_or(parts, |parts| Ast::Meet(parts, span(e))));
     sum.define(
         meet.separated_by(just(Token::Bar))
             .at_least(1)
             .collect::<Vec<_>>()
-            .map(|parts| one_or(parts, Ast::Sum))
+            .map_with(|parts, e| one_or(parts, |parts| Ast::Sum(parts, span(e))))
             .boxed(),
     );
     let type_of = sum.clone().labelled("type").map_with(|t, e| (t, span(e)));
@@ -615,7 +678,7 @@ where
             name,
             span: at,
             type_of: Some(Box::new(type_of)),
-            value: Ast::Sum(Vec::new()),
+            value: Ast::Sum(Vec::new(), type_span.clone()),
             value_span: type_span,
             whole: span(e),
             qualifier: Qualifier::Public,
@@ -810,16 +873,27 @@ fn positions(number: &str) -> Option<Vec<usize>> {
 }
 
 /// `ast` as written between parentheses: a tuple or a label says so.
-pub(super) fn parenthesized(ast: Ast<'_>) -> Ast<'_> {
+fn parenthesized(ast: Ast<'_>, at: Span) -> Ast<'_> {
     match ast {
-        Ast::Tuple(parts, _) => Ast::Tuple(parts, true),
-        Ast::Field(label, content, span, _) => Ast::Field(label, content, span, true),
+        Ast::Tuple(parts, _, _) => Ast::Tuple(parts, true, at),
+        Ast::Field {
+            label,
+            content,
+            content_span,
+            ..
+        } => Ast::Field {
+            label,
+            content,
+            span: at,
+            content_span,
+            bracketed: true,
+        },
         ast => ast,
     }
 }
 
 /// The one part itself, or several joined by `join`.
-fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: fn(Vec<Ast<'s>>) -> Ast<'s>) -> Ast<'s> {
+fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: impl FnOnce(Vec<Ast<'s>>) -> Ast<'s>) -> Ast<'s> {
     match parts.len() {
         1 => parts.remove(0),
         _ => join(parts),

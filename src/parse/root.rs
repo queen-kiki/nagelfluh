@@ -49,8 +49,8 @@ fn level<'s>(
                 domain: Some(Box::new(type_of)),
                 body: Box::new(level(rest, result, givens)),
                 span: statement.whole.clone(),
-                arrow: false,
                 domain_span: Some(statement.value_span.clone()),
+                body_span: statement.whole.end..statement.whole.end,
             };
             return definitions(statements, record(entries, Some(function)));
         }
@@ -69,11 +69,17 @@ fn level<'s>(
 fn record<'s>(entries: Vec<(&'s str, Span)>, function: Option<Ast<'s>>) -> Ast<'s> {
     let fields = entries.into_iter().map(|(name, span)| {
         let value = Ast::Name(name, span.clone());
-        Ast::Field(name, Box::new(value), span, false)
+        Ast::Field {
+            label: name,
+            content: Box::new(value),
+            span: span.clone(),
+            content_span: span,
+            bracketed: false,
+        }
     });
     let mut parts: Vec<Ast<'s>> = fields.chain(function).collect();
     match parts.len() {
         1 => parts.remove(0),
-        _ => Ast::Tuple(parts, true),
+        _ => Ast::Tuple(parts, true, Span::default()),
     }
 }
