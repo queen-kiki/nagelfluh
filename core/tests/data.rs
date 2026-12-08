@@ -196,9 +196,9 @@ fn a_label_selects_what_its_boxes_hold() {
 #[test]
 fn the_types_known_by_a_name_print_by_it_and_keep_it_as_the_laws_say() {
     let any = Data::anything().unwrap();
-    assert_eq!(any.to_string(), "Any");
-    assert_eq!(any.shifted(1).to_string(), "Any");
-    assert_eq!(Data::atom().unwrap().many().unwrap().to_string(), "Any");
+    assert_eq!(any.to_string(), "Atom*");
+    assert_eq!(any.shifted(1).to_string(), "Atom*");
+    assert_eq!(Data::atom().unwrap().many().unwrap().to_string(), "Atom*");
     assert_eq!(Data::atom_on(1).unwrap().shifted(1).to_string(), "Atom@2");
     assert!(any.is_anything().unwrap());
     assert!(!name("a").is_anything().unwrap());

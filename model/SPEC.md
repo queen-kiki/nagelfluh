@@ -26,7 +26,7 @@ a file is.
 | `unbox a`   `a.l`   `a.i` | what an unlabelled box holds; what the boxes labelled `l` hold; the atom at position `i` |
 | `lift a`   `lower a` | `a` one level up; one level down |
 | `T*` | every run of atoms of `T` |
-| `Atom`   `Atom@n`   `Any` | any atom of data, any on level `n`; any data |
+| `Atom`   `Atom@n` | any atom of data; any on level `n` |
 | `Univ@n` | the type of the values on level `n`, `Atom@(n+1)*` |
 | `e :: T` | the part of `e` that has the type `T` |
 | `let x = v; e`   `let x :: T = v; e` | `e` with `v`, of the type `T`, for `x` |
@@ -40,7 +40,7 @@ a file is.
 From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, `T*`, `lift` and `lower`,
 application, `.l` and `.i`. So `a, b & c, d | e` is `((a, b) & (c, d)) | e`. A lambda and a `μ`
 reach as far to the right as they can. A keyword is never a name: `def let given mod use native
-private lift lower μ mu unbox fold key Univ Atom Any`. A leaf is a name: the kernel has no
+private lift lower μ mu unbox fold key Univ Atom`. A leaf is a name: the kernel has no
 numbers and no texts, and no base type but the names on a level; a base type `P@n` of the Lean
 core is one the kernel does not make.
 
@@ -77,7 +77,9 @@ A file is the record of its declarations in order, each `def` and each `mod` tha
 that a function is the function on the domain its type gives [14.12]. A `let` with a type is
 the same. `mod m` binds `m` to the file `m`; files
 form a DAG. The entry `main` holds a file's result by convention. Unless a file says
-`#![no_std]`, it starts with `private mod std; use std.prelude.*;`.
+`#![no_std]`, it starts with `private mod std; use std.prelude.*;`. The prelude defines
+`Any`, any data, as `Atom*` [10.8], and `Type` as `Univ@1`; the rules below write `Any` for
+that data.
 
 ### Ahead of the Lean core
 

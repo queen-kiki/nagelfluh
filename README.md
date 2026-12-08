@@ -188,7 +188,8 @@ eighty lines and shows what to do with them.
 | `lift a`, `lower a` | `a` one level up, where it is a type; one level down |
 | `key` | the key of the function it is written in, or of the file: `key.seal a` puts `a` in a box no name can make or read, `key.open b` reads such boxes |
 | `#tea@1` | `lift #tea`, written short |
-| `Atom`, `Atom@n`, `Any` | any atom, any on level `n`, any data: the types that are already there |
+| `Atom`, `Atom@n` | any atom, any on level `n`: the types that are already there |
+| `Any` | any data, `Atom*`, from the prelude |
 | `Univ@n`, `Type` | the type of the values on level `n`; `Type` is `Univ@1`, from the prelude |
 | `T*` | any number of `T` in a row |
 | `μ T. d` | a recursive type; `mu` if your keyboard has no `μ` |

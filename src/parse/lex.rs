@@ -20,9 +20,8 @@ pub enum Token<'s> {
     Number(&'s str),
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Name(&'s str),
-    /// One of the core's types, `Atom`, `Any` and `Univ`, as written.
+    /// One of the core's types, `Atom` and `Univ`, as written.
     #[token("Atom", |lex| lex.slice())]
-    #[token("Any", |lex| lex.slice())]
     #[token("Univ", |lex| lex.slice())]
     Base(&'s str),
     #[token("unbox")]

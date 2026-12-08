@@ -38,8 +38,8 @@ const CLEAN: &[(&str, &str, &str)] = &[
     ("Univ@1", "Univ@1", "Univ@2"),
     ("Atom", "Atom", "Atom"),
     ("Atom@1", "Atom@1", "Atom@2"),
-    ("Any", "Any", "Any"),
-    ("Atom*", "Any", "Any"),
+    ("Atom*", "Atom*", "Atom*"),
+    ("Atom*", "Atom*", "Atom*"),
     ("(#a | #b)*", "(#a | #b)*", "(#a@1 | #b@1)*"),
     (
         "s: (s: (z: ())) :: NatTree",
@@ -58,7 +58,11 @@ const CLEAN: &[(&str, &str, &str)] = &[
         "(x :: #a@1 | #b@1) => x, x",
         "(#a@1 | #b@1) -> ((#a@1 | #b@1), (#a@1 | #b@1))",
     ),
-    ("x => y => (x, y)", "x => y => x, y", "Any -> Any -> Any"),
+    (
+        "x => y => (x, y)",
+        "x => y => x, y",
+        "Atom* -> Atom* -> Atom*",
+    ),
     (
         "(x :: lift #a | lift #b@1) => x",
         "(x :: #a@1 | #b@2) => x",
@@ -76,7 +80,7 @@ const CLEAN: &[(&str, &str, &str)] = &[
         "#c@1",
     ),
     (
-        "let f = (x :: Any) => (x, x); f (f #a)",
+        "let f = (x :: Atom*) => (x, x); f (f #a)",
         "#a, #a, #a, #a",
         "#a@1, #a@1, #a@1, #a@1",
     ),
@@ -234,9 +238,9 @@ fn a_function_that_takes_less_than_its_type_asks_does_not_fit() {
     let wide = format!("{types} ((g :: I -> I) => g #a) ((x :: N) => x)");
     assert_eq!(value_of(&wide), ("#a".into(), vec![]));
     assert_eq!(type_of(&wide).1, vec![]);
-    let not_every = format!("{types} ((h :: Any -> Any) => h #a) ((x :: N) => x)");
+    let not_every = format!("{types} ((h :: Atom* -> Atom*) => h #a) ((x :: N) => x)");
     assert_eq!(value_of(&not_every), ("#a".into(), dropped));
-    let generic = "let twice = (S :: Any) => (f :: S -> S) => (z :: S) => f (f z); \
+    let generic = "let twice = (S :: Atom*) => (f :: S -> S) => (z :: S) => f (f z); \
         twice (lift (#a | #b)) (((x :: lift #a) => #b) | ((x :: lift #b) => #a)) #a";
     assert_eq!(value_of(generic), ("#a".into(), vec![]));
     assert_eq!(type_of(generic).1, vec![]);
@@ -310,12 +314,12 @@ fn a_result_type_that_depends_on_the_argument_is_settled_at_the_call() {
 fn alternatives_of_functions_fit_a_function_type_together() {
     let either = "let N = lift (#a | #b); let T = lift (#c | #d); \
         let either = ((x :: N) => #n) | ((x :: T) => #t);";
-    let both = format!("{either} ((h :: (N | T) -> Any) => h (#a | #c)) either");
+    let both = format!("{either} ((h :: (N | T) -> Atom*) => h (#a | #c)) either");
     assert_eq!(value_of(&both), ("#n | #t".into(), vec![]));
     assert_eq!(type_of(&both).1, vec![]);
-    let one = format!("{either} ((h :: (N | T) -> Any) => h #a) either");
+    let one = format!("{either} ((h :: (N | T) -> Atom*) => h #a) either");
     assert_eq!(value_of(&one), ("#n".into(), vec![]));
-    let more = format!("{either} ((h :: (N | T | #x@1) -> Any) => h #a) either");
+    let more = format!("{either} ((h :: (N | T | #x@1) -> Atom*) => h #a) either");
     assert_eq!(value_of(&more).1, vec![FindingKind::ArgumentDropped]);
 }
 
@@ -341,10 +345,10 @@ fn a_recursive_type_holds_the_values_of_every_depth() {
 #[test]
 fn fold_replaces_every_box_innermost_first() {
     assert_eq!(
-        value_of("fold ((b :: Any) => unbox b) {#a, {#b}}"),
+        value_of("fold ((b :: Atom*) => unbox b) {#a, {#b}}"),
         ("#a, #b".into(), vec![])
     );
-    let leaves = "fold (((n :: (leaf: Atom@1)) => n.leaf) | ((n :: (node: Any)) => n.node)) \
+    let leaves = "fold (((n :: (leaf: Atom@1)) => n.leaf) | ((n :: (node: Atom*)) => n.node)) \
         (node: (leaf: #e, node: (leaf: #f, leaf: #g)))";
     assert_eq!(value_of(leaves), ("#e, #f, #g".into(), vec![]));
     assert_eq!(type_of(leaves).1, vec![]);
@@ -400,31 +404,31 @@ fn joins_that_may_not_be_meant_are_warned_about() {
     let overlapping = "multiple definitions with overlapping argument types";
     let cases: [(&str, &[&str]); 6] = [
         (
-            "def f :: N -> Any = (x :: N) => #n;\n\
-             def f :: O -> Any = (x :: O) => #t;",
+            "def f :: N -> Atom* = (x :: N) => #n;\n\
+             def f :: O -> Atom* = (x :: O) => #t;",
             &[],
         ),
         (
-            "def g :: N -> Any = (x :: N) => #a;\n\
-             def g :: N -> Any = (x :: N) => #b;",
+            "def g :: N -> Atom* = (x :: N) => #a;\n\
+             def g :: N -> Atom* = (x :: N) => #b;",
             &[same],
         ),
         (
-            "def h :: N -> Any = (x :: N) => #a;\n\
-             def h :: I -> Any = (x :: I) => #b;",
+            "def h :: N -> Atom* = (x :: N) => #a;\n\
+             def h :: I -> Atom* = (x :: I) => #b;",
             &[overlapping],
         ),
         (
-            "def k :: N -> N -> Any = (x :: N) => (y :: N) => #a;\n\
-             def k :: N -> O -> Any = (x :: N) => (y :: O) => #b;",
+            "def k :: N -> N -> Atom* = (x :: N) => (y :: N) => #a;\n\
+             def k :: N -> O -> Atom* = (x :: N) => (y :: O) => #b;",
             &[],
         ),
         (
-            "def c :: Any = #a;\ndef c :: Any = #b;",
+            "def c :: Atom* = #a;\ndef c :: Atom* = #b;",
             &["multiple definitions of constant"],
         ),
         (
-            "def d :: Any = #a | #b;\ndef d :: Any = #a;",
+            "def d :: Atom* = #a | #b;\ndef d :: Atom* = #a;",
             &["additional declaration does nothing"],
         ),
     ];
@@ -436,7 +440,7 @@ fn joins_that_may_not_be_meant_are_warned_about() {
 /// `use e.*` brings in the labels every value of `e` has, and says which it leaves out.
 #[test]
 fn use_of_a_record_says_what_it_leaves_out() {
-    let source = "def r :: Any = (a: #a) | (a: #b, b: #c);\nuse r.*;\ndef main :: Any = a;";
+    let source = "def r :: Atom* = (a: #a) | (a: #b, b: #c);\nuse r.*;\ndef main :: Atom* = a;";
     assert_eq!(warned(source), ["use leaves out b"]);
     let main = ran(&file(&format!("#![no_std]\n{source}")));
     assert_eq!(nagelfluh::parse::print(&main.value), "#a | #b");
@@ -487,24 +491,24 @@ fn nested_parameters_are_read_once() {
 #[test]
 fn a_misplaced_statement_and_a_wrong_qualifier_are_named() {
     let cases = [
-        ("private given x :: Any;", "given cannot be private"),
-        ("native def a :: Any = #a;", "def cannot be native"),
+        ("private given x :: Atom*;", "given cannot be private"),
+        ("native def a :: Atom* = #a;", "def cannot be native"),
         (
-            "def r :: Any = (b: #b);\nprivate use r.b;",
+            "def r :: Atom* = (b: #b);\nprivate use r.b;",
             "use cannot be private",
         ),
-        ("private private def a :: Any = #a;", "private twice"),
+        ("private private def a :: Atom* = #a;", "private twice"),
         ("let a = #a;", "let is only in a term"),
         (
-            "def a :: Any = let b = #a; def c :: Any = b; c;",
+            "def a :: Atom* = let b = #a; def c :: Atom* = b; c;",
             "def is only at the top of a file",
         ),
         (
-            "def a :: Any = private let b = #a; b;",
+            "def a :: Atom* = private let b = #a; b;",
             "private is only at the top of a file",
         ),
         (
-            "def a :: Any = (x) => x;",
+            "def a :: Atom* = (x) => x;",
             "a parameter is written (x :: T)",
         ),
     ];
@@ -517,11 +521,11 @@ fn a_misplaced_statement_and_a_wrong_qualifier_are_named() {
 fn what_was_expected_is_said_shortly() {
     let cases = [
         (
-            "def a :: Any = #a\ndef b :: Any = #b;",
+            "def a :: Atom* = #a\ndef b :: Atom* = #b;",
             "found 'def', expected ';'",
         ),
-        ("def a :: Any = (#a, #b;", "found ';', expected ')'"),
-        ("def a :: Any = \"x\";", "found '\"', expected term"),
+        ("def a :: Atom* = (#a, #b;", "found ';', expected ')'"),
+        ("def a :: Atom* = \"x\";", "found '\"', expected term"),
         ("def a :: ;", "found ';', expected type"),
     ];
     for (source, message) in cases {
@@ -532,7 +536,7 @@ fn what_was_expected_is_said_shortly() {
 /// An item that does not parse is skipped to the next item, past the statements of a term.
 #[test]
 fn an_item_that_does_not_parse_is_skipped_to_the_next() {
-    let source = "def a :: Any = let b = #a; (b;\ndef c :: Any = #c;";
+    let source = "def a :: Atom* = let b = #a; (b;\ndef c :: Atom* = #c;";
     assert_eq!(syntax_errors(source), ["found ';', expected ')'"]);
 }
 
@@ -604,7 +608,7 @@ fn the_example_runs_and_checks() {
 #[test]
 fn a_value_that_may_be_nothing_is_a_type_error() {
     let typed = |term: &str| {
-        let source = format!("{TYPES}given in :: (x: N);\ndef main :: Any = {term};");
+        let source = format!("{TYPES}given in :: (x: N);\ndef main :: Atom* = {term};");
         let mut found = kinds(&support::checked(&file(&source)));
         // The type of `main` asks again whether its value is something.
         found.dedup();
@@ -629,7 +633,7 @@ fn a_value_that_may_be_nothing_is_a_type_error() {
 fn alternatives_that_take_an_argument_together_give_something() {
     let source = format!(
         "{TYPES}given in :: (s: (circle: N | square: N));\n\
-        def main :: Any = (((c :: (circle: N)) => {{c.circle}}) \
+        def main :: Atom* = (((c :: (circle: N)) => {{c.circle}}) \
         | ((q :: (square: N)) => {{q.square}})) in.s;"
     );
     let outcome = support::checked(&file(&source));
@@ -650,7 +654,7 @@ fn a_fold_has_the_type_its_function_gives() {
     let typed = |handlers: &str| {
         let source = format!(
             "{TYPES}given in :: (tree: μ T. leaf: N | node: (T, T));\n\
-             def main :: Any = fold ({handlers}) in.tree;"
+             def main :: Atom* = fold ({handlers}) in.tree;"
         );
         let outcome = support::checked(&file(&source));
         (
@@ -675,12 +679,12 @@ fn a_fold_that_builds_a_tuple_has_a_type() {
     let typed = |of_layer: &str| {
         let source = format!(
             "{TYPES}given in :: (drink: (μ L. glass: () | layer: (N, L)));\n\
-             def main :: Any = fold (((g :: (glass: ())) => ()) | ({of_layer})) in.drink;"
+             def main :: Atom* = fold (((g :: (glass: ())) => ()) | ({of_layer})) in.drink;"
         );
         kinds(&support::checked(&file(&source)))
     };
     assert_eq!(typed("(l :: (layer: (N, N*))) => l.layer"), []);
-    assert_eq!(typed("(l :: (layer: Any)) => l.layer"), []);
+    assert_eq!(typed("(l :: (layer: Atom*)) => l.layer"), []);
     // A function that takes less under a layer than is there is not given it.
     assert!(typed("(l :: (layer: (N, N))) => l.layer").contains(&FindingKind::ArgumentDropped));
 }

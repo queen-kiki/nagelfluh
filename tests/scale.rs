@@ -66,9 +66,9 @@ fn a_deep_chain_of_definitions_is_checked_and_run() {
 fn a_fold_over_a_long_chain_runs_quickly() {
     let long = chain(FOLD_LENGTH);
     let started = Instant::now();
-    let folded = value(&format!("def main :: Any = fold (x => x) ({long});"));
+    let folded = value(&format!("def main :: Atom* = fold (x => x) ({long});"));
     let took = started.elapsed();
     eprintln!("fold over a chain of {FOLD_LENGTH}: {took:?}");
-    assert_eq!(folded, value(&format!("def main :: Any = {long};")));
+    assert_eq!(folded, value(&format!("def main :: Atom* = {long};")));
     assert!(took < FOLD_BUDGET, "{took:?}");
 }

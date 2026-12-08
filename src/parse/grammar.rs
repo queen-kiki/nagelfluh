@@ -32,7 +32,7 @@
 //!                  | "(" term ")" ("=>" body)? | "{" term? "}" | name "=>" body
 //!                  | "μ" name "." body
 //! atom            := "#" word level?
-//! base            := "Atom" | "Any" | "Univ"
+//! base            := "Atom" | "Univ"
 //! level           := "@" int
 //! ```
 //!
@@ -122,7 +122,7 @@ pub enum Ast<'s> {
     Name(&'s str, Span),
     /// `name@n`, which no name has: only a base type has levels.
     Levelled(&'s str, Level, Span),
-    /// `Atom`, `Any` or `Univ`, with the level written after it.
+    /// `Atom` or `Univ`, with the level written after it.
     Base(&'s str, Option<Level>, Span),
     /// `#name`, or `#name@n` with a level; the name may be a keyword.
     Bare(&'s str, Level),

@@ -74,7 +74,8 @@ no numbers and no texts. A type is data one level up, written with the same form
 | `t.l`, `t.i` | `got`, `projected` | what the boxes labelled `l` hold; the atom at position `i` |
 | `T*` | `many` | every run of the single atoms of `T` |
 | `lift a` | `shifted` | every leaf moved by levels |
-| `Atom`, `Atom@n`, `Any` | `Data::atom`, `atom_on`, `anything` | any single atom, any on level n, any tuple |
+| `Atom`, `Atom@n` | `Data::atom`, `atom_on` | any single atom, any on level n |
+| `Atom*`, which the prelude names `Any` | `Data::anything` | any tuple |
 | `Univ@n` | `atom_on(n + 1)` and `many` | the values on level `n` |
 | `μ T. d` | `Data::variable`, `Data::recursive` | the least data that is its own description |
 

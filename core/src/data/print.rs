@@ -1,7 +1,7 @@
 //! Data as text, for a person. Alternatives are joined by `|`, the places of a tuple by `,`;
 //! `#x` is a name, `label: content` and `{content}` are boxes, `T*` is a run, `μ T. d` a
 //! recursive type. A base type prints by its name, with its level when that is not 1; a leaf
-//! with its level when that is not 0; `Any`, `Atom` and `Atom@n` by their names. Given
+//! with its level when that is not 0; `Atom` and `Atom@n` by their names, and every piece of data `Atom*`. Given
 //! `Names`, a piece that is the same as a named one is written by its name, and the leaves of a
 //! set by the named sets that cover them, the largest first, then the rest; a name only where
 //! it is shorter than what it stands for. Over 300 lines: the
@@ -121,7 +121,7 @@ impl Writer<'_> {
             return name;
         }
         match data.known_as() {
-            Name::Anything => return "Any".to_owned(),
+            Name::Anything => return "Atom*".to_owned(),
             Name::Atom => return "Atom".to_owned(),
             Name::AtomOn(level) => return format!("Atom@{level}"),
             Name::Univ(level) => return format!("Univ@{level}"),

@@ -50,3 +50,13 @@ fn a_file_with_givens_is_not_run() {
     let source = "given in :: (x: Atom@1);\ndef main :: Atom@1 = in.x;\n";
     assert_eq!(nf(&["run"], "givens-run", source), (false, String::new()));
 }
+
+/// A type the prelude names is written by its name in what `nf` says of the file.
+#[test]
+fn a_type_is_written_by_the_name_the_prelude_gives_it() {
+    let source = "def f :: Any -> Any = x => x;\n";
+    assert_eq!(
+        nf(&["check"], "any", source),
+        (true, "f :: Any -> Any".into())
+    );
+}

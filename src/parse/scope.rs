@@ -62,13 +62,17 @@ impl Scope {
                 self.record.joins.push(Join { new, earlier });
             }
         }
+        let recorded = match (&value, &known) {
+            (None, Known::Value(known)) => Some(known.clone()),
+            _ => None,
+        };
         self.binders.push(Binder {
             name: name.to_owned(),
             value,
             known,
             outer: self.chain,
         });
-        self.chain = Some(self.record.bind(name, value, self.chain));
+        self.chain = Some(self.record.bind(name, value, recorded, self.chain));
     }
 
     /// The innermost binder no longer bound.
@@ -125,6 +129,9 @@ pub struct Scopes {
 struct Entry {
     name: String,
     value: Option<Place>,
+    /// The value of a binder that has no place, when it is known where it is written: a label
+    /// of `use e.*`.
+    known: Option<Value>,
     outer: Option<usize>,
 }
 
@@ -135,10 +142,17 @@ impl Scopes {
     }
 
     /// A new entry, `name` bound inside `outer`; its index.
-    fn bind(&mut self, name: &str, value: Option<Place>, outer: Option<usize>) -> usize {
+    fn bind(
+        &mut self,
+        name: &str,
+        value: Option<Place>,
+        known: Option<Value>,
+        outer: Option<usize>,
+    ) -> usize {
         self.entries.push(Entry {
             name: name.to_owned(),
             value,
+            known,
             outer,
         });
         self.entries.len() - 1
@@ -172,8 +186,10 @@ impl Scopes {
             if !written(&entry.name) {
                 continue;
             }
-            let value = entry.value.and_then(|value| seen.get(&value));
-            let named = value.map(|value| pieces(&entry.name, value));
+            let seen_at = entry.value.and_then(|value| seen.get(&value)).cloned();
+            // What a check sees at a value's place is its type, one level up from it.
+            let value = seen_at.or_else(|| entry.known.as_ref().map(|known| known.shifted(1)));
+            let named = value.map(|value| pieces(&entry.name, &value));
             match values.iter_mut().find(|(name, _)| *name == entry.name) {
                 Some((_, joined)) => *joined = joined.take().zip(named).map(join_pieces),
                 None => values.push((&entry.name, named)),

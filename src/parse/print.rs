@@ -90,7 +90,8 @@ fn data_text(data: &Data) -> String {
 /// `data`, its pieces that have a name in `names` written by it.
 fn named_text(data: &Data, names: &Names) -> String {
     match is_any(data) {
-        true => "Any".to_owned(),
+        // Written as the one piece of data that is every piece, which a name may stand for.
+        true => format!("({})", super::ANY.written_with(names)),
         false => {
             let simplified = data.simplified().unwrap_or_else(|_| data.clone());
             format!("({})", simplified.written_with(names))

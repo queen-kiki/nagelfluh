@@ -89,16 +89,16 @@ pub(crate) static ANY: std::sync::LazyLock<Data> =
     std::sync::LazyLock::new(|| Data::anything().expect("Any is a type"));
 
 /// The core's types, which are keywords.
-pub const BASE_TYPES: &[&str] = &["Atom", "Any", "Univ"];
+pub const BASE_TYPES: &[&str] = &["Atom", "Univ"];
 
 /// The core's type `name`: as it is without a level, or written `name@level` [10.3], [10.6].
-/// `Atom` without a level is every atom; `Any` has no level; `Univ` has one, `Univ@n` being
-/// the type of the values on level `n`, `Atom@(n+1)*` [10.9]. `None` for one written otherwise.
+/// `Atom` without a level is every atom; `Univ` has one, `Univ@n` being the type of the values
+/// on level `n`, `Atom@(n+1)*` [10.9]. `None` for one written otherwise. `Any`, `Atom*`, is the
+/// prelude's.
 pub fn core_type(name: &str, level: Option<Level>) -> Option<Data> {
     match (name, level) {
         ("Atom", None) => Data::atom().ok(),
         ("Atom", Some(level)) => Data::atom_on(level).ok(),
-        ("Any", None) => Some(ANY.clone()),
         ("Univ", Some(level)) => Data::atom_on(level + 1).ok()?.many().ok(),
         _ => None,
     }

@@ -75,7 +75,7 @@ fn the_server_publishes_diagnostics_answers_hover_and_shuts_down() {
     assert_eq!(capabilities["hoverProvider"], json!(true));
     client.notify("initialized", json!({}));
 
-    let text = "given x :: Atom@1;\ndef main :: Any = adopt x;\n";
+    let text = "given x :: Atom@1;\ndef main :: Atom* = adopt x;\n";
     let opened = json!({
         "textDocument": { "uri": URI, "languageId": "nagelfluh", "version": 1, "text": text }
     });

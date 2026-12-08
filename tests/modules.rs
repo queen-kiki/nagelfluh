@@ -71,13 +71,13 @@ fn check_errors(host: &Host, source: &str) -> Vec<FindingKind> {
 fn a_file_uses_a_file_and_reads_its_members_by_label() {
     let host = Host::new().with_source("shapes", "def a :: Atom@1 = #a;\ndef b :: Atom@1 = #b;");
     assert_eq!(
-        value(&host, "mod shapes;\ndef main :: Any = shapes.b;"),
+        value(&host, "mod shapes;\ndef main :: Atom* = shapes.b;"),
         "#b"
     );
     assert_eq!(
         value(
             &host,
-            "mod shapes;\ndef main :: Any = (shapes.a, shapes.b);"
+            "mod shapes;\ndef main :: Atom* = (shapes.a, shapes.b);"
         ),
         "#a, #b"
     );
@@ -98,8 +98,8 @@ fn a_private_definition_is_not_a_member() {
         "m",
         "private def hidden :: Atom@1 = #c;\ndef a :: Atom@1 = hidden;",
     );
-    assert_eq!(value(&host, "mod m;\ndef main :: Any = m.a;"), "#c");
-    let (_, errors) = run(&host, "mod m;\ndef main :: Any = m.hidden;").unwrap();
+    assert_eq!(value(&host, "mod m;\ndef main :: Atom* = m.a;"), "#c");
+    let (_, errors) = run(&host, "mod m;\ndef main :: Atom* = m.hidden;").unwrap();
     assert!(
         errors.iter().any(|e| matches!(e, FindingKind::NoSuchBox)),
         "{errors:?}"
@@ -112,9 +112,13 @@ fn a_module_provides_a_type() {
         def Rgb :: Univ@1 = (Shade, Shade, Shade);\n\
         def grey :: Shade -> Rgb = (v :: Shade) => (v, v, v);";
     let host = Host::new().with_source("colour", colour);
-    let user = "mod colour;\ndef main :: Any = colour.grey #dark :: colour.Rgb;";
+    let user = "mod colour;\ndef main :: Atom* = colour.grey #dark :: colour.Rgb;";
     assert_eq!(value(&host, user), "#dark, #dark, #dark");
-    let (_, errors) = run(&host, "mod colour;\ndef main :: Any = #dark :: colour.Rgb;").unwrap();
+    let (_, errors) = run(
+        &host,
+        "mod colour;\ndef main :: Atom* = #dark :: colour.Rgb;",
+    )
+    .unwrap();
     assert!(!errors.is_empty());
 }
 
@@ -122,13 +126,13 @@ fn a_module_provides_a_type() {
 /// its record is the result of the last.
 #[test]
 fn a_file_with_givens_is_a_function_of_each_in_turn() {
-    let bulb = "given p :: (power: Atom@1);\ngiven q :: (size: Atom@1);\ndef main :: Any = (q.size, p.power);";
+    let bulb = "given p :: (power: Atom@1);\ngiven q :: (size: Atom@1);\ndef main :: Atom* = (q.size, p.power);";
     let host = Host::new().with_source("bulb", bulb);
-    let user = "mod bulb;\ndef main :: Any = (bulb (power: #high) (size: #small)).main;";
+    let user = "mod bulb;\ndef main :: Atom* = (bulb (power: #high) (size: #small)).main;";
     assert_eq!(value(&host, user), "#small, #high");
     for wrong in [
-        "mod bulb;\ndef main :: Any = (bulb (pow: #high) (size: #small)).main;",
-        "mod bulb;\ndef main :: Any = (bulb (power: #high) (power: #small)).main;",
+        "mod bulb;\ndef main :: Atom* = (bulb (pow: #high) (size: #small)).main;",
+        "mod bulb;\ndef main :: Atom* = (bulb (power: #high) (power: #small)).main;",
     ] {
         let (_, errors) = run(&host, wrong).unwrap();
         assert!(
@@ -142,7 +146,7 @@ fn a_file_with_givens_is_a_function_of_each_in_turn() {
 
 #[test]
 fn each_given_is_one_input_in_order() {
-    let source = "given a :: (x: Atom@1);\ngiven b :: (x: Atom@1, y: Atom@1);\ndef main :: Any = (a.x, b.x, b.y);";
+    let source = "given a :: (x: Atom@1);\ngiven b :: (x: Atom@1, y: Atom@1);\ndef main :: Atom* = (a.x, b.x, b.y);";
     let parsed = parse_file(source, &core_environment(), &Host::new()).unwrap();
     let labels: Vec<_> = parsed.givens.iter().map(|g| g.label.clone()).collect();
     assert_eq!(labels, ["a", "b"]);
@@ -152,7 +156,7 @@ fn each_given_is_one_input_in_order() {
 /// and the name is the join of their values.
 #[test]
 fn two_givens_of_one_name_are_two_inputs_whose_values_join() {
-    let source = "given x :: Atom@1;\ngiven x :: Atom@1;\ndef main :: Any = x;";
+    let source = "given x :: Atom@1;\ngiven x :: Atom@1;\ndef main :: Atom* = x;";
     let (value, errors) = run_on(&Host::new(), source, &[name("a"), name("b")]).unwrap();
     assert_eq!(value, "#a | #b");
     assert!(errors.is_empty(), "{errors:?}");
@@ -160,7 +164,7 @@ fn two_givens_of_one_name_are_two_inputs_whose_values_join() {
 
 #[test]
 fn a_given_whose_type_uses_a_failed_mod_reports_the_mod_only() {
-    let source = "mod nope;\ngiven i :: (x: nope.T);\ndef main :: Any = i.x;";
+    let source = "mod nope;\ngiven i :: (x: nope.T);\ndef main :: Atom* = i.x;";
     let errors = syntax_errors(
         &Host::new().with_source("sdf", "def a :: Atom@1 = #a;"),
         source,
@@ -188,7 +192,10 @@ fn a_module_the_host_does_not_know_is_an_error_at_its_name() {
 fn a_definition_of_a_module_s_name_joins_it() {
     let host = Host::new().with_source("m", "def a :: Atom@1 = #a;");
     assert_eq!(
-        value(&host, "mod m;\ndef m :: Atom@1 = #b;\ndef main :: Any = m;"),
+        value(
+            &host,
+            "mod m;\ndef m :: Atom@1 = #b;\ndef main :: Atom* = m;"
+        ),
         "#b | a: #a"
     );
 }
@@ -196,9 +203,9 @@ fn a_definition_of_a_module_s_name_joins_it() {
 #[test]
 fn a_cycle_of_mod_is_an_error_naming_the_cycle() {
     let host = Host::new()
-        .with_source("a", "mod b;\ndef x :: Any = b.x;")
-        .with_source("b", "mod a;\ndef x :: Any = a.x;");
-    let errors = syntax_errors(&host, "mod a;\ndef main :: Any = a.x;");
+        .with_source("a", "mod b;\ndef x :: Atom* = b.x;")
+        .with_source("b", "mod a;\ndef x :: Atom* = a.x;");
+    let errors = syntax_errors(&host, "mod a;\ndef main :: Atom* = a.x;");
     let [SyntaxError::Module { error, .. }] = errors.as_slice() else {
         panic!("{errors:?}")
     };
@@ -217,7 +224,7 @@ fn a_module_used_twice_is_evaluated_once() {
         .with_source("a", "mod m;\ndef x :: Atom@1 = m.x;")
         .with_source("b", "mod m;\ndef y :: Atom@1 = m.x;");
     assert_eq!(
-        value(&host, "mod a;\nmod b;\ndef main :: Any = (a.x, b.y);"),
+        value(&host, "mod a;\nmod b;\ndef main :: Atom* = (a.x, b.y);"),
         "#a, #a"
     );
     assert_eq!(host.loads(), 3);
@@ -228,7 +235,7 @@ fn an_unchanged_module_is_not_loaded_again_and_a_changed_one_is() {
     let mut host = Host::new()
         .with_source("m", "def x :: Atom@1 = #a;")
         .with_source("a", "mod m;\ndef x :: Atom@1 = m.x;");
-    let user = "mod a;\ndef main :: Any = a.x;";
+    let user = "mod a;\ndef main :: Atom* = a.x;";
     assert_eq!(value(&host, user), "#a");
     let loads = host.loads();
     assert_eq!(value(&host, user), "#a");
@@ -254,11 +261,11 @@ fn dummy() -> NativeModule {
 fn a_native_module_offers_its_values_and_definitions() {
     let host = Host::new().with_native(dummy());
     assert_eq!(
-        value(&host, "mod dummy;\ndef main :: Any = dummy.wrap #b;"),
+        value(&host, "mod dummy;\ndef main :: Atom* = dummy.wrap #b;"),
         "w: #b"
     );
     assert_eq!(
-        value(&host, "mod dummy;\ndef main :: Any = dummy.wrapped;"),
+        value(&host, "mod dummy;\ndef main :: Atom* = dummy.wrapped;"),
         "w: #a"
     );
     assert_eq!(host.members("dummy").unwrap(), vec!["wrap", "wrapped"]);
@@ -290,19 +297,19 @@ fn a_native_definition_that_fails_is_its_modules_error() {
 
 #[test]
 fn a_file_over_a_native_module_is_the_module_and_reads_its_native_side() {
-    let file = "private native mod dummy;\ndef wrap :: Atom@1 -> Any = dummy.wrap;\n\
-        def wrapped :: Any = dummy.wrap #c;";
+    let file = "private native mod dummy;\ndef wrap :: Atom@1 -> Atom* = dummy.wrap;\n\
+        def wrapped :: Atom* = dummy.wrap #c;";
     let host = Host::new().with_native(dummy()).with_source("dummy", file);
     assert_eq!(
-        value(&host, "mod dummy;\ndef main :: Any = dummy.wrapped;"),
+        value(&host, "mod dummy;\ndef main :: Atom* = dummy.wrapped;"),
         "w: #c"
     );
     assert_eq!(
-        value(&host, "mod dummy;\ndef main :: Any = dummy.wrap #b;"),
+        value(&host, "mod dummy;\ndef main :: Atom* = dummy.wrap #b;"),
         "w: #b"
     );
-    // Any file reads the native side so; a name without one is an unknown module.
-    let beside = "native mod dummy;\ndef main :: Any = dummy.wrap #a;";
+    // Atom* file reads the native side so; a name without one is an unknown module.
+    let beside = "native mod dummy;\ndef main :: Atom* = dummy.wrap #a;";
     assert_eq!(value(&host, beside), "w: #a");
     let none = parse_file(
         "native mod std;\ndef main :: Atom@1 = #a;",
@@ -317,7 +324,7 @@ fn an_unbound_name_a_module_provides_names_that_module() {
     let host = Host::new()
         .with_native(dummy())
         .with_source("other", "def x :: Atom@1 = #a;");
-    let errors = syntax_errors(&host, "def main :: Any = wrap #a;");
+    let errors = syntax_errors(&host, "def main :: Atom* = wrap #a;");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
         panic!("{errors:?}")
     };
@@ -327,18 +334,21 @@ fn an_unbound_name_a_module_provides_names_that_module() {
             .to_string()
             .contains("the module dummy provides it")
     );
-    let errors = syntax_errors(&host, "def main :: Any = x;");
+    let errors = syntax_errors(&host, "def main :: Atom* = x;");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
         panic!("{errors:?}")
     };
     assert_eq!(provided_by, &None, "a file not loaded yet is not read");
-    assert_eq!(value(&host, "mod other;\ndef main :: Any = other.x;"), "#a");
-    let errors = syntax_errors(&host, "def main :: Any = x;");
+    assert_eq!(
+        value(&host, "mod other;\ndef main :: Atom* = other.x;"),
+        "#a"
+    );
+    let errors = syntax_errors(&host, "def main :: Atom* = x;");
     let [SyntaxError::Unbound { provided_by, .. }] = errors.as_slice() else {
         panic!("{errors:?}")
     };
     assert_eq!(provided_by.as_deref(), Some("other"));
-    let errors = syntax_errors(&host, "def main :: Any = nowhere;");
+    let errors = syntax_errors(&host, "def main :: Atom* = nowhere;");
     assert!(matches!(
         errors.as_slice(),
         [SyntaxError::Unbound {
@@ -372,10 +382,10 @@ proptest! {
         body in expression(),
         argument in a_name(),
     ) {
-        let definition = format!("def f :: Atom@1 -> Any = (x :: Atom@1) => {body};\n");
-        let whole = format!("{definition}def main :: Any = f {argument};");
+        let definition = format!("def f :: Atom@1 -> Atom* = (x :: Atom@1) => {body};\n");
+        let whole = format!("{definition}def main :: Atom* = f {argument};");
         let host = Host::new().with_source("m", &definition);
-        let split = format!("mod m;\ndef main :: Any = m.f {argument};");
+        let split = format!("mod m;\ndef main :: Atom* = m.f {argument};");
         prop_assert_eq!(value(&host, &split), value(&Host::new(), &whole));
     }
 }
@@ -426,14 +436,14 @@ fn the_host_tells_the_files_it_read() {
     let directory = std::env::temp_dir().join(format!("nagelfluh-files-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("m.nf"), "def x :: Atom@1 = #a;").unwrap();
-    std::fs::write(directory.join("unused.nf"), "def main :: Any = #b;").unwrap();
+    std::fs::write(directory.join("unused.nf"), "def main :: Atom* = #b;").unwrap();
     let host = Host::new()
         .with_source("inline", "def y :: Atom@1 = #b;")
         .with_directory(&directory);
     assert_eq!(
         value(
             &host,
-            "mod m;\nmod inline;\ndef main :: Any = (m.x, inline.y);"
+            "mod m;\nmod inline;\ndef main :: Atom* = (m.x, inline.y);"
         ),
         "#a, #b"
     );
@@ -447,7 +457,23 @@ fn the_host_s_owner_says_why_a_name_is_not_defined() {
     host.set_absent(Box::new(|name| {
         (name == "gone").then(|| "taken away".to_owned())
     }));
-    let errors = syntax_errors(&host, "def main :: Any = (gone, other);");
+    let errors = syntax_errors(&host, "def main :: Atom* = (gone, other);");
     let said: Vec<String> = errors.iter().map(ToString::to_string).collect();
     assert_eq!(said, ["taken away", "other is not defined"]);
+}
+
+/// `Any` is the prelude's, every piece of data on any levels; without it, it is not defined.
+#[test]
+fn the_prelude_defines_any() {
+    let source =
+        "def a :: Any = (#a, #b@1);\ndef f :: Any -> Any = x => x;\ndef main :: Any = f a;";
+    assert_eq!(run(&files(), source).unwrap(), ("#a, #b@1".into(), vec![]));
+    let without = parse_file(
+        "#![no_std]\ndef a :: Any = #a;",
+        &core_environment(),
+        &files(),
+    );
+    assert!(
+        matches!(without.unwrap_err().as_slice(), [SyntaxError::Unbound { name, .. }] if name == "Any")
+    );
 }

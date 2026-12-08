@@ -14,24 +14,24 @@ use nagelfluh_core::findings::FindingKind;
 const SOURCE: &str = "def Pick :: Univ@1 = lift (#a | #b);
 given in :: (x: Pick);
 def double :: Pick -> Pick -> (Pick, Pick) = (v :: Pick) => (w :: Pick) => (v, w);
-def y :: Any = double in.x #b;
-def bad :: Any = ((t :: lift #t) => t) #a;
-def main :: Any = (y, #a);";
+def y :: Atom* = double in.x #b;
+def bad :: Atom* = ((t :: lift #t) => t) #a;
+def main :: Atom* = (y, #a);";
 
 /// A syntax error in `c`, between definitions that parse.
 const BROKEN: &str = "mod m;
-def a :: Any = #one;
-def b :: Any = (a, #two);
-def c :: Any = (a, b;
-def d :: Any = b.0;
-def e :: Any = m.twice d;
-def main :: Any = e;";
+def a :: Atom* = #one;
+def b :: Atom* = (a, #two);
+def c :: Atom* = (a, b;
+def d :: Atom* = b.0;
+def e :: Atom* = m.twice d;
+def main :: Atom* = e;";
 
 /// The module `BROKEN` loads.
 fn module() -> Host {
     Host::new().with_source(
         "m",
-        "def twice :: Any -> (Any, Any) = (x :: Any) => (x, x);",
+        "def twice :: Atom* -> (Atom*, Atom*) = (x :: Atom*) => (x, x);",
     )
 }
 
@@ -86,16 +86,16 @@ fn a_function_has_its_parameters() {
 
 #[test]
 fn what_reads_no_input_previews_as_its_value_and_the_rest_as_its_type() {
-    let source = "def a :: Any = ((x :: Any) => x) #c;\ndef main :: Any = {a};";
+    let source = "def a :: Atom* = ((x :: Atom*) => x) #c;\ndef main :: Atom* = {a};";
     let graph = editor_graph(source, &Host::new()).unwrap();
     assert!(matches!(&graph.provided, Some(Preview::Value(v)) if print(v) == "{#c}"));
     let applied = graph
         .previews
         .iter()
-        .find(|(span, _)| &source[span.clone()] == "((x :: Any) => x) #c");
+        .find(|(span, _)| &source[span.clone()] == "((x :: Atom*) => x) #c");
     assert!(matches!(applied, Some((_, Preview::Value(v))) if print(v) == "#c"));
     // Without `bad`, which is nothing and so makes the whole file nothing.
-    let clean = SOURCE.replace("def bad :: Any = ((t :: lift #t) => t) #a;\n", "");
+    let clean = SOURCE.replace("def bad :: Atom* = ((t :: lift #t) => t) #a;\n", "");
     let graph = editor_graph(&clean, &Host::new()).unwrap();
     let Some(Preview::Type(provided)) = &graph.provided else {
         panic!("main reads an input");
@@ -113,7 +113,7 @@ fn the_outline_of_a_file_with_a_syntax_error_keeps_the_definitions_around_it() {
     let e = &found.definitions[3];
     assert_eq!(
         &BROKEN[e.statement_span.clone()],
-        "def e :: Any = m.twice d;"
+        "def e :: Atom* = m.twice d;"
     );
     let call = e.value.call.as_ref().unwrap();
     assert_eq!(call.head, "m.twice");
@@ -131,7 +131,8 @@ fn the_outline_of_a_file_with_a_syntax_error_keeps_the_definitions_around_it() {
 
 #[test]
 fn a_line_that_is_no_definition_is_skipped() {
-    let source = "def a :: Any = #one;\nthis is not one;\ndef b :: Any = a;\ndef main :: Any = b;";
+    let source =
+        "def a :: Atom* = #one;\nthis is not one;\ndef b :: Atom* = a;\ndef main :: Atom* = b;";
     let found = outline(source);
     let names: Vec<&str> = found.definitions.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["a", "b", "main"]);
@@ -141,7 +142,7 @@ fn a_line_that_is_no_definition_is_skipped() {
 
 #[test]
 fn the_outline_has_the_arguments_of_a_call_and_main() {
-    let source = "def f :: Any = clamp (#low, #high) x #c;\ndef main :: Any = f;";
+    let source = "def f :: Atom* = clamp (#low, #high) x #c;\ndef main :: Atom* = f;";
     let found = outline(source);
     let call = found.definitions[0].value.call.as_ref().unwrap();
     let written: Vec<&str> = call
@@ -161,7 +162,10 @@ fn the_outline_has_the_arguments_of_a_call_and_main() {
     );
     let main = &found.definitions[1];
     assert_eq!(main.name, "main");
-    assert_eq!(&source[main.statement_span.clone()], "def main :: Any = f;");
+    assert_eq!(
+        &source[main.statement_span.clone()],
+        "def main :: Atom* = f;"
+    );
 }
 
 /// A name is all its definitions in scope, so a parameter or an inner definition of the same
@@ -170,9 +174,9 @@ fn the_outline_has_the_arguments_of_a_call_and_main() {
 fn uses_of_a_name_reach_through_parameters_and_skip_labels() {
     let source = "def size :: Atom@1 = #small;
 def grow :: Atom@1 -> (Atom@1, Atom@1) = (size :: Atom@1) => (size, #two);
-def rec :: Any = (size: size, other: #one);
+def rec :: Atom* = (size: size, other: #one);
 def inner :: Atom@1 -> (Atom@1, Atom@1) = (x :: Atom@1) => (let size = x; (size, #one));
-def main :: Any = (grow size, rec.size, inner size);";
+def main :: Atom* = (grow size, rec.size, inner size);";
     let uses: Vec<usize> = uses_of(source, "size").iter().map(|s| s.start).collect();
     let lines: Vec<&str> = uses
         .iter()
