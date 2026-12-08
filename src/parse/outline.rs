@@ -378,7 +378,7 @@ fn children<'a, 's>(ast: &'a Ast<'s>) -> Vec<&'a Ast<'s>> {
         | Ast::Key(..)
         | Ast::Module(..) => Vec::new(),
         Ast::Unbox(a, _) | Ast::Many(a, _) => vec![a],
-        Ast::Fold(a, b, _) | Ast::Ascribed(a, b, _) => vec![a, b],
+        Ast::Fold(a, b, _) | Ast::Ascribed(a, b, ..) => vec![a, b],
         Ast::Boxed(a)
         | Ast::Lift(a)
         | Ast::Lower(a)

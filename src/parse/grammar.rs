@@ -5,15 +5,16 @@
 //! file            := inner_attribute* (attribute* item ";")*
 //! inner_attribute := "#" "!" "[" name "]"
 //! attribute       := "#" "[" name "]"
-//! item            := def | given | module | use
-//! def             := "private"? "def" name "::" sum "=" term
+//! item            := qualifier* (def | given | module | use)
+//! qualifier       := "private" | "native"
+//! def             := "def" name "::" sum "=" term
 //! given           := "given" name "::" sum
-//! module          := "private"? "native"? "mod" name
+//! module          := "mod" name
 //! use             := "use" path | "use" proj "." "*"
 //! path            := name ("." name)*
 //! term            := (local ";")* ascribed
 //! body            := (local ";")* sum
-//! local           := let | "native"? "mod" name | use
+//! local           := qualifier* (let | module | use)
 //! let             := "let" name ("::" sum)? "=" term
 //! ascribed        := sum ("::" sum)?
 //! sum             := meet ("|" meet)*
@@ -27,14 +28,19 @@
 //! head            := "unbox" proj | "fold" proj proj | proj
 //! proj            := primary ("." index)*
 //! index           := nat | name
-//! primary         := atom | base level? | name level? | "key" | "!" | "(" ")" | "(" term ")"
-//!                  | "{" term? "}" | lambda | "μ" name "." body
+//! primary         := atom | base level? | name level? | "key" | "!" | "(" ")"
+//!                  | "(" term ")" ("=>" body)? | "{" term? "}" | name "=>" body
+//!                  | "μ" name "." body
 //! atom            := "#" word level?
 //! base            := "Atom" | "Any" | "Univ"
 //! level           := "@" int
-//! lambda          := name "=>" body | "(" name "::" sum ")" "=>" body
-//!                  | "(" name "::" sum ")" "->" arrow
 //! ```
+//!
+//! A parameter is written `(x :: D)`: before `=>`, or as the domain of `->`, parentheses
+//! holding `name :: sum` bind the name. They are read once, as a term, and made a parameter
+//! after; trying a parameter and then a term would read nested parameters exponentially often.
+//! Which qualifiers a statement may have, and which statements a file or a term may have, is
+//! checked after reading it, so that a misplaced one is named.
 //!
 //! After a dot `0.1` is two indices. A word after `#` may be a keyword: an atom is data and
 //! never stands for a definition. The spelling and the binding are the SPEC's "How a term is
@@ -126,8 +132,8 @@ pub enum Ast<'s> {
     Unbox(Box<Ast<'s>>, Span),
     /// `fold f a`
     Fold(Box<Ast<'s>>, Box<Ast<'s>>, Span),
-    /// `e :: T`
-    Ascribed(Box<Ast<'s>>, Box<Ast<'s>>, Span),
+    /// `e :: T`, the span of the whole, then of `T`.
+    Ascribed(Box<Ast<'s>>, Box<Ast<'s>>, Span, Span),
     /// `T*`, the span the star's.
     Many(Box<Ast<'s>>, Span),
     Boxed(Box<Ast<'s>>),
@@ -173,7 +179,10 @@ enum Step<'s> {
 /// their recursion.
 pub struct Parsers<'t, 's, I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>> {
     term: Boxed<'t, 't, I, Ast<'s>, Extra<'t, 's>>,
+    /// A statement of a file.
     item: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    /// A statement written in a file: an item, or a `let`, which is named as misplaced.
+    in_file: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
 }
 
 /// A whole term, to the end of the input.
@@ -185,28 +194,35 @@ where
 }
 
 /// A whole file, to the end of the input. It recovers from an error in an item by skipping to
-/// its semicolon, an error and no item; the items around it are parsed as usual (what an
-/// editor needs of a file being edited).
+/// the semicolon before the next item, an error and no item; the items around it are parsed as
+/// usual (what an editor needs of a file being edited). An item is known to start at `def`,
+/// `given` and a qualifier; `mod` and `use` start statements of terms too.
 pub fn file_grammar<'t, 's: 't, I>() -> impl Parser<'t, I, File<'s>, Extra<'t, 's>>
 where
     I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
 {
-    let Parsers { item, .. } = parsers();
-    let skipped = any().and_is(just(Token::Semicolon).not()).ignored();
-    let junk = skipped
-        .clone()
+    let Parsers { in_file, .. } = parsers();
+    let next_item = choice((
+        just(Token::Def),
+        just(Token::Given),
+        just(Token::Private),
+        just(Token::Native),
+    ))
+    .ignored()
+    .or(end());
+    let item_ends = just(Token::Semicolon).then(next_item.rewind()).ignored();
+    let junk = any()
+        .and_is(item_ends.clone().not())
         .repeated()
         .at_least(1)
-        .then(just(Token::Semicolon))
+        .then(item_ends.clone())
         .validate(|_, e, emitter| {
             emitter.emit(Rich::custom(e.span(), "not a statement"));
             None
         });
-    let statement = item.map(Some).recover_with(skip_until(
-        skipped,
-        just(Token::Semicolon).ignored(),
-        || None,
-    ));
+    let statement = in_file
+        .map(Some)
+        .recover_with(skip_until(any().ignored(), item_ends, || None));
     items(choice((statement, junk))).then_ignore(end())
 }
 
@@ -274,130 +290,16 @@ where
     let mut proj = Recursive::declare();
 
     let name = select! { Token::Name(n) => n }.labelled("name");
-    let named = name.map_with(|n, e| (n, span(e)));
-    let typed = |keyword: Token<'s>| {
-        just(keyword)
-            .ignore_then(named)
-            .then_ignore(just(Token::DoubleColon))
-            .then(sum.clone().map_with(|t, e| (t, span(e))))
-    };
-    let valued = term.clone().map_with(|t, e| (t, span(e)));
-    let qualifier = just(Token::Private)
-        .to(Qualifier::Private)
-        .or_not()
-        .map(Option::unwrap_or_default);
-    let local_let = just(Token::Let)
-        .ignore_then(named)
-        .then(just(Token::DoubleColon).ignore_then(sum.clone()).or_not())
-        .then_ignore(just(Token::Assign))
-        .then(valued.clone())
-        .then_ignore(just(Token::Semicolon))
-        .map_with(
-            |(((name, at), type_of), (value, value_span)), e| Statement {
-                kind: StatementKind::Let,
-                name,
-                span: at,
-                type_of: type_of.map(Box::new),
-                value,
-                value_span,
-                whole: span(e),
-                qualifier: Qualifier::Public,
-            },
-        );
-    let def = qualifier
-        .clone()
-        .then(typed(Token::Def))
-        .then_ignore(just(Token::Assign))
-        .then(valued)
-        .then_ignore(just(Token::Semicolon))
-        .map_with(
-            |((qualifier, ((name, at), (type_of, _))), (value, value_span)), e| Statement {
-                kind: StatementKind::Def,
-                name,
-                span: at,
-                type_of: Some(Box::new(type_of)),
-                value,
-                value_span,
-                whole: span(e),
-                qualifier,
-            },
-        );
-    let given = typed(Token::Given)
-        .then_ignore(just(Token::Semicolon))
-        .map_with(|((name, at), (type_of, type_span)), e| Statement {
-            kind: StatementKind::Given,
-            name,
-            span: at,
-            type_of: Some(Box::new(type_of)),
-            value: Ast::Sum(Vec::new()),
-            value_span: type_span,
-            whole: span(e),
-            qualifier: Qualifier::Public,
-        });
-    let module = |qualifier: Boxed<'t, 't, I, Qualifier, Extra<'t, 's>>| {
-        qualifier
-            .then(just(Token::Native).or_not())
-            .then_ignore(just(Token::Mod))
-            .then(named)
-            .then_ignore(just(Token::Semicolon))
-            .map_with(|((qualifier, native), (name, at)), e| Statement {
-                kind: StatementKind::Mod,
-                name,
-                span: at.clone(),
-                type_of: None,
-                value: Ast::Module(name, at.clone(), native.is_some()),
-                value_span: at,
-                whole: span(e),
-                qualifier,
-            })
-    };
-    let used = just(Token::Use)
-        .ignore_then(proj.clone().map_with(|p: Ast<'s>, e| (p, span(e))))
-        .then(just(Token::Dot).then(just(Token::Star)).or_not())
-        .then_ignore(just(Token::Semicolon))
-        .map_with(|parts, e| (parts, span(e)))
-        .validate(|(((value, value_span), all), whole), _, emitter| {
-            let statement = |kind, name, at| Statement {
-                kind,
-                name,
-                span: at,
-                type_of: None,
-                value: value.clone(),
-                value_span: value_span.clone(),
-                whole: whole.clone(),
-                qualifier: Qualifier::Public,
-            };
-            match (all, last_name(&value)) {
-                (Some(_), _) => statement(StatementKind::UseAll, "", value_span.clone()),
-                (None, Some((name, at))) => statement(StatementKind::Use, name, at),
-                (None, None) => {
-                    emitter.emit(Rich::custom(
-                        SimpleSpan::from(whole.clone()),
-                        "use a path, or a record followed by .*",
-                    ));
-                    statement(StatementKind::UseAll, "", value_span.clone())
-                }
-            }
-        });
-    let local = choice((
-        local_let,
-        module(empty().to(Qualifier::Public).boxed()),
-        used.clone(),
-    ))
-    .labelled("statement")
-    .boxed();
-    let item = choice((def, given, module(qualifier.boxed()), used))
-        .labelled("statement")
-        .boxed();
-    let statements = local.clone().repeated().collect::<Vec<_>>();
+    let Statements {
+        item,
+        in_file,
+        local,
+    } = statements(term.clone(), sum.clone(), proj.clone());
+    let statements = local.repeated().collect::<Vec<_>>();
     let body = statements
         .clone()
         .then(sum.clone())
         .map(|(s, b)| definitions(s, b));
-    let binder = name
-        .then_ignore(just(Token::DoubleColon))
-        .then(sum.clone().map_with(|domain, e| (domain, span(e))))
-        .delimited_by(just(Token::Open), just(Token::Close));
 
     // Every atom written out may be followed by `@n`, its level; `@-n` is below level 0.
     let level_number = select! { Token::Number(n) => n }
@@ -434,33 +336,11 @@ where
         .then(level.clone())
         .map(|(name, level)| Ast::Bare(name, level));
     let base = select! { Token::Base(b) => b }
+        .labelled("type")
         .map_with(|b, e| (b, span(e)))
         .then(written_level.clone().or_not())
         .map(|((b, at), level)| Ast::Base(b, level, at));
     let key = just(Token::Key).map_with(|_, e| Ast::Key(span(e)));
-    let typed_lambda = binder
-        .clone()
-        .then_ignore(just(Token::FatArrow))
-        .then(body.clone())
-        .map_with(|((parameter, (domain, at)), body), e| Ast::Lambda {
-            parameter,
-            domain: Some(Box::new(domain)),
-            body: Box::new(body),
-            span: span(e),
-            arrow: false,
-            domain_span: Some(at),
-        });
-    let dependent_arrow = binder
-        .then_ignore(just(Token::Arrow))
-        .then(arrow.clone())
-        .map_with(|((parameter, (domain, at)), body), e| Ast::Lambda {
-            parameter,
-            domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
-            body: Box::new(body),
-            span: span(e),
-            arrow: true,
-            domain_span: Some(at),
-        });
     let lambda = name
         .then_ignore(just(Token::FatArrow))
         .then(body.clone())
@@ -473,6 +353,7 @@ where
             domain_span: None,
         });
     let recursive_type = select! { Token::Mu(_) => () }
+        .labelled("μ")
         .ignore_then(name)
         .then_ignore(just(Token::Dot))
         .then(body.clone())
@@ -489,7 +370,33 @@ where
     let paren = term
         .clone()
         .delimited_by(just(Token::Open), just(Token::Close))
-        .map(parenthesized);
+        .map_with(|inside, e| (inside, span(e)))
+        .then(just(Token::FatArrow).ignore_then(body.clone()).or_not())
+        .validate(|((inside, at), body), e, emitter| {
+            let Some(body) = body else {
+                return parenthesized(inside);
+            };
+            let (parameter, domain, domain_span) = match parameter(inside) {
+                Ok((parameter, domain, at)) => (parameter, Some(Box::new(domain)), Some(at)),
+                // Read on as `x => body` when it holds a name, so the body's uses of it resolve.
+                Err(inside) => {
+                    emitter.emit(Rich::custom(SimpleSpan::from(at), PARAMETER));
+                    let name = match inside {
+                        Ast::Name(name, _) => name,
+                        _ => "",
+                    };
+                    (name, None, None)
+                }
+            };
+            Ast::Lambda {
+                parameter,
+                domain,
+                body: Box::new(body),
+                span: span(e),
+                arrow: false,
+                domain_span,
+            }
+        });
     let boxed = term
         .clone()
         .or_not()
@@ -501,8 +408,6 @@ where
             base,
             key,
             just(Token::Bang).map(|_| Ast::Sum(Vec::new())),
-            typed_lambda,
-            dependent_arrow,
             lambda,
             recursive_type,
             named,
@@ -566,16 +471,20 @@ where
     arrow.define(
         many.map_with(|domain, e| (domain, span(e)))
             .then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
-            .map_with(|((domain, at), body), e| match body {
-                None => domain,
-                Some(body) => Ast::Lambda {
-                    parameter: "",
+            .map_with(|((domain, at), body), e| {
+                let Some(body) = body else {
+                    return domain;
+                };
+                let (parameter, domain, domain_span) =
+                    parameter(domain).unwrap_or_else(|domain| ("", domain, at));
+                Ast::Lambda {
+                    parameter,
                     domain: Some(Box::new(Ast::Lift(Box::new(domain)))),
                     body: Box::new(body),
                     span: span(e),
                     arrow: true,
-                    domain_span: Some(at),
-                },
+                    domain_span: Some(domain_span),
+                }
             })
             .boxed(),
     );
@@ -601,22 +510,260 @@ where
             .map(|parts| one_or(parts, Ast::Sum))
             .boxed(),
     );
+    let type_of = sum.clone().labelled("type").map_with(|t, e| (t, span(e)));
     let ascribed = sum
         .clone()
-        .then(just(Token::DoubleColon).ignore_then(sum.clone()).or_not())
+        .then(just(Token::DoubleColon).ignore_then(type_of).or_not())
         .map_with(|(t, type_of), e| match type_of {
             None => t,
-            Some(type_of) => Ast::Ascribed(Box::new(t), Box::new(type_of), span(e)),
+            Some((type_of, at)) => Ast::Ascribed(Box::new(t), Box::new(type_of), span(e), at),
         });
     term.define(
         statements
             .then(ascribed)
             .map(|(s, b)| definitions(s, b))
+            .labelled("term")
             .boxed(),
     );
     Parsers {
         term: term.boxed(),
         item,
+        in_file,
+    }
+}
+
+/// The statements, each read with any qualifiers and checked by `qualified`.
+struct Statements<'t, 's, I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>> {
+    item: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    in_file: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+    /// A statement of a term.
+    local: Boxed<'t, 't, I, Statement<'s>, Extra<'t, 's>>,
+}
+
+/// The statements of files and terms, over the parsers of a term, a type and a path.
+fn statements<'t, 's: 't, I>(
+    term: impl Parser<'t, I, Ast<'s>, Extra<'t, 's>> + Clone + 't,
+    sum: impl Parser<'t, I, Ast<'s>, Extra<'t, 's>> + Clone + 't,
+    proj: impl Parser<'t, I, Ast<'s>, Extra<'t, 's>> + Clone + 't,
+) -> Statements<'t, 's, I>
+where
+    I: ValueInput<'t, Token = Token<'s>, Span = SimpleSpan>,
+{
+    let named = select! { Token::Name(n) => n }
+        .labelled("name")
+        .map_with(|n, e| (n, span(e)));
+    let type_of = sum.labelled("type").map_with(|t, e| (t, span(e)));
+    let typed = |keyword: Token<'s>| {
+        just(keyword)
+            .ignore_then(named)
+            .then_ignore(just(Token::DoubleColon))
+            .then(type_of.clone())
+    };
+    let valued = term.map_with(|t, e| (t, span(e)));
+    let def = typed(Token::Def)
+        .then_ignore(just(Token::Assign))
+        .then(valued.clone())
+        .then_ignore(just(Token::Semicolon))
+        .map_with(
+            |(((name, at), (type_of, _)), (value, value_span)), e| Statement {
+                kind: StatementKind::Def,
+                name,
+                span: at,
+                type_of: Some(Box::new(type_of)),
+                value,
+                value_span,
+                whole: span(e),
+                qualifier: Qualifier::Public,
+            },
+        )
+        .boxed();
+    let local_let = just(Token::Let)
+        .ignore_then(named)
+        .then(
+            just(Token::DoubleColon)
+                .ignore_then(type_of.clone())
+                .or_not(),
+        )
+        .then_ignore(just(Token::Assign))
+        .then(valued)
+        .then_ignore(just(Token::Semicolon))
+        .map_with(
+            |(((name, at), type_of), (value, value_span)), e| Statement {
+                kind: StatementKind::Let,
+                name,
+                span: at,
+                type_of: type_of.map(|(type_of, _)| Box::new(type_of)),
+                value,
+                value_span,
+                whole: span(e),
+                qualifier: Qualifier::Public,
+            },
+        )
+        .boxed();
+    let given = typed(Token::Given)
+        .then_ignore(just(Token::Semicolon))
+        .map_with(|((name, at), (type_of, type_span)), e| Statement {
+            kind: StatementKind::Given,
+            name,
+            span: at,
+            type_of: Some(Box::new(type_of)),
+            value: Ast::Sum(Vec::new()),
+            value_span: type_span,
+            whole: span(e),
+            qualifier: Qualifier::Public,
+        })
+        .boxed();
+    let module = just(Token::Mod)
+        .ignore_then(named)
+        .then_ignore(just(Token::Semicolon))
+        .map_with(|(name, at), e| Statement {
+            kind: StatementKind::Mod,
+            name,
+            span: at.clone(),
+            type_of: None,
+            value: Ast::Module(name, at.clone(), false),
+            value_span: at,
+            whole: span(e),
+            qualifier: Qualifier::Public,
+        })
+        .boxed();
+    let used = just(Token::Use)
+        .ignore_then(proj.map_with(|p: Ast<'s>, e| (p, span(e))))
+        .then(just(Token::Dot).then(just(Token::Star)).or_not())
+        .then_ignore(just(Token::Semicolon))
+        .map_with(|parts, e| (parts, span(e)))
+        .validate(|(((value, value_span), all), whole), _, emitter| {
+            let statement = |kind, name, at| Statement {
+                kind,
+                name,
+                span: at,
+                type_of: None,
+                value: value.clone(),
+                value_span: value_span.clone(),
+                whole: whole.clone(),
+                qualifier: Qualifier::Public,
+            };
+            match (all, last_name(&value)) {
+                (Some(_), _) => statement(StatementKind::UseAll, "", value_span.clone()),
+                (None, Some((name, at))) => statement(StatementKind::Use, name, at),
+                (None, None) => {
+                    emitter.emit(Rich::custom(
+                        SimpleSpan::from(whole.clone()),
+                        "use a path, or a record followed by .*",
+                    ));
+                    statement(StatementKind::UseAll, "", value_span.clone())
+                }
+            }
+        })
+        .boxed();
+    let qualifiers = choice((just(Token::Private), just(Token::Native)))
+        .map_with(|qualifier, e| (qualifier, span(e)))
+        .repeated()
+        .collect::<Vec<_>>();
+    let checked = move |statement, place| {
+        qualifiers
+            .clone()
+            .then(statement)
+            .validate(move |(qualifiers, statement), _, emitter| {
+                let (statement, wrong) = qualified(qualifiers, statement, place);
+                for (at, message) in wrong {
+                    emitter.emit(Rich::custom(SimpleSpan::from(at), message));
+                }
+                statement
+            })
+            .labelled("statement")
+            .boxed()
+    };
+    let item = || choice((def.clone(), given.clone(), module.clone(), used.clone()));
+    Statements {
+        item: checked(item().boxed(), Place::File),
+        in_file: checked(item().or(local_let.clone()).boxed(), Place::File),
+        local: checked(
+            choice((local_let, module, used, def, given)).boxed(),
+            Place::Term,
+        ),
+    }
+}
+
+/// Where a statement is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    File,
+    Term,
+}
+
+/// `statement` with its `qualifiers` applied, and where it is wrong: written in the wrong
+/// place, or qualified as it cannot be.
+fn qualified<'s>(
+    qualifiers: Vec<(Token<'s>, Span)>,
+    mut statement: Statement<'s>,
+    place: Place,
+) -> (Statement<'s>, Vec<(Span, String)>) {
+    let keyword = statement.kind.keyword();
+    let at_keyword = statement.whole.start..statement.whole.start + keyword.len();
+    let misplaced = match (place, statement.kind) {
+        (Place::File, StatementKind::Let) => Some("let is only in a term".to_owned()),
+        (Place::Term, StatementKind::Def | StatementKind::Given) => {
+            Some(format!("{keyword} is only at the top of a file"))
+        }
+        _ => None,
+    };
+    if let Some(misplaced) = misplaced {
+        return (statement, vec![(at_keyword, misplaced)]);
+    }
+    let mut wrong = Vec::new();
+    let mut seen: Vec<Token> = Vec::new();
+    for (qualifier, at) in qualifiers {
+        if seen.contains(&qualifier) {
+            wrong.push((at, format!("{qualifier} twice")));
+            continue;
+        }
+        seen.push(qualifier.clone());
+        match (&qualifier, place, statement.kind) {
+            (Token::Private, Place::Term, _) => {
+                wrong.push((at, "private is only at the top of a file".to_owned()));
+            }
+            (Token::Private, Place::File, StatementKind::Def | StatementKind::Mod) => {
+                statement.qualifier = Qualifier::Private;
+            }
+            (Token::Native, _, StatementKind::Mod) => {
+                if let Ast::Module(_, _, native) = &mut statement.value {
+                    *native = true;
+                }
+            }
+            _ => wrong.push((at, format!("{keyword} cannot be {qualifier}"))),
+        }
+    }
+    (statement, wrong)
+}
+
+impl StatementKind {
+    /// The keyword a statement of this kind starts with.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            StatementKind::Def => "def",
+            StatementKind::Let => "let",
+            StatementKind::Given => "given",
+            StatementKind::Mod => "mod",
+            StatementKind::Use | StatementKind::UseAll => "use",
+        }
+    }
+}
+
+/// What the parentheses before `=>`, or a domain before `->`, are not when they are no
+/// parameter.
+const PARAMETER: &str = "a parameter is written (x :: T)";
+
+/// The parameter `(x :: D)` written as `ast`: its name, its domain and where the domain is
+/// written; `ast` itself when it is no parameter. An ascription is written in parentheses
+/// wherever an operand is, so one here was.
+fn parameter<'s>(ast: Ast<'s>) -> Result<(&'s str, Ast<'s>, Span), Ast<'s>> {
+    match ast {
+        Ast::Ascribed(value, domain, whole, at) => match *value {
+            Ast::Name(name, _) => Ok((name, *domain, at)),
+            value => Err(Ast::Ascribed(Box::new(value), domain, whole, at)),
+        },
+        ast => Err(ast),
     }
 }
 
@@ -654,7 +801,6 @@ fn positions(number: &str) -> Option<Vec<usize>> {
     number.split('.').map(|i| i.parse().ok()).collect()
 }
 
-/// The one part itself, or several joined by `join`.
 /// `ast` as written between parentheses: a tuple or a label says so.
 pub(super) fn parenthesized(ast: Ast<'_>) -> Ast<'_> {
     match ast {
@@ -664,6 +810,7 @@ pub(super) fn parenthesized(ast: Ast<'_>) -> Ast<'_> {
     }
 }
 
+/// The one part itself, or several joined by `join`.
 fn one_or<'s>(mut parts: Vec<Ast<'s>>, join: fn(Vec<Ast<'s>>) -> Ast<'s>) -> Ast<'s> {
     match parts.len() {
         1 => parts.remove(0),

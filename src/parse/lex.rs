@@ -95,8 +95,8 @@ pub enum Token<'s> {
     OpenBracket,
     #[token("]")]
     CloseBracket,
-    /// Anything the lexer could not match.
-    Error,
+    /// What the lexer could not match, as written.
+    Error(&'s str),
 }
 
 impl Display for Token<'_> {
@@ -106,7 +106,8 @@ impl Display for Token<'_> {
             | Token::Name(n)
             | Token::Comment(n)
             | Token::Base(n)
-            | Token::Mu(n) => {
+            | Token::Mu(n)
+            | Token::Error(n) => {
                 return f.write_str(n);
             }
             Token::Unbox => "unbox",
@@ -141,7 +142,6 @@ impl Display for Token<'_> {
             Token::CloseBrace => "}",
             Token::OpenBracket => "[",
             Token::CloseBracket => "]",
-            Token::Error => "an unknown character",
         };
         f.write_str(fixed)
     }
@@ -157,5 +157,5 @@ pub fn tokens(source: &str) -> impl Iterator<Item = (Token<'_>, std::ops::Range<
 pub fn with_comments(source: &str) -> impl Iterator<Item = (Token<'_>, std::ops::Range<usize>)> {
     Token::lexer(source)
         .spanned()
-        .map(|(token, span)| (token.unwrap_or(Token::Error), span))
+        .map(|(token, span)| (token.unwrap_or(Token::Error(&source[span.clone()])), span))
 }

@@ -134,7 +134,7 @@ impl<'a, 's> Resolver<'a> {
                 };
                 self.at(span, folded)
             }
-            Ast::Ascribed(value, type_of, span) => {
+            Ast::Ascribed(value, type_of, span, _) => {
                 let fit = Program::Fit {
                     value: self.arc(value),
                     to: Arc::new(moved(-1, self.resolve(type_of))),

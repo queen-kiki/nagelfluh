@@ -27,7 +27,7 @@ mod warnings;
 use std::collections::BTreeMap;
 
 use chumsky::{
-    error::{Rich, RichReason},
+    error::{Rich, RichPattern, RichReason},
     input::{Input, Stream},
     prelude::*,
 };
@@ -565,11 +565,31 @@ fn syntax_error(error: &Rich<lex::Token, SimpleSpan>) -> SyntaxError {
             found: found
                 .as_ref()
                 .map_or("the end".to_owned(), |t| format!("'{}'", **t)),
-            expected: expected
-                .iter()
+            expected: closers_first(expected)
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
         },
     }
+}
+
+/// What was expected, as a person wants to read it: where something that closes is expected,
+/// what came before it was whole, and the rest is only what could have gone on.
+fn closers_first<'a, 'e>(
+    expected: &'a [RichPattern<'e, lex::Token<'e>>],
+) -> impl Iterator<Item = &'a RichPattern<'e, lex::Token<'e>>> {
+    let closes = |pattern: &RichPattern<lex::Token>| match pattern {
+        RichPattern::Token(token) => matches!(
+            **token,
+            lex::Token::Semicolon
+                | lex::Token::Close
+                | lex::Token::CloseBrace
+                | lex::Token::CloseBracket
+        ),
+        _ => false,
+    };
+    let any_closes = expected.iter().any(closes);
+    expected
+        .iter()
+        .filter(move |pattern| !any_closes || closes(pattern))
 }

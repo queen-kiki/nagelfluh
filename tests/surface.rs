@@ -2,9 +2,12 @@
 //! print as and the findings they give, for every former and every boundary of binding; that
 //! what is printed reads back; and the example file.
 
-use nagelfluh::parse::{
-    Supply, SyntaxError, Warning, core_environment, evaluate_seen, format_term, parse_term,
-    warnings,
+use nagelfluh::{
+    host::Host,
+    parse::{
+        Supply, SyntaxError, Warning, core_environment, evaluate_seen, format_term,
+        parse_file_recovering, parse_term, warnings,
+    },
 };
 use nagelfluh_core::findings::FindingKind;
 
@@ -468,6 +471,76 @@ fn a_keyword_is_never_a_name() {
     ] {
         assert!(parse_term(source, &core_environment()).is_err(), "{source}");
     }
+}
+
+/// Parentheses that turn out to hold a parameter are read once: before, each level of
+/// parameters nested in a parameter's domain read the next three times.
+#[test]
+fn nested_parameters_are_read_once() {
+    let domain = (0..64).fold("Atom".to_owned(), |inner, _| {
+        format!("(x :: {inner}) -> Atom")
+    });
+    let source = format!("(f :: {domain}) => f");
+    assert!(parse_term(&source, &core_environment()).is_ok());
+}
+
+#[test]
+fn a_misplaced_statement_and_a_wrong_qualifier_are_named() {
+    let cases = [
+        ("private given x :: Any;", "given cannot be private"),
+        ("native def a :: Any = #a;", "def cannot be native"),
+        (
+            "def r :: Any = (b: #b);\nprivate use r.b;",
+            "use cannot be private",
+        ),
+        ("private private def a :: Any = #a;", "private twice"),
+        ("let a = #a;", "let is only in a term"),
+        (
+            "def a :: Any = let b = #a; def c :: Any = b; c;",
+            "def is only at the top of a file",
+        ),
+        (
+            "def a :: Any = private let b = #a; b;",
+            "private is only at the top of a file",
+        ),
+        (
+            "def a :: Any = (x) => x;",
+            "a parameter is written (x :: T)",
+        ),
+    ];
+    for (source, message) in cases {
+        assert_eq!(syntax_errors(source), [message], "{source}");
+    }
+}
+
+#[test]
+fn what_was_expected_is_said_shortly() {
+    let cases = [
+        (
+            "def a :: Any = #a\ndef b :: Any = #b;",
+            "found 'def', expected ';'",
+        ),
+        ("def a :: Any = (#a, #b;", "found ';', expected ')'"),
+        ("def a :: Any = \"x\";", "found '\"', expected term"),
+        ("def a :: ;", "found ';', expected type"),
+    ];
+    for (source, message) in cases {
+        assert_eq!(syntax_errors(source), [message], "{source}");
+    }
+}
+
+/// An item that does not parse is skipped to the next item, past the statements of a term.
+#[test]
+fn an_item_that_does_not_parse_is_skipped_to_the_next() {
+    let source = "def a :: Any = let b = #a; (b;\ndef c :: Any = #c;";
+    assert_eq!(syntax_errors(source), ["found ';', expected ')'"]);
+}
+
+/// The messages of the syntax errors of the file `source`.
+fn syntax_errors(source: &str) -> Vec<String> {
+    let host = Host::new();
+    let (_, errors) = parse_file_recovering(source, &core_environment(), &host);
+    errors.iter().map(ToString::to_string).collect()
 }
 
 #[test]
