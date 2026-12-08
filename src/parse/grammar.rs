@@ -20,14 +20,15 @@
 //! sum             := meet ("|" meet)*
 //! meet            := tuple ("&" tuple)*
 //! tuple           := element ("," element)*
-//! element         := name ":" arrow | arrow
-//! arrow           := app ("->" arrow)?
+//! element         := word ":" arrow | arrow
+//! arrow           := app ("->" reach)?
+//! reach           := (local ";")* element
 //! app             := head proj*
 //! head            := ("unbox" | "lift" | "lower") head | "fold" proj proj | proj
 //! proj            := primary ("." index | "*")*
-//! index           := nat | name
+//! index           := nat | word
 //! primary         := atom | base level? | name level? | "key" | "!" | "(" ")"
-//!                  | "(" term ")" ("=>" body)? | "{" term? "}" | name "=>" body
+//!                  | "(" term ","? ")" ("=>" reach)? | "{" (term ","?)? "}" | name "=>" reach
 //!                  | "μ" name "." body
 //! atom            := "#" word level?
 //! base            := "Atom" | "Univ"
@@ -40,8 +41,11 @@
 //! Which qualifiers a statement may have, and which statements a file or a term may have, is
 //! checked after reading it, so that a misplaced one is named.
 //!
-//! After a dot `0.1` is two indices. A word after `#` may be a keyword: an atom is data and
-//! never stands for a definition. The spelling and the binding are the SPEC's "How a term is
+//! After a dot `0.1` is two indices. A word after `#`, before `:` and after `.` may be a
+//! keyword: an atom and a label are data and never stand for a definition. A function and the
+//! codomain of `->` reach over `l:` and `->`, not over `,`, `&` or `|`: so a sum of functions
+//! and a record of them are written without brackets, and the type of a function and the
+//! function read alike. The spelling and the binding are the SPEC's "How a term is
 //! written". Knows tokens; nothing of programs or the core. Over 300 lines: one grammar and the
 //! syntax tree it builds.
 
@@ -287,6 +291,7 @@ where
     let mut arrow = Recursive::declare();
     let mut primary = Recursive::declare();
     let mut proj = Recursive::declare();
+    let mut element = Recursive::declare();
 
     let name = select! { Token::Name(n) => n }.labelled("name");
     let Statements {
@@ -298,6 +303,10 @@ where
     let body = statements
         .clone()
         .then(sum.clone())
+        .map(|(s, b)| definitions(s, b));
+    let reach = statements
+        .clone()
+        .then(element.clone())
         .map(|(s, b)| definitions(s, b));
 
     // Every atom written out may be followed by `@n`, its level; `@-n` is below level 0.
@@ -342,7 +351,7 @@ where
     let key = just(Token::Key).map_with(|_, e| Ast::Key(span(e)));
     let lambda = name
         .then_ignore(just(Token::FatArrow))
-        .then(body.clone())
+        .then(reach.clone())
         .map_with(|(parameter, body), e| Ast::Lambda {
             parameter,
             domain: None,
@@ -366,11 +375,13 @@ where
     let unit = just(Token::Open)
         .then(just(Token::Close))
         .map(|_| Ast::Tuple(Vec::new(), true));
+    let trailing_comma = just(Token::Comma).or_not();
     let paren = term
         .clone()
+        .then_ignore(trailing_comma.clone())
         .delimited_by(just(Token::Open), just(Token::Close))
         .map_with(|inside, e| (inside, span(e)))
-        .then(just(Token::FatArrow).ignore_then(body.clone()).or_not())
+        .then(just(Token::FatArrow).ignore_then(reach.clone()).or_not())
         .validate(|((inside, at), body), e, emitter| {
             let Some(body) = body else {
                 return parenthesized(inside);
@@ -398,6 +409,7 @@ where
         });
     let boxed = term
         .clone()
+        .then_ignore(trailing_comma)
         .or_not()
         .delimited_by(just(Token::OpenBrace), just(Token::CloseBrace))
         .map(|t| Ast::Boxed(Box::new(t.unwrap_or_else(|| Ast::Tuple(Vec::new(), false)))));
@@ -420,7 +432,10 @@ where
     let positions = select! { Token::Number(n) => n }
         .try_map(|n: &str, span| positions(n).ok_or_else(|| natural_expected(span)))
         .labelled("position");
-    let index = choice((positions.map(Step::Positions), name.map(Step::Label)));
+    let index = choice((
+        positions.map(Step::Positions),
+        word.map(Step::Label),
+    ));
     let postfix = choice((
         just(Token::Dot).ignore_then(index),
         just(Token::Star).to(Step::Many),
@@ -461,7 +476,7 @@ where
         .boxed();
     arrow.define(
         app.map_with(|domain, e| (domain, span(e)))
-            .then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
+            .then(just(Token::Arrow).ignore_then(reach).or_not())
             .map_with(|((domain, at), body), e| {
                 let Some(body) = body else {
                     return domain;
@@ -479,11 +494,13 @@ where
             })
             .boxed(),
     );
-    let element = name
-        .then_ignore(just(Token::Colon))
-        .then(arrow.clone())
-        .map_with(|(label, content), e| Ast::Field(label, Box::new(content), span(e), false))
-        .or(arrow);
+    element.define(
+        word.then_ignore(just(Token::Colon))
+            .then(arrow.clone())
+            .map_with(|(label, content), e| Ast::Field(label, Box::new(content), span(e), false))
+            .or(arrow)
+            .boxed(),
+    );
     let tuple = element
         .separated_by(just(Token::Comma))
         .at_least(1)

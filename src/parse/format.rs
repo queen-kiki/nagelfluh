@@ -445,6 +445,17 @@ impl<'s> Printer<'s> {
         if !(at.level <= SUM && at.open) {
             return self.term(ast, at);
         }
+        self.statements_then(ast, at)
+    }
+
+    /// What a function or the codomain of `->` reaches over: its statements, then the term,
+    /// which binds at least as tightly as an element.
+    fn reach(&mut self, ast: &Ast, open: bool) -> Doc {
+        self.statements_then(ast, At::new(ELEMENT, open))
+    }
+
+    /// The statements `ast` starts with, each on a line of its own, then the term at `at`.
+    fn statements_then(&mut self, ast: &Ast, at: At) -> Doc {
         let mut docs = Vec::new();
         let mut current = ast;
         let mut first = true;
@@ -625,7 +636,7 @@ impl<'s> Printer<'s> {
             });
             current = body;
         }
-        let body = self.body(current, At::new(SUM, at.open));
+        let body = self.reach(current, at.open);
         group(cat([
             cat(heads),
             text(" =>"),
@@ -644,7 +655,7 @@ impl<'s> Printer<'s> {
             unreachable!("an arrow has a domain");
         };
         let domain = self.term(unlifted(domain), At::new(APP, false));
-        let body = self.term(body, At::new(ARROW, at.open));
+        let body = self.reach(body, at.open);
         group(cat([
             domain,
             text(" ->"),
@@ -664,7 +675,7 @@ impl<'s> Printer<'s> {
             unreachable!("an arrow has a domain");
         };
         let domain = flat(self.term(unlifted(domain), At::new(SUM, true)));
-        let body = self.term(body, At::new(ARROW, true));
+        let body = self.reach(body, true);
         group(cat([
             text(format!("({parameter} :: ")),
             domain,
@@ -750,7 +761,9 @@ fn unlifted<'a, 's>(domain: &'a Ast<'s>) -> &'a Ast<'s> {
 
 fn needs_parentheses(ast: &Ast, at: At) -> bool {
     match ast {
-        Ast::Lambda { arrow: false, .. } => at.level > SUM || !at.open,
+        // Its body reaches over what binds at least as tightly as an element: it needs brackets
+        // only where an operand or a postfix follows it.
+        Ast::Lambda { arrow: false, .. } => at.level >= APP && !at.open,
         Ast::Lambda {
             parameter,
             arrow: true,

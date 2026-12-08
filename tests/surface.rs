@@ -55,12 +55,12 @@ const CLEAN: &[(&str, &str, &str)] = &[
     ("(x => x) #a", "#a", "#a@1"),
     (
         "(x :: lift (#a | #b)) => (x, x)",
-        "(x :: #a@1 | #b@1) => x, x",
+        "(x :: #a@1 | #b@1) => (x, x)",
         "(#a@1 | #b@1) -> ((#a@1 | #b@1), (#a@1 | #b@1))",
     ),
     (
         "x => y => (x, y)",
-        "x => y => x, y",
+        "x => y => (x, y)",
         "Atom* -> Atom* -> Atom*",
     ),
     (
@@ -71,7 +71,7 @@ const CLEAN: &[(&str, &str, &str)] = &[
     ("Atom@1 -> Atom@1", "Atom@1 -> Atom@1", "Atom@2 -> Atom@2"),
     (
         "((x :: lift (#a | #b)) => (y :: lift (#a | #b)) => (x, y)) #a",
-        "(y :: #a@1 | #b@1) => #a, y",
+        "(y :: #a@1 | #b@1) => (#a, y)",
         "(#a@1 | #b@1) -> (#a@1, (#a@1 | #b@1))",
     ),
     (
@@ -594,6 +594,44 @@ fn a_term_is_formatted_with_the_parentheses_it_needs() {
     assert_eq!(formatted("#x@-1"), "#x@-1");
 }
 
+/// A function reaches as far as the codomain of `->`: over `l:` and `->`, not over `,`, `&` or
+/// `|`. A sum of functions and a record of them need no brackets.
+#[test]
+fn a_function_reaches_as_far_as_an_arrow() {
+    let same = [
+        (
+            "((x :: #a@1) => #b) | ((y :: #b@1) => #c)",
+            "(x :: #a@1) => #b | (y :: #b@1) => #c",
+        ),
+        (
+            "(l: (x => x), m: (y => #b)).m #a",
+            "(l: x => x, m: y => #b).m #a",
+        ),
+        ("(x => (l: x)) #a", "(x => l: x) #a"),
+        ("(x => (let y = x; y)) #a", "(x => let y = x; y) #a"),
+    ];
+    for (bracketed, bare) in same {
+        assert_eq!(value_of(bare), value_of(bracketed), "{bare}");
+    }
+    let formatted = |source: &str| format_term(source, 100).unwrap();
+    assert_eq!(formatted("Atom -> l: Atom"), "Atom -> l: Atom");
+    assert_eq!(formatted("x => (x, x)"), "x => (x, x)");
+    assert_eq!(formatted("((x => x), #a)"), "(x => x, #a)");
+    assert_eq!(formatted("(x => x) #a"), "(x => x) #a");
+}
+
+/// A label is data, so any word is one, a keyword too.
+#[test]
+fn a_label_may_be_a_keyword() {
+    assert_eq!(value_of("(key: #a, fold: #b).fold"), ("#b".into(), vec![]));
+}
+
+#[test]
+fn a_tuple_and_a_box_may_end_with_a_comma() {
+    assert_eq!(value_of("(#a, #b,)"), value_of("(#a, #b)"));
+    assert_eq!(value_of("{#a, #b,}"), value_of("{#a, #b}"));
+}
+
 /// `*` binds as `.l` does, tighter than anything else; `lift`, `lower` and `unbox` each take
 /// one operand, as `fold` takes two, so a word in front of a term applies as a function does.
 #[test]
@@ -683,7 +721,7 @@ fn a_fold_has_the_type_its_function_gives() {
     assert_eq!(typed(&first), ("#a@1 | #b@1".into(), vec![]));
     let leftmost = format!("((n :: (leaf: N)) => n.leaf) | {node}");
     assert_eq!(typed(&leftmost), ("#a@1 | #b@1".into(), vec![]));
-    let narrower = format!("((n :: (leaf: N)) => n.leaf & lower I) | {node}");
+    let narrower = format!("((n :: (leaf: N)) => (n.leaf & lower I)) | {node}");
     assert!(typed(&narrower).1.contains(&FindingKind::Nothing));
 }
 

@@ -58,7 +58,7 @@ def parfait :: Layered = layer: (#berry, layer: (#chocolate, layer: (#banana, gl
 
 // An empty glass pours nothing; a layer pours its ingredient, then what was under it.
 def pour :: Layered -> Any = (drink :: Layered) =>
-    fold (((g :: (glass: ())) => ()) | ((l :: (layer: Any)) => l.layer)) drink;
+    fold ((g :: glass: ()) => () | (l :: layer: Any) => l.layer) drink;
 
 def main :: Any = pour parfait;
 ```
@@ -206,7 +206,9 @@ eighty lines and shows what to do with them.
 | `#![no_std]` | this file has no prelude |
 
 Loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, application, `.l` and `T*`; `lift`,
-`lower`, `unbox` and `fold` apply as functions do. A name is
+`lower`, `unbox` and `fold` apply as functions do. A function reaches as far as the codomain
+of `->`, so `(x :: A) => b | (y :: B) => c` is a sum of two functions and `x => (a, b)` needs
+its brackets. A name is
 every definition of it in scope, joined by `|`; nothing hides another, and definitions that
 overlap, repeat or join a constant are warned about. Unless it says `#![no_std]`, a file starts
 with `private mod std; use std.prelude.*;`. The whole grammar with every rule behind it is in

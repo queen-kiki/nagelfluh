@@ -27,7 +27,7 @@ def parfait :: Layered = layer: (#berry, layer: (#chocolate, layer: (#banana, gl
 // `fold` replaces every box, innermost first: an empty glass holds nothing, a layer is its
 // ingredient and then what was under it.
 def pour :: Layered -> Blendable* = (drink :: Layered) =>
-    fold (((g :: (glass: ())) => ()) | ((l :: (layer: Blendable*)) => l.layer)) drink;
+    fold ((g :: glass: ()) => () | (l :: layer: Blendable*) => l.layer) drink;
 
 // What comes out of each.
 def Drinks :: Type = (
