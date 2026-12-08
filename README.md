@@ -205,7 +205,8 @@ eighty lines and shows what to do with them.
 | `use a.b;`, `use e.*;` | `b` in scope as `a.b`; every label of the record `e` in scope |
 | `#![no_std]` | this file has no prelude |
 
-Loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, `T*`, `lift`, application, `.l`. A name is
+Loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, application, `.l` and `T*`; `lift`,
+`lower`, `unbox` and `fold` apply as functions do. A name is
 every definition of it in scope, joined by `|`; nothing hides another, and definitions that
 overlap, repeat or join a constant are warned about. Unless it says `#![no_std]`, a file starts
 with `private mod std; use std.prelude.*;`. The whole grammar with every rule behind it is in

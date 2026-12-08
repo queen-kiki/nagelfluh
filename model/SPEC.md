@@ -37,8 +37,10 @@ a file is.
 | `μ T. d`   `mu T. d` | a recursive type |
 | `key` | the key of the scope it is written in |
 
-From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, `T*`, `lift` and `lower`,
-application, `.l` and `.i`. So `a, b & c, d | e` is `((a, b) & (c, d)) | e`. A lambda and a `μ`
+From loosest to tightest: `::`, `|`, `&`, `,`, `l:`, `->`, application, and `.l`, `.i` and
+`T*`. So `a, b & c, d | e` is `((a, b) & (c, d)) | e`, and `f T*` is `f (T*)`. `lift`,
+`lower` and `unbox` take one operand and `fold` two, as a function applied does: `lift f a` is
+`(lift f) a`. A lambda and a `μ`
 reach as far to the right as they can. A keyword is never a name: `def let given mod use native
 private lift lower μ mu unbox fold key Univ Atom`. A leaf is a name: the kernel has no
 numbers and no texts, and no base type but the names on a level; a base type `P@n` of the Lean

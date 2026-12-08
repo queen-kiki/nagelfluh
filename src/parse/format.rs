@@ -152,11 +152,9 @@ const MEET: u8 = 2;
 const TUPLE: u8 = 3;
 const ELEMENT: u8 = 4;
 const ARROW: u8 = 5;
-const MANY: u8 = 6;
-const UNARY: u8 = 7;
-const APP: u8 = 8;
-const PROJ: u8 = 9;
-const PRIMARY: u8 = 10;
+const APP: u8 = 6;
+const PROJ: u8 = 7;
+const PRIMARY: u8 = 8;
 
 /// Where a term is written: the loosest construct it may be without parentheses, and whether
 /// nothing of its own level follows it, which a function, whose body reaches to the right as
@@ -481,11 +479,11 @@ impl<'s> Printer<'s> {
             Ast::Unbox(of, _) => self.former("unbox", &[of], at),
             Ast::Fold(function, of, _) => self.former("fold", &[function, of], at),
             Ast::Ascribed(value, type_of, ..) => self.ascription(value, type_of, at),
-            Ast::Many(of, _) => cat([self.term(of, At::new(MANY, false)), text("*")]),
+            Ast::Many(of, _) => cat([self.term(of, At::new(PROJ, false)), text("*")]),
             Ast::Module(name, _, _) => text(*name),
             Ast::Boxed(inside) => self.boxed(inside),
-            Ast::Lift(inside) => cat([text("lift "), self.term(inside, At::new(UNARY, at.open))]),
-            Ast::Lower(inside) => cat([text("lower "), self.term(inside, At::new(UNARY, at.open))]),
+            Ast::Lift(inside) => self.former("lift", &[inside], at),
+            Ast::Lower(inside) => self.former("lower", &[inside], at),
             Ast::Mu(name, body, _) => {
                 let body = self.body(body, At::new(SUM, at.open));
                 group(cat([
@@ -645,7 +643,7 @@ impl<'s> Printer<'s> {
         else {
             unreachable!("an arrow has a domain");
         };
-        let domain = self.term(unlifted(domain), At::new(MANY, false));
+        let domain = self.term(unlifted(domain), At::new(APP, false));
         let body = self.term(body, At::new(ARROW, at.open));
         group(cat([
             domain,
@@ -693,7 +691,8 @@ impl<'s> Printer<'s> {
             current = function;
         }
         arguments.reverse();
-        let function = self.term(current, At::new(PROJ, false));
+        // The function is a head: a former written in front of its operands needs no brackets.
+        let function = self.term(current, At::new(APP, false));
         let count = arguments.len();
         let arguments = arguments.into_iter().enumerate().map(|(n, argument)| {
             let open = n + 1 == count && at.open;
@@ -767,9 +766,9 @@ fn level_of(ast: &Ast) -> u8 {
     match ast {
         Ast::Ascribed(..) => TOP,
         Ast::Apply(..) | Ast::Unbox(..) | Ast::Fold(..) => APP,
-        Ast::Many(..) => MANY,
+        Ast::Many(..) => PROJ,
         Ast::Lambda { .. } => ARROW,
-        Ast::Lift(_) | Ast::Lower(_) => UNARY,
+        Ast::Lift(_) | Ast::Lower(_) => APP,
         Ast::Mu(..) => ARROW,
         Ast::Project(..) | Ast::Get(..) => PROJ,
         Ast::Field(.., true) | Ast::Tuple(_, true) => PRIMARY,

@@ -21,12 +21,10 @@
 //! meet            := tuple ("&" tuple)*
 //! tuple           := element ("," element)*
 //! element         := name ":" arrow | arrow
-//! arrow           := many ("->" arrow)?
-//! many            := unary "*"*
-//! unary           := "lift" unary | "lower" unary | app
+//! arrow           := app ("->" arrow)?
 //! app             := head proj*
-//! head            := "unbox" proj | "fold" proj proj | proj
-//! proj            := primary ("." index)*
+//! head            := ("unbox" | "lift" | "lower") head | "fold" proj proj | proj
+//! proj            := primary ("." index | "*")*
 //! index           := nat | name
 //! primary         := atom | base level? | name level? | "key" | "!" | "(" ")"
 //!                  | "(" term ")" ("=>" body)? | "{" term? "}" | name "=>" body
@@ -168,11 +166,12 @@ pub enum Ast<'s> {
     Define(Box<Statement<'s>>, Box<Ast<'s>>),
 }
 
-/// What follows a dot.
+/// What follows a term written whole: a dot and what follows it, or `*`.
 #[derive(Clone)]
 enum Step<'s> {
     Positions(Vec<usize>),
     Label(&'s str),
+    Many,
 }
 
 /// The parsers of terms, of the statements a term starts with, and of a file's items, sharing
@@ -422,54 +421,46 @@ where
         .try_map(|n: &str, span| positions(n).ok_or_else(|| natural_expected(span)))
         .labelled("position");
     let index = choice((positions.map(Step::Positions), name.map(Step::Label)));
+    let postfix = choice((
+        just(Token::Dot).ignore_then(index),
+        just(Token::Star).to(Step::Many),
+    ));
     proj.define(
         primary
-            .foldl_with(
-                just(Token::Dot).ignore_then(index).repeated(),
-                |t, step, e| match step {
-                    Step::Positions(all) => all
-                        .into_iter()
-                        .fold(t, |t, i| Ast::Project(Box::new(t), i, span(e))),
-                    Step::Label(label) => Ast::Get(Box::new(t), label, span(e)),
-                },
-            )
+            .foldl_with(postfix.repeated(), |t, step, e| match step {
+                Step::Positions(all) => all
+                    .into_iter()
+                    .fold(t, |t, i| Ast::Project(Box::new(t), i, span(e))),
+                Step::Label(label) => Ast::Get(Box::new(t), label, span(e)),
+                Step::Many => Ast::Many(Box::new(t), span(e)),
+            })
             .boxed(),
     );
-    let head = choice((
-        just(Token::Unbox)
-            .ignore_then(proj.clone())
-            .map_with(|a, e| Ast::Unbox(Box::new(a), span(e))),
-        just(Token::Fold)
-            .ignore_then(proj.clone())
-            .then(proj.clone())
-            .map_with(|(f, a), e| Ast::Fold(Box::new(f), Box::new(a), span(e))),
-        proj.clone(),
-    ));
+    let head = recursive(|head| {
+        choice((
+            just(Token::Unbox)
+                .ignore_then(head.clone())
+                .map_with(|a, e| Ast::Unbox(Box::new(a), span(e))),
+            just(Token::Lift)
+                .ignore_then(head.clone())
+                .map(|a| Ast::Lift(Box::new(a))),
+            just(Token::Lower)
+                .ignore_then(head)
+                .map(|a| Ast::Lower(Box::new(a))),
+            just(Token::Fold)
+                .ignore_then(proj.clone())
+                .then(proj.clone())
+                .map_with(|(f, a), e| Ast::Fold(Box::new(f), Box::new(a), span(e))),
+            proj.clone(),
+        ))
+    });
     let app = head
         .foldl_with(proj.repeated(), |f, a, e| {
             Ast::Apply(Box::new(f), Box::new(a), span(e))
         })
         .boxed();
-    let unary = recursive(|unary| {
-        choice((
-            just(Token::Lift)
-                .ignore_then(unary.clone())
-                .map(|a| Ast::Lift(Box::new(a))),
-            just(Token::Lower)
-                .ignore_then(unary)
-                .map(|a| Ast::Lower(Box::new(a))),
-            app,
-        ))
-    })
-    .boxed();
-    let many = unary
-        .foldl(
-            just(Token::Star).map_with(|_, e| span(e)).repeated(),
-            |a, star| Ast::Many(Box::new(a), star),
-        )
-        .boxed();
     arrow.define(
-        many.map_with(|domain, e| (domain, span(e)))
+        app.map_with(|domain, e| (domain, span(e)))
             .then(just(Token::Arrow).ignore_then(arrow.clone()).or_not())
             .map_with(|((domain, at), body), e| {
                 let Some(body) = body else {

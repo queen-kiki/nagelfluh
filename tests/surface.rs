@@ -594,6 +594,21 @@ fn a_term_is_formatted_with_the_parentheses_it_needs() {
     assert_eq!(formatted("#x@-1"), "#x@-1");
 }
 
+/// `*` binds as `.l` does, tighter than anything else; `lift`, `lower` and `unbox` each take
+/// one operand, as `fold` takes two, so a word in front of a term applies as a function does.
+#[test]
+fn a_star_binds_tightest_and_a_former_takes_its_operands() {
+    let formatted = |source: &str| format_term(source, 100).unwrap();
+    assert_eq!(formatted("lower (#a@1*)"), "lower #a@1*");
+    assert_eq!(formatted("f (#a*)"), "f #a*");
+    assert_eq!(formatted("(f #a)*"), "(f #a)*");
+    assert_eq!(formatted("(lift f) #a"), "lift f #a");
+    assert_eq!(formatted("lift (f #a)"), "lift (f #a)");
+    assert_eq!(formatted("(unbox f) #a"), "unbox f #a");
+    assert_eq!(formatted("lift (lower #a)"), "lift (lower #a)");
+    assert_eq!(value_of("lower #a@1* & #a"), ("#a".into(), vec![]));
+}
+
 #[test]
 fn the_example_runs_and_checks() {
     let source = include_str!("../examples/hello_world.nf");

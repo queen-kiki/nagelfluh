@@ -18,7 +18,7 @@ def blender_arsenal :: Ingredient* -> (smoothie: Ingredient*) = blender | omni_b
 
 // `&` asks: the recipes made of sweet things only.
 def Sweet :: Type = lift (#banana | #berry | #chocolate);
-def sweet_recipes :: Sweet* = smoothie_recipes & lower (Sweet*);
+def sweet_recipes :: Sweet* = smoothie_recipes & lower Sweet*;
 
 // A recursive type: a glass with any number of layers in it.
 def Layered :: Type = μ L. glass: () | layer: (Blendable, L);
